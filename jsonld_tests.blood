@@ -45,6 +45,14 @@ test "JSON-LD language maps handle arrays, nulls, and untagged values" {
     assert semantic.compare.isomorphic(parse(serialize(actual), "")?, expected)
 }
 
+test "JSON-LD property-scoped contexts stay within each property's values" {
+    let input = "{\"@context\":{\"name\":\"urn:title\",\"author\":{\"@id\":\"urn:author\",\"@context\":{\"name\":\"urn:personName\"}},\"publisher\":{\"@id\":\"urn:publisher\",\"@context\":{\"name\":\"urn:organizationName\"}},\"summary\":{\"@id\":\"urn:summary\",\"@context\":{\"@language\":\"fr\"}}},\"@id\":\"urn:book\",\"name\":\"Book\",\"author\":{\"@id\":\"urn:person\",\"name\":\"Alice\"},\"publisher\":[{\"@id\":\"urn:org\",\"name\":\"Press\"}],\"summary\":\"Un livre\"}"
+    let expected = semantic.trig.parse("<urn:book> <urn:title> \"Book\" ; <urn:author> <urn:person> ; <urn:publisher> <urn:org> ; <urn:summary> \"Un livre\"@fr . <urn:person> <urn:personName> \"Alice\" . <urn:org> <urn:organizationName> \"Press\" .", "")?
+    let actual = parse(input, "")?
+    assert semantic.compare.isomorphic(actual, expected)
+    assert semantic.compare.isomorphic(parse(serialize(actual), "")?, expected)
+}
+
 test "JSON-LD reports remote contexts, unsupported features and cyclic terms" {
     for input in [
         "{\"@context\":\"https://example.test/context.jsonld\"}",
