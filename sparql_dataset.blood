@@ -1,0 +1,45 @@
+namespace semantic.sparql
+
+priv struct DatasetSource {
+    iri: str,
+    named: bool,
+}
+
+/// A dataset clause refers to a graph that is absent from the supplied dataset.
+pub struct MissingGraph {
+    pub iri: str,
+}
+
+priv fn dataset_sources(mut p: Parser, text: str) -> Vec<DatasetSource> fails { semantic.turtle.ParseError } {
+    let sources: Vec<DatasetSource> = []
+    while take_keyword(mut p, text, "FROM") {
+        if p.subquery_depth != 0 {
+            fail semantic.turtle.error(p.reader, text, "dataset clauses are not allowed in SELECT subqueries")
+        }
+        let named = take_keyword(mut p, text, "NAMED")
+        let iri = semantic.turtle.read_iri(mut p.reader, text)?
+        semantic.turtle.skip(mut p.reader, text)
+        sources.push(DatasetSource { iri: move iri, named })
+    }
+    move sources
+}
+
+priv fn selected_dataset(query: Query, dataset: semantic.rdf.Dataset) -> Option<semantic.rdf.Dataset> fails { MissingGraph } {
+    if query.sources.is_empty() { return .None }
+
+    let merger = semantic.merge.Merger.new()
+    let default_sources: Set<semantic.rdf.Node> = Set.new()
+    let named_graphs: Map<semantic.rdf.Node, Vec<semantic.rdf.Triple>> = Map.new()
+    for source in query.sources {
+        let name: semantic.rdf.Node = .Iri(source.iri.clone())
+        let .Some(graph) = dataset.named_graphs.get_view(name) else { fail MissingGraph { iri: source.iri.clone() } }
+        if source.named {
+            if !named_graphs.contains(name) { named_graphs.insert(move name, graph.to_owned()) }
+        } else if default_sources.insert(move name) {
+            merger.append_default_graph(graph)
+        }
+    }
+    // Keep the named graphs in one scope, separate from all copies merged into the default graph.
+    merger.append(semantic.rdf.Dataset { default_graph: [], named_graphs: move named_graphs })
+    .Some(semantic.merge.Merger.finish(move merger))
+}

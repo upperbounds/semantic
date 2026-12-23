@@ -18,6 +18,7 @@ from conformance_support import checkout, command
 try:
     import rdflib as rdf
     from rdflib.compare import isomorphic
+    from rdflib.plugins import sparql as rdf_sparql
     from rdflib.query import Result
     from rdflib.util import from_n3
 except ImportError:
@@ -239,6 +240,7 @@ def main():
     if not binary.is_file():
         parser.error(f"{binary} does not exist; run blood build or pass --binary")
     rdf.NORMALIZE_LITERALS = False
+    rdf_sparql.SPARQL_LOAD_GRAPHS = False
     selected = json.loads(Path(__file__).with_name("sparql_cases.json").read_text(encoding="utf-8"))
     counts = Counter()
     try:

@@ -243,9 +243,12 @@ priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec
 }
 
 /// Tests whether an ASK query has a solution after its modifiers.
-pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool {
+pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool fails { MissingGraph } {
+    let selected = selected_dataset(query, dataset)?
     if query.modifiers.limit == 0 { return false }
-    let index = index_dataset(dataset, query.has_paths)
+    let index = if selected is .Some(data) { index_dataset(data, query.has_paths) } else {
+        index_dataset(dataset, query.has_paths)
+    }
     query_rows(query, index, index.default_graph).len() > query.modifiers.offset
 }
 
@@ -264,11 +267,14 @@ priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Ve
 }
 
 /// Evaluates a SELECT query without mutating the input dataset.
-pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result {
+pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result fails { MissingGraph } {
+    let selected = selected_dataset(query, dataset)?
     let columns: Vec<str> = []
     for column in query.columns { columns.push(column.name.clone()) }
     if query.modifiers.limit == 0 { return Result { columns: move columns, rows: [] } }
-    let index = index_dataset(dataset, query.has_paths)
+    let index = if selected is .Some(data) { index_dataset(data, query.has_paths) } else {
+        index_dataset(dataset, query.has_paths)
+    }
     Result { columns: move columns, rows: select_rows(query, index, index.default_graph) }
 }
 

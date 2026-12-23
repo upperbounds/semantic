@@ -49,6 +49,11 @@
   ],
   "ask": ["ask-1", "ask-4", "ask-7", "ask-8"],
   "reduced": ["reduced-1", "reduced-2"],
+  "dataset": [
+    "dawg-dataset-01", "dawg-dataset-02", "dawg-dataset-03", "dawg-dataset-04",
+    "dawg-dataset-05", "dawg-dataset-06", "dawg-dataset-07", "dawg-dataset-08",
+    "dawg-dataset-09b", "dawg-dataset-10b", "dawg-dataset-11", "dawg-dataset-12b"
+  ],
   "syntax-sparql2": ["syntax-form-describe01", "syntax-form-describe02"],
   "regex": [
     "dawg-regex-001", "dawg-regex-002", "regex-quantifier-optional", "regex-quantifier-zero-or-more",
@@ -80,7 +85,8 @@
   "sparql11/construct": [
     {"id": "constructlist", "graph_result": true},
     {"id": "constructwhere01", "graph_result": true}, {"id": "constructwhere02", "graph_result": true},
-    {"id": "constructwhere03", "graph_result": true}, "constructwhere05", "constructwhere06"
+    {"id": "constructwhere03", "graph_result": true}, {"id": "constructwhere04", "graph_result": true},
+    "constructwhere05", "constructwhere06"
   ],
   "sparql11/subquery": [
     "subquery01", "subquery02", "subquery03", "subquery04", "subquery05", "subquery06", "subquery07",

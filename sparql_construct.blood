@@ -5,10 +5,7 @@ priv struct Template {
     blanks: Vec<u64>,
 }
 
-priv fn parse_construct(mut p: Parser, text: str) -> (Option<Template>, Option<Group>) fails { semantic.turtle.ParseError } {
-    // Leave dataset clauses to the query parser's common diagnostic.
-    if semantic.turtle.query_keyword(p.reader, text, "FROM") { return (.None, .None) }
-    let shorthand = take_keyword(mut p, text, "WHERE")
+priv fn parse_construct(mut p: Parser, text: str, shorthand: bool) -> (Template, Group) fails { semantic.turtle.ParseError } {
     if !symbol(mut p, text, "{") {
         fail semantic.turtle.error(p.reader, text, "expected a braced CONSTRUCT triple template")
     }
@@ -33,16 +30,13 @@ priv fn parse_construct(mut p: Parser, text: str) -> (Option<Template>, Option<G
         if !p.visible.contains(slot) { blanks.push(slot) }
     }
     p.in_template = false
-    let template: Option<Template> = .Some(Template { triples: move triples, blanks: move blanks })
-    if shorthand {
-        // The same triples match the input. Construct replaces the matched anonymous slots with fresh blanks.
-        return (move template, .Some(Group { steps: move steps, filters: [] }))
+    if !shorthand {
+        // An explicit template shares variable slots with WHERE, but has its own blank nodes and scope.
+        p.blanks.clear()
+        p.visible.clear()
+        p.steps = 0
     }
-    // An explicit template shares variable slots with WHERE, but has its own blank nodes and scope.
-    p.blanks.clear()
-    p.visible.clear()
-    p.steps = 0
-    (move template, .None)
+    (Template { triples: move triples, blanks: move blanks }, Group { steps: move steps, filters: [] })
 }
 
 /// Reports whether a query produces a graph.
@@ -78,7 +72,13 @@ priv fn instantiate(slots: [semantic.matching.Slot; 3], bindings: Vec<Option<sem
 }
 
 /// Instantiates the CONSTRUCT template over the query solutions, yielding an RDF graph.
-pub fn construct(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> {
+pub fn construct(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> fails { MissingGraph } {
+    let selected = selected_dataset(query, dataset)?
+    if selected is .Some(data) { return construct_graph(query, data) }
+    construct_graph(query, dataset)
+}
+
+priv fn construct_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> {
     let .Some(template) = query.template else { return [] }
     if query.modifiers.limit == 0 || template.triples.is_empty() { return [] }
     let index = index_dataset(dataset, query.has_paths)

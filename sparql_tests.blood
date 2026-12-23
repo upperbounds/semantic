@@ -3,46 +3,46 @@ namespace semantic.sparql
 test "SPARQL SELECT joins triple patterns and projects TSV in query order" {
     let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :a :knows :b, :c . :b :name \"Bea\\tB\" . :c :name \"Céline\"@FR .", "")?
     let query = parse("prefix : <urn:ex:> select $$name ?who where { ?who :knows ?friend . ?friend :name ?name }", "")?
-    let results = select(query, dataset)
+    let results = select(query, dataset)?
     assert tsv(results) == "?name\t?who\n\"Bea\\tB\"\t<urn:ex:a>\n\"Céline\"@fr\t<urn:ex:a>\n"
 }
 
 test "SPARQL separates the default graph and joins named graph names" {
     let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :g :enabled true . :g { :s :p :o } :empty {} :other { :s :p :q }", "")?
     let query = parse("PREFIX : <urn:ex:> SELECT * { ?g :enabled true GRAPH ?g { ?s :p ?o } }", "")?
-    assert tsv(select(query, dataset)) == "?g\t?s\t?o\n<urn:ex:g>\t<urn:ex:s>\t<urn:ex:o>\n"
+    assert tsv(select(query, dataset)?) == "?g\t?s\t?o\n<urn:ex:g>\t<urn:ex:s>\t<urn:ex:o>\n"
     let absent = parse("SELECT ?s { ?s <urn:ex:p> <urn:ex:o> }", "")?
-    assert tsv(select(absent, dataset)) == "?s\n"
+    assert tsv(select(absent, dataset)?) == "?s\n"
     let empty = parse("SELECT * { GRAPH ?g {} }", "")?
-    assert tsv(select(empty, dataset)) == "?g\n<urn:ex:g>\n<urn:ex:empty>\n<urn:ex:other>\n"
+    assert tsv(select(empty, dataset)?) == "?g\n<urn:ex:g>\n<urn:ex:empty>\n<urn:ex:other>\n"
 }
 
 test "SPARQL preserves solution multiplicity unless DISTINCT is requested" {
     let dataset = semantic.trig.parse("<urn:a> <urn:p> <urn:b>, <urn:b>, <urn:c> .", "")?
     let query = parse("SELECT ?s ?unbound { ?s <urn:p> ?o }", "")?
-    assert tsv(select(query, dataset)) == "?s\t?unbound\n<urn:a>\t\n<urn:a>\t\n"
+    assert tsv(select(query, dataset)?) == "?s\t?unbound\n<urn:a>\t\n<urn:a>\t\n"
     let unique = parse("SELECT DISTINCT ?s { ?s <urn:p> ?o }", "")?
-    assert tsv(select(unique, dataset)) == "?s\n<urn:a>\n"
+    assert tsv(select(unique, dataset)?) == "?s\n<urn:a>\n"
 }
 
 test "SPARQL blank-node patterns are existential and do not become columns" {
     let dataset = semantic.trig.parse("<urn:a> <urn:p> <urn:b> . <urn:b> <urn:q> \"yes\" . <urn:a> <urn:p> <urn:c> .", "")?
     let query = parse("SELECT * { ?s <urn:p> _:join . _:join <urn:q> ?v }", "")?
-    assert tsv(select(query, dataset)) == "?s\t?v\n<urn:a>\t\"yes\"\n"
+    assert tsv(select(query, dataset)?) == "?s\t?v\n<urn:a>\t\"yes\"\n"
     let anonymous = parse("SELECT ?v { [] <urn:q> ?v }", "")?
-    assert tsv(select(anonymous, dataset)) == "?v\n\"yes\"\n"
+    assert tsv(select(anonymous, dataset)?) == "?v\n\"yes\"\n"
 }
 
 test "SPARQL collection and blank-node property patterns expand to joins" {
     let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :a :items (:b [ :name \"name\" ]) . :z :items (:b [ :name \"wrong\" ] :extra) .", "")?
     let query = parse("PREFIX : <urn:ex:> SELECT * { ?s :items (:b [ :name ?name ]) }", "")?
-    assert tsv(select(query, dataset)) == "?s\t?name\n<urn:ex:a>\t\"name\"\n"
+    assert tsv(select(query, dataset)?) == "?s\t?name\n<urn:ex:a>\t\"name\"\n"
 }
 
 test "SPARQL TSV uses numeric shorthand only when it preserves the RDF term" {
     let dataset = semantic.trig.parse("<urn:a> <urn:p> +01, 1.0, \"1\"^^<http://www.w3.org/2001/XMLSchema#double> .", "")?
     let query = parse("SELECT ?n { <urn:a> <urn:p> ?n }", "")?
-    assert tsv(select(query, dataset)) == "?n\n+01\n1.0\n\"1\"^^<http://www.w3.org/2001/XMLSchema#double>\n"
+    assert tsv(select(query, dataset)?) == "?n\n+01\n1.0\n\"1\"^^<http://www.w3.org/2001/XMLSchema#double>\n"
 }
 
 test "SPARQL filters inside OPTIONAL act on joined bindings without dropping unmatched rows" {
@@ -55,8 +55,8 @@ test "SPARQL filters inside OPTIONAL act on joined bindings without dropping unm
         "PREFIX : <urn:ex:> SELECT ?title ?price { FILTER(?price < 10) ?book :title ?title OPTIONAL { ?book :price ?price } }",
         "",
     )?
-    assert tsv(select(inside, dataset)) == "?title\t?price\n\"A\"\t8\n\"A\"\t9\n\"B\"\t\n\"C\"\t\n"
-    assert tsv(select(outside, dataset)) == "?title\t?price\n\"A\"\t8\n\"A\"\t9\n"
+    assert tsv(select(inside, dataset)?) == "?title\t?price\n\"A\"\t8\n\"A\"\t9\n\"B\"\t\n\"C\"\t\n"
+    assert tsv(select(outside, dataset)?) == "?title\t?price\n\"A\"\t8\n\"A\"\t9\n"
 }
 
 test "SPARQL OPTIONAL subgroup filters cannot see bindings from outside that subgroup" {
@@ -65,17 +65,17 @@ test "SPARQL OPTIONAL subgroup filters cannot see bindings from outside that sub
         "SELECT ?title ?price { ?s <urn:title> ?title OPTIONAL { { ?s <urn:price> ?price FILTER(?title = \"A\") } } }",
         "",
     )?
-    assert tsv(select(query, dataset)) == "?title\t?price\n\"A\"\t\n"
+    assert tsv(select(query, dataset)?) == "?title\t?price\n\"A\"\t\n"
 }
 
 test "SPARQL BOUND and comparisons preserve filter errors and exact numeric equality" {
     let dataset = semantic.trig.parse("<urn:a> <urn:p> 9007199254740993 . <urn:b> <urn:p> 9007199254740992 . <urn:c> <urn:p> \"text\" .", "")?
     let query = parse("SELECT * { ?s <urn:p> ?n FILTER(!BOUND(?missing) && ?n > 9007199254740992.0) }", "")?
-    assert tsv(select(query, dataset)) == "?s\t?n\n<urn:a>\t9007199254740993\n"
+    assert tsv(select(query, dataset)?) == "?s\t?n\n<urn:a>\t9007199254740993\n"
     let error_or_true = parse("SELECT DISTINCT ?s { ?s <urn:p> ?n FILTER((?missing = 1) || BOUND(?n)) }", "")?
-    assert tsv(select(error_or_true, dataset)) == "?s\n<urn:a>\n<urn:b>\n<urn:c>\n"
+    assert tsv(select(error_or_true, dataset)?) == "?s\n<urn:a>\n<urn:b>\n<urn:c>\n"
     let mismatch = parse("SELECT * { ?s <urn:p> ?n FILTER(?n != 'text') }", "")?
-    assert tsv(select(mismatch, dataset)) == "?s\t?n\n"
+    assert tsv(select(mismatch, dataset)?) == "?s\t?n\n"
 }
 
 test "SPARQL invalid numeric and boolean literals have false effective boolean values" {
@@ -84,18 +84,18 @@ test "SPARQL invalid numeric and boolean literals have false effective boolean v
         "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> SELECT ?s { ?s <urn:p> <urn:o> FILTER(!'invalid'^^xsd:integer && !'yes'^^xsd:boolean && !'infinity'^^xsd:double) }",
         "",
     )?
-    assert tsv(select(query, dataset)) == "?s\n<urn:s>\n"
+    assert tsv(select(query, dataset)?) == "?s\n<urn:s>\n"
 }
 
 test "SPARQL orders by unprojected keys and slices after DISTINCT" {
     let dataset = semantic.trig.parse("<urn:c> <urn:p> 2 . <urn:b> <urn:p> 2 . <urn:a> <urn:p> 1, 0 .", "")?
     let text = "SELECT DISTINCT ?s { ?s <urn:p> ?n } ORDER BY ASC(?n) DESC(?s)"
     let ordered = parse(text, "")?
-    assert tsv(select(ordered, dataset)) == "?s\n<urn:a>\n<urn:c>\n<urn:b>\n"
+    assert tsv(select(ordered, dataset)?) == "?s\n<urn:a>\n<urn:c>\n<urn:b>\n"
     let page = parse("$text OFFSET 1 LIMIT 1", "")?
-    assert tsv(select(page, dataset)) == "?s\n<urn:c>\n"
+    assert tsv(select(page, dataset)?) == "?s\n<urn:c>\n"
     let empty = parse("$text LIMIT 0 OFFSET 18446744073709551615", "")?
-    assert tsv(select(empty, dataset)) == "?s\n"
+    assert tsv(select(empty, dataset)?) == "?s\n"
 }
 
 test "SPARQL ordering expressions handle unbound values and retain SELECT star scope" {
@@ -104,16 +104,16 @@ test "SPARQL ordering expressions handle unbound values and retain SELECT star s
         "SELECT * { ?s <urn:p> ?n OPTIONAL { ?s <urn:v> ?v } } ORDER BY DESC(BOUND(?missing)) (?v > 1) ?s",
         "",
     )?
-    assert tsv(select(query, dataset)) == "?s\t?n\t?v\n<urn:b>\t2\t\n<urn:a>\t1\t3\n"
+    assert tsv(select(query, dataset)?) == "?s\t?n\t?v\n<urn:b>\t2\t\n<urn:a>\t1\t3\n"
 }
 
 test "SPARQL UNION preserves duplicates through chained and nested branches" {
     let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :a :p 1 ; :q 1 ; :r 2 ; :keep true . :b :p 3 .", "")?
     let pattern = "{ ?s :keep true . { ?s :p ?v } UNION { ?s :q ?v } UNION { { ?s :r ?v } UNION { ?s :absent ?v } } } ORDER BY ?v"
     let query = parse("PREFIX : <urn:ex:> SELECT ?v $pattern", "")?
-    assert tsv(select(query, dataset)) == "?v\n1\n1\n2\n"
+    assert tsv(select(query, dataset)?) == "?v\n1\n1\n2\n"
     let distinct = parse("PREFIX : <urn:ex:> SELECT DISTINCT ?v $pattern", "")?
-    assert tsv(select(distinct, dataset)) == "?v\n1\n2\n"
+    assert tsv(select(distinct, dataset)?) == "?v\n1\n2\n"
 }
 
 test "SPARQL UNION keeps branch filters local inside OPTIONAL" {
@@ -135,7 +135,7 @@ test "SPARQL UNION keeps branch filters local inside OPTIONAL" {
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?label\t?p\t?d\n\"A\"\t5\t\n\"A\"\t\t2\n\"B\"\t\t\n\"C\"\t\t\n"
+    assert tsv(select(query, dataset)?) == "?label\t?p\t?d\n\"A\"\t5\t\n\"A\"\t\t2\n\"B\"\t\t\n\"C\"\t\t\n"
 }
 
 test "SPARQL VALUES preserves duplicate tuples and rolls back partial matches" {
@@ -144,7 +144,7 @@ test "SPARQL VALUES preserves duplicate tuples and rolls back partial matches" {
         "SELECT * { ?s <urn:p> ?flag VALUES (?n ?flag) { (9 99) (UNDEF 1) (2 UNDEF) (2 UNDEF) } } ORDER BY ?s ?n",
         "",
     )?
-    assert tsv(select(query, dataset)) == "?s\t?flag\t?n\n<urn:a>\t1\t\n<urn:a>\t1\t2\n<urn:a>\t1\t2\n<urn:b>\t2\t2\n<urn:b>\t2\t2\n"
+    assert tsv(select(query, dataset)?) == "?s\t?flag\t?n\n<urn:a>\t1\t\n<urn:a>\t1\t2\n<urn:a>\t1\t2\n<urn:b>\t2\t2\n<urn:b>\t2\t2\n"
 }
 
 test "SPARQL trailing VALUES joins after WHERE filters and before solution modifiers" {
@@ -156,7 +156,7 @@ test "SPARQL trailing VALUES joins after WHERE filters and before solution modif
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?s\t?n\t?rank\n<urn:a>\t1\t8\n"
+    assert tsv(select(query, dataset)?) == "?s\t?n\t?rank\n<urn:a>\t1\t8\n"
 }
 
 test "SPARQL BIND feeds later patterns and keeps rows on expression errors" {
@@ -176,13 +176,13 @@ test "SPARQL BIND feeds later patterns and keeps rows on expression errors" {
     )?
     let bool_type = "http://www.w3.org/2001/XMLSchema#boolean"
     let expected = "?s\t?n\t?alias\t?low\t?ok\n<urn:a>\t1\t<urn:a>\t\"true\"^^<$bool_type>\t\"true\"^^<$bool_type>\n<urn:b>\t\"text\"\t<urn:b>\t\t\"false\"^^<$bool_type>\n"
-    assert tsv(select(query, dataset)) == expected
+    assert tsv(select(query, dataset)?) == expected
 }
 
 test "SPARQL BIND target scope is local to each group and includes earlier subgroups" {
     let dataset = semantic.trig.parse("", "")?
     let query = parse("SELECT * { { BIND(1 AS ?x) } UNION { BIND(2 AS ?x) } { BIND(1 AS ?x) } }", "")?
-    assert tsv(select(query, dataset)) == "?x\n1\n"
+    assert tsv(select(query, dataset)?) == "?x\n1\n"
     for text in [
         "SELECT * { ?s ?p ?x BIND(1 AS ?x) }",
         "SELECT * { BIND(1 AS ?x) BIND(2 AS ?x) }",
@@ -214,7 +214,7 @@ test "SPARQL arithmetic keeps exact values and respects precedence" {
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?precedence\t?grouped\t?signed\t?integer\t?decimal\t?product\t?adjacent\n8\t20\t-12\t999999999999999999991\t9007199254740993.000000000000000001\t-0.0000006\t3\n"
 }
 
@@ -234,7 +234,7 @@ test "SPARQL arithmetic promotes numerics and unbinds erroneous BIND expressions
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?single\t?double\t?decimal\t?invalid\t?missing\n\"16777216.0\"^^<http://www.w3.org/2001/XMLSchema#float>\t16777217.0e0\t1.0\t\t\n"
 }
 
@@ -254,7 +254,7 @@ test "SPARQL GROUP BY counts duplicates, bound terms, and distinct mappings sepa
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?category\t?all\t?bound\t?distinctItems\t?distinctRows\n<urn:a>\t3\t2\t1\t2\n\t2\t2\t2\t2\n<urn:b>\t1\t0\t0\t1\n"
 }
 
@@ -269,7 +269,7 @@ test "SPARQL COUNT ignores existential slots for DISTINCT and joins trailing VAL
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?item\t?rank\t?all\t?distinctRows\n1\t3\t2\t1\n1\t5\t2\t1\n"
+    assert tsv(select(query, dataset)?) == "?item\t?rank\t?all\t?distinctRows\n1\t3\t2\t1\n1\t5\t2\t1\n"
 }
 
 test "SPARQL HAVING sees counts and group keys before trailing VALUES and SELECT aliases" {
@@ -287,7 +287,7 @@ test "SPARQL HAVING sees counts and group keys before trailing VALUES and SELECT
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?g\t?total\t?label\n1\t2\t\"a\"\n1\t2\t\"b\"\n"
+    assert tsv(select(query, dataset)?) == "?g\t?total\t?label\n1\t2\t\"a\"\n1\t2\t\"b\"\n"
 }
 
 test "SPARQL a COUNT used only in HAVING creates an implicit group on empty input" {
@@ -295,7 +295,7 @@ test "SPARQL a COUNT used only in HAVING creates an implicit group on empty inpu
     let query = parse(
         "SELECT ?label { ?s ?p ?o } HAVING (COUNT(*) = 0) VALUES ?label { 'empty' }", "",
     )?
-    assert tsv(select(query, dataset)) == "?label\n\"empty\"\n"
+    assert tsv(select(query, dataset)?) == "?label\n\"empty\"\n"
 }
 
 test "SPARQL HAVING drops expression errors and does not expose sampled values to trailing VALUES" {
@@ -310,7 +310,7 @@ test "SPARQL HAVING drops expression errors and does not expose sampled values t
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?g\t?value\n1\t9\n"
+    assert tsv(select(query, dataset)?) == "?g\t?value\n1\t9\n"
 }
 
 test "SPARQL SUM and SUM DISTINCT combine exact numbers and work in HAVING" {
@@ -325,7 +325,7 @@ test "SPARQL SUM and SUM DISTINCT combine exact numbers and work in HAVING" {
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?g\t?total\t?weighted\t?rows\n1\t18014398509481986.3\t9007199254740993.2\t4\n"
 }
 
@@ -341,7 +341,7 @@ test "SPARQL SUM promotes numeric types and leaves erroneous groups unbound" {
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?g\t?sum\t?count\n1\t\t2\n2\t\t1\n3\t\"1.5\"^^<http://www.w3.org/2001/XMLSchema#float>\t2\n4\t3.5e0\t2\n"
 }
 
@@ -350,7 +350,7 @@ test "SPARQL SUM over empty input yields an integer zero in the implicit group" 
     let query = parse(
         "SELECT (SUM(?n) AS ?sum) (SUM(DISTINCT ?n) AS ?distinct) { ?s ?p ?n } HAVING (SUM(?n) = 0)", "",
     )?
-    assert tsv(select(query, dataset)) == "?sum\t?distinct\n0\t0\n"
+    assert tsv(select(query, dataset)?) == "?sum\t?distinct\n0\t0\n"
 }
 
 test "SPARQL MIN and MAX use RDF term order and preserve the winning term" {
@@ -368,7 +368,7 @@ test "SPARQL MIN and MAX use RDF term order and preserve the winning term" {
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?g\t?low\t?high\n1\t+02\t3.0E0\n2\t<urn:a>\t\"last\"\n3\t\t\n"
+    assert tsv(select(query, dataset)?) == "?g\t?low\t?high\n1\t+02\t3.0E0\n2\t<urn:a>\t\"last\"\n3\t\t\n"
 }
 
 test "SPARQL HAVING can compare extrema of expressions and reject empty groups" {
@@ -382,11 +382,11 @@ test "SPARQL HAVING can compare extrema of expressions and reject empty groups" 
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?g\t?high\n1\t3\n"
+    assert tsv(select(query, dataset)?) == "?g\t?high\n1\t3\n"
     let empty = parse("SELECT (MIN(?v) AS ?low) (MAX(?v) AS ?high) { ?s ?p ?v }", "")?
-    assert tsv(select(empty, dataset)) == "?low\t?high\n\t\n"
+    assert tsv(select(empty, dataset)?) == "?low\t?high\n\t\n"
     let rejected = parse("SELECT (MAX(?v) AS ?high) { ?s ?p ?v } HAVING (MIN(?v) > 0)", "")?
-    assert tsv(select(rejected, dataset)) == "?high\n"
+    assert tsv(select(rejected, dataset)?) == "?high\n"
 }
 
 test "SPARQL division preserves terminating decimals and rounds repeating quotients" {
@@ -407,7 +407,7 @@ test "SPARQL division preserves terminating decimals and rounds repeating quotie
     )?
     let exact = "0.00000000000000000000000000000000000000293873587705571876992184134305561419454666389193021880377187926569604314863681793212890625"
     let xsd_double = "http://www.w3.org/2001/XMLSchema#double"
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?left\t?scaled\t?repeat\t?exact\t?error\t?infinity\t?nan\n2.0\t400.0\t-0.1666666666666666666666666666666667\t$exact\t\t\"-INF\"^^<$xsd_double>\t\"NaN\"^^<$xsd_double>\n"
 }
 
@@ -425,7 +425,7 @@ test "SPARQL AVG shares division and uses the distinct input count" {
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?g\t?avg\t?distinct\n1\t1.666666666666666666666666666666667\t2.0\n2\t2.5e0\t2.5e0\n3\t0\t0\n4\t\t\n5\t\t\n"
 }
 
@@ -440,7 +440,7 @@ test "SPARQL SELECT expressions use aliases in order and retain rows with errors
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?id\t?unit\t?twice\t?before\t?later\n<urn:a>\t4.0\t8.0\t\t1\n<urn:b>\t3.0\t6.0\t\t1\n<urn:c>\t\t\t\t1\n"
 }
 
@@ -458,13 +458,13 @@ test "SPARQL grouped SELECT expressions combine aggregates and trailing VALUES a
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?g\t?score\t?adjusted\n2\t9.0\t10.0\n1\t3.0\t4.0\n"
+    assert tsv(select(query, dataset)?) == "?g\t?score\t?adjusted\n2\t9.0\t10.0\n1\t3.0\t4.0\n"
 }
 
 test "SPARQL DATATYPE distinguishes plain and language-tagged strings" {
     let dataset = semantic.trig.parse("", "")?
     let query = parse("SELECT (DATATYPE('text') AS ?plain) (DATATYPE('text'@en) AS ?tagged) {}", "")?
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?plain\t?tagged\n<http://www.w3.org/2001/XMLSchema#string>\t<http://www.w3.org/1999/02/22-rdf-syntax-ns#langString>\n"
 }
 
@@ -484,7 +484,7 @@ test "SPARQL computed GROUP BY aliases reach later keys, aggregates, and HAVING"
         "",
     )?
     let boolean = "http://www.w3.org/2001/XMLSchema#boolean"
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?type\t?hasType\t?rows\t?typed\n\t\"false\"^^<$boolean>\t2\t0\n<http://www.w3.org/2001/XMLSchema#integer>\t\"true\"^^<$boolean>\t2\t2\n"
 }
 
@@ -498,7 +498,7 @@ test "SPARQL anonymous computed grouping keys partition rows without exposing th
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?n\n2\n1\n1\n"
+    assert tsv(select(query, dataset)?) == "?n\n2\n1\n1\n"
 }
 
 test "SPARQL IF selects one branch and COALESCE keeps the first successful term" {
@@ -516,7 +516,7 @@ test "SPARQL IF selects one branch and COALESCE keeps the first successful term"
         "",
     )?
     let boolean = "http://www.w3.org/2001/XMLSchema#boolean"
-    assert tsv(select(query, dataset)) ==
+    assert tsv(select(query, dataset)?) ==
         "?first\t?flag\t?yes\t?no\t?badCondition\t?badBranch\t?allErrors\n0\t\"false\"^^<$boolean>\t<urn:chosen>\t\"fallback\"\t\t\t\n"
 }
 
@@ -533,7 +533,7 @@ test "SPARQL IF and COALESCE work in grouped expressions and HAVING" {
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?key\t?score\n0\t0\n1\t1\n"
+    assert tsv(select(query, dataset)?) == "?key\t?score\n0\t0\n1\t1\n"
 }
 
 test "SPARQL label functions preserve RDF lexical forms and match language ranges at subtag boundaries" {
@@ -545,7 +545,7 @@ test "SPARQL label functions preserve RDF lexical forms and match language range
         "SELECT ?s (STR(?v) AS ?label) (LANG(?v) AS ?tag) { ?s <urn:label> ?v FILTER LANGMATCHES(LANG(?v), 'EN') }",
         "",
     )?
-    assert tsv(select(query, dataset)) == "?s\t?label\t?tag\n<urn:a>\t\"label\"\t\"en-gb\"\n"
+    assert tsv(select(query, dataset)?) == "?s\t?label\t?tag\n<urn:a>\t\"label\"\t\"en-gb\"\n"
 }
 
 test "SPARQL string tests handle language compatibility and expression errors" {
@@ -568,7 +568,7 @@ test "SPARQL string tests handle language compatibility and expression errors" {
         """,
         "",
     )?
-    assert ask(query, dataset)
+    assert ask(query, dataset)?
 }
 
 test "SPARQL grouped string expressions preserve matching tags and count Unicode code points" {
@@ -584,7 +584,7 @@ test "SPARQL grouped string expressions preserve matching tags and count Unicode
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?tagged\t?plain\t?length\n\"é😀!\"@en\t\"é😀!\"\t3\n"
+    assert tsv(select(query, dataset)?) == "?tagged\t?plain\t?length\n\"é😀!\"@en\t\"é😀!\"\t3\n"
 }
 
 test "SPARQL REGEX supports XPath flags and Unicode classes" {
@@ -612,7 +612,7 @@ test "SPARQL REGEX supports XPath flags and Unicode classes" {
         "#,
         "",
     )?
-    assert ask(query, dataset)
+    assert ask(query, dataset)?
 }
 
 test "SPARQL REPLACE expands captures in non-overlapping matches and keeps the input language" {
@@ -631,7 +631,7 @@ test "SPARQL REPLACE expands captures in non-overlapping matches and keeps the i
         "#,
         "",
     )?
-    assert ask(query, dataset)
+    assert ask(query, dataset)?
 }
 
 test "SPARQL regex expression errors leave bindings unbound" {
@@ -653,7 +653,7 @@ test "SPARQL regex expression errors leave bindings unbound" {
         "#,
         "",
     )?
-    assert ask(query, dataset)
+    assert ask(query, dataset)?
 }
 
 test "SPARQL GROUP_CONCAT deduplicates RDF terms and always returns an untagged string" {
@@ -667,7 +667,7 @@ test "SPARQL GROUP_CONCAT deduplicates RDF terms and always returns an untagged 
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?all\t?distinct\t?joined\n\"a a a\"\t\"a|a\"\t\"aa\"\n"
+    assert tsv(select(query, dataset)?) == "?all\t?distinct\t?joined\n\"a a a\"\t\"a|a\"\t\"aa\"\n"
 }
 
 test "SPARQL GROUP_CONCAT and SAMPLE handle empty groups and argument errors" {
@@ -676,7 +676,7 @@ test "SPARQL GROUP_CONCAT and SAMPLE handle empty groups and argument errors" {
         "SELECT (GROUP_CONCAT(?x) AS ?labels) (SAMPLE(?x) AS ?sample) { ?s <urn:label> ?x }",
         "",
     )?
-    assert tsv(select(empty, dataset)) == "?labels\t?sample\n\"\"\t\n"
+    assert tsv(select(empty, dataset)?) == "?labels\t?sample\n\"\"\t\n"
     let errors = parse(
         """
         SELECT (GROUP_CONCAT(?x) AS ?unbound)
@@ -687,7 +687,7 @@ test "SPARQL GROUP_CONCAT and SAMPLE handle empty groups and argument errors" {
         """,
         "",
     )?
-    assert tsv(select(errors, dataset)) == "?unbound\t?notString\t?sample\t?none\n\t\t\"ok!\"\t\n"
+    assert tsv(select(errors, dataset)?) == "?unbound\t?notString\t?sample\t?none\n\t\t\"ok!\"\t\n"
 }
 
 test "SPARQL can use GROUP_CONCAT and SAMPLE directly in solution modifiers" {
@@ -701,7 +701,7 @@ test "SPARQL can use GROUP_CONCAT and SAMPLE directly in solution modifiers" {
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?key\n2\n1\n"
+    assert tsv(select(query, dataset)?) == "?key\n2\n1\n"
 }
 
 test "SPARQL IN and NOT IN use value equality and let a match override errors" {
@@ -718,7 +718,7 @@ test "SPARQL IN and NOT IN use value equality and let a match override errors" {
         """,
         "",
     )?
-    assert ask(query, dataset)
+    assert ask(query, dataset)?
 }
 
 test "SPARQL term tests preserve RDF identity and validate numeric literal ranges" {
@@ -746,7 +746,7 @@ test "SPARQL term tests preserve RDF identity and validate numeric literal range
         """,
         "",
     )?
-    assert ask(query, dataset)
+    assert ask(query, dataset)?
 }
 
 test "SPARQL COUNT evaluates expressions, skips errors, and deduplicates successful terms" {
@@ -760,9 +760,9 @@ test "SPARQL COUNT evaluates expressions, skips errors, and deduplicates success
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?valid\t?unique\t?rows\n3\t2\t5\n"
+    assert tsv(select(query, dataset)?) == "?valid\t?unique\t?rows\n3\t2\t5\n"
     let empty = parse("SELECT (COUNT(STR(?x)) AS ?n) { ?s <urn:p> ?x }", "")?
-    assert tsv(select(empty, dataset)) == "?n\n0\n"
+    assert tsv(select(empty, dataset)?) == "?n\n0\n"
 }
 
 test "SPARQL ASK respects pagination and trailing VALUES" {
@@ -770,8 +770,8 @@ test "SPARQL ASK respects pagination and trailing VALUES" {
     let found = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 2 }", "")?
     let skipped = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 }", "")?
     let limited = parse("ASK {} LIMIT 0", "")?
-    assert found.is_ask && ask(found, dataset)
-    assert !ask(skipped, dataset) && !ask(limited, dataset)
+    assert found.is_ask && ask(found, dataset)?
+    assert !ask(skipped, dataset)? && !ask(limited, dataset)?
 }
 
 test "SPARQL EXISTS correlates paths inside the active graph without exporting variables" {
@@ -796,14 +796,14 @@ test "SPARQL EXISTS correlates paths inside the active graph without exporting v
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?s\n<urn:ex:a>\n"
+    assert tsv(select(query, dataset)?) == "?s\n<urn:ex:a>\n"
 }
 
 test "SPARQL paths distinguish a constant zero-length endpoint from a joined variable" {
     let dataset = semantic.trig.parse("", "")?
     let constant = parse("ASK { <urn:absent> <urn:p>* <urn:absent> }", "")?
     let variable = parse("ASK { VALUES ?x { <urn:absent> } ?x <urn:p>* ?x }", "")?
-    assert ask(constant, dataset) && !ask(variable, dataset)
+    assert ask(constant, dataset)? && !ask(variable, dataset)?
 }
 
 test "SPARQL CONSTRUCT emits distinct valid triples after selecting solutions" {
@@ -825,7 +825,7 @@ test "SPARQL CONSTRUCT emits distinct valid triples after selecting solutions" {
         "",
     )?
     assert is_construct(query)
-    assert semantic.turtle.serialize(construct(query, dataset)) == "<urn:a> <urn:p> \"value\" .\n"
+    assert semantic.turtle.serialize(construct(query, dataset)?) == "<urn:a> <urn:p> \"value\" .\n"
 }
 
 test "SPARQL CONSTRUCT gives template blanks a fresh scope for each solution" {
@@ -843,7 +843,7 @@ test "SPARQL CONSTRUCT gives template blanks a fresh scope for each solution" {
         """,
         "",
     )?
-    assert semantic.turtle.serialize(construct(query, dataset)) ==
+    assert semantic.turtle.serialize(construct(query, dataset)?) ==
         "_:construct1 <urn:about> _:construct0 .\n_:construct1 <urn:self> _:construct1 .\n_:construct2 <urn:about> _:construct0 .\n_:construct2 <urn:self> _:construct2 .\n"
 }
 
@@ -858,7 +858,7 @@ test "SPARQL subqueries export only projected variables and preserve duplicate s
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?hidden\t?x\n9\t1\n9\t1\n"
+    assert tsv(select(query, dataset)?) == "?hidden\t?x\n9\t1\n9\t1\n"
 }
 
 test "SPARQL subquery expressions and paths use the active named graph" {
@@ -882,7 +882,7 @@ test "SPARQL subquery expressions and paths use the active named graph" {
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?x\t?marked\n<urn:ex:c>\t\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>\n"
+    assert tsv(select(query, dataset)?) == "?x\t?marked\n<urn:ex:c>\t\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>\n"
 }
 
 test "SPARQL MINUS requires a shared bound variable and agreement on every shared binding" {
@@ -896,7 +896,7 @@ test "SPARQL MINUS requires a shared bound variable and agreement on every share
         """,
         "",
     )?
-    assert tsv(select(query, dataset)) == "?x\t?y\n1\t3\n1\t3\n\t3\n1.0\t3\n"
+    assert tsv(select(query, dataset)?) == "?x\t?y\n1\t3\n1\t3\n\t3\n1.0\t3\n"
 }
 
 test "SPARQL MINUS and NOT EXISTS differ when the right side refers to a left binding" {
@@ -904,13 +904,13 @@ test "SPARQL MINUS and NOT EXISTS differ when the right side refers to a left bi
     let minus = parse("ASK { VALUES ?x { 1 } MINUS { FILTER(?x = 1) } }", "")?
     let not_exists = parse("ASK { VALUES ?x { 1 } FILTER NOT EXISTS { FILTER(?x = 1) } }", "")?
     let nested = parse("ASK { VALUES ?x { 1 } FILTER EXISTS { MINUS { FILTER(?x = 1) } } }", "")?
-    assert ask(minus, dataset) && !ask(not_exists, dataset) && ask(nested, dataset)
+    assert ask(minus, dataset)? && !ask(not_exists, dataset)? && ask(nested, dataset)?
 }
 
 test "SPARQL MINUS right-hand variables can be bound later in the outer group" {
     let dataset = semantic.trig.parse("", "")?
     let query = parse("SELECT * { VALUES ?x { 1 } MINUS { VALUES ?y { 2 } } BIND(3 AS ?y) }", "")?
-    assert tsv(select(query, dataset)) == "?x\t?y\n1\t3\n"
+    assert tsv(select(query, dataset)?) == "?x\t?y\n1\t3\n"
 }
 
 test "SPARQL CONSTRUCT WHERE uses the same triples for matching and templating" {
@@ -930,7 +930,7 @@ test "SPARQL CONSTRUCT WHERE uses the same triples for matching and templating" 
         """,
         "",
     )?
-    let triples = construct(query, dataset)
+    let triples = construct(query, dataset)?
     assert triples.len() == 2
     assert triples[0].subject is .Blank(_)
     assert triples[0].subject != dataset.default_graph[0].subject
@@ -944,9 +944,9 @@ test "SPARQL REDUCED accepts duplicates through projection, subqueries, and pagi
     let reduced = parse("SELECT REDUCED ?x { VALUES ?x { 1 1 2 } } ORDER BY ?x OFFSET 1 LIMIT 1", "")?
     let distinct = parse("SELECT DISTINCT ?x { VALUES ?x { 1 1 2 } } ORDER BY ?x OFFSET 1 LIMIT 1", "")?
     let nested = parse("SELECT * { SELECT REDUCED * { VALUES ?x { 1 1 } } }", "")?
-    assert tsv(select(reduced, dataset)) == "?x\n1\n"
-    assert tsv(select(distinct, dataset)) == "?x\n2\n"
-    assert tsv(select(nested, dataset)) == "?x\n1\n1\n"
+    assert tsv(select(reduced, dataset)?) == "?x\n1\n"
+    assert tsv(select(distinct, dataset)?) == "?x\n2\n"
+    assert tsv(select(nested, dataset)?) == "?x\n1\n1\n"
 }
 
 test "SPARQL DESCRIBE follows blank-node cycles without following IRIs or incoming edges" {
@@ -963,7 +963,7 @@ test "SPARQL DESCRIBE follows blank-node cycles without following IRIs or incomi
         "",
     )?
     let query = parse("BASE <urn:ex:/> PREFIX : <urn:ex:> DESCRIBE :root :root <missing>", "")?
-    let graph = describe(query, dataset)
+    let graph = describe(query, dataset)?
     assert is_describe(query)
     assert graph.len() == 4
     for triple in graph { assert triple.predicate == "urn:ex:edge" }
@@ -987,10 +987,10 @@ test "SPARQL DESCRIBE selects variable targets from named graphs and slices befo
         "PREFIX : <urn:ex:> DESCRIBE :fixed ?s WHERE { GRAPH :g { ?s :rank ?rank } } ORDER BY ?rank OFFSET 1 LIMIT 1",
         "",
     )?
-    assert semantic.turtle.serialize(describe(query, dataset)) ==
+    assert semantic.turtle.serialize(describe(query, dataset)?) ==
         "<urn:ex:fixed> <urn:ex:label> \"fixed\" .\n<urn:ex:b> <urn:ex:label> \"second\" .\n"
     let skipped = parse("DESCRIBE <urn:ex:fixed> ?s WHERE { ?s <urn:ex:label> ?x } LIMIT 0", "")?
-    assert describe(skipped, dataset).len() == 1
+    assert (describe(skipped, dataset)?).len() == 1
 }
 
 test "SPARQL DESCRIBE star uses in-scope resource bindings, including blank nodes" {
@@ -1014,12 +1014,68 @@ test "SPARQL DESCRIBE star uses in-scope resource bindings, including blank node
         """,
         "",
     )?
-    let graph = describe(query, dataset)
+    let graph = describe(query, dataset)?
     assert graph.len() == 2
     let turtle = semantic.turtle.serialize(graph)
     assert turtle.contains("\"included\"") && turtle.contains("\"blank node\"")
     let trailing = parse("DESCRIBE ?x VALUES ?x { <urn:ex:root> UNDEF }", "")?
-    assert describe(trailing, dataset).len() == 1
+    assert (describe(trailing, dataset)?).len() == 1
+}
+
+test "SPARQL FROM merges triples without joining blank nodes across sources" {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        :root :p "ignored" .
+        :left { :root :p "shared" . _:b :p "left" . }
+        :right { :root :p "shared" . _:b :p "right" . }
+        """,
+        "",
+    )?
+    let query = parse(
+        """
+        PREFIX : <urn:ex:>
+        SELECT (COUNT(*) AS ?triples) (COUNT(DISTINCT ?s) AS ?subjects)
+        FROM :left FROM :right FROM :left
+        WHERE { { SELECT * { ?s :p ?o } } }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)?) == "?triples\t?subjects\n3\t3\n"
+    let disjoint = parse(
+        "PREFIX : <urn:ex:> ASK FROM :left FROM NAMED :left { ?s :p 'left' GRAPH :left { ?s :p 'left' } }",
+        "",
+    )?
+    assert !ask(disjoint, dataset)?
+}
+
+test "SPARQL FROM NAMED preserves selected empty graphs and replaces the default graph" {
+    let dataset = semantic.trig.parse("<urn:s> <urn:p> 0 . <urn:empty> {} <urn:other> {}", "")?
+    let query = parse(
+        "SELECT ?g FROM NAMED <urn:empty> FROM NAMED <urn:empty> WHERE { GRAPH ?g {} FILTER NOT EXISTS { ?s ?p ?o } }",
+        "",
+    )?
+    assert tsv(select(query, dataset)?) == "?g\n<urn:empty>\n"
+    let unchanged = parse("ASK { <urn:s> <urn:p> 0 GRAPH <urn:other> {} }", "")?
+    assert ask(unchanged, dataset)?
+}
+
+test "SPARQL graph queries use the selected default graph" {
+    let dataset = semantic.trig.parse("<urn:s> <urn:p> 'default' . <urn:g> { <urn:s> <urn:p> 'chosen' }", "")?
+    let construction = parse("CONSTRUCT { ?s <urn:q> ?o } FROM <urn:g> WHERE { ?s <urn:p> ?o }", "")?
+    let description = parse("DESCRIBE <urn:s> FROM <urn:g>", "")?
+    assert semantic.turtle.serialize(construct(construction, dataset)?) == "<urn:s> <urn:q> \"chosen\" .\n"
+    assert semantic.turtle.serialize(describe(description, dataset)?) == "<urn:s> <urn:p> \"chosen\" .\n"
+}
+
+test "SPARQL reports a missing dataset graph even when a query would skip matches" {
+    let dataset = semantic.trig.parse("<urn:present> {}", "")?
+    let query = parse("ASK FROM <urn:present> FROM NAMED <urn:missing> {} LIMIT 0", "")?
+    let missing = try {
+        let _ = ask(query, dataset)?
+        ""
+    } catch { MissingGraph { iri } => move iri }
+    assert missing == "urn:missing"
 }
 
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
@@ -1028,10 +1084,10 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "DESCRIBE * ?s",
         "DESCRIBE ?s WHERE",
         "DESCRIBE _:a",
-        "DESCRIBE ?s FROM <urn:remote> WHERE { ?s ?p ?o }",
+        "DESCRIBE ?s FROM ?g WHERE { ?s ?p ?o }",
         "CONSTRUCT WHERE { ?s <urn:p>/<urn:q> ?o }",
         "CONSTRUCT WHERE { ?s ?p ?o OPTIONAL { ?o ?q ?r } }",
-        "CONSTRUCT FROM <urn:g> WHERE { ?s ?p ?o }",
+        "CONSTRUCT FROM <urn:g> { ?s ?p ?o }",
         "SELECT DISTINCT REDUCED * {}",
         "SELECT REDUCED DISTINCT ?x {}",
         "SELECT * { SELECT ?s { ?s ?p ?o }",
@@ -1044,7 +1100,7 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "CONSTRUCT { ?s <urn:p>/<urn:q> ?o } WHERE { ?s ?p ?o }",
         "CONSTRUCT { GRAPH <urn:g> { ?s ?p ?o } } WHERE { ?s ?p ?o }",
         "SELECT * { GRAPH <urn:g> { _:x ?p ?o } _:x ?p ?o }",
-        "SELECT * FROM <urn:remote> WHERE { ?s ?p ?o }",
+        "SELECT * FROM NAMED WHERE { ?s ?p ?o }",
         "SELECT * { SERVICE <urn:remote> { ?s ?p ?o } }",
         "SELECT * { ?s <urn:p>/ ?o }",
         "SELECT * { ?s !(<urn:p>|) ?o }",

@@ -209,22 +209,26 @@ priv fn query_file(data_path: str, query_path: str) -> u8 needs { std.sys.Fs, st
         let query = semantic.sparql.parse(text, file_base(query_path)?)?
         let .Some(dataset) = read_dataset(data_path, .None) else { return 1 }
         if query.is_ask {
-            let answer = semantic.sparql.ask(query, dataset)
+            let answer = semantic.sparql.ask(query, dataset)?
             std.sys.Stdio.write_out(if answer { "true\n" } else { "false\n" })?
         } else if semantic.sparql.is_construct(query) {
-            let graph = semantic.sparql.construct(query, dataset)
+            let graph = semantic.sparql.construct(query, dataset)?
             std.sys.Stdio.write_out(semantic.turtle.serialize(graph))?
         } else if semantic.sparql.is_describe(query) {
-            let graph = semantic.sparql.describe(query, dataset)
+            let graph = semantic.sparql.describe(query, dataset)?
             std.sys.Stdio.write_out(semantic.turtle.serialize(graph))?
         } else {
-            let result = semantic.sparql.select(query, dataset)
+            let result = semantic.sparql.select(query, dataset)?
             std.sys.Stdio.write_out(semantic.sparql.tsv(result))?
         }
         0
     } catch {
         semantic.turtle.ParseError { line, column, message } => {
             std.sys.Stdio.eprintln("$query_path:$line:$column: $message")
+            1
+        },
+        semantic.sparql.MissingGraph { iri } => {
+            std.sys.Stdio.eprintln("$query_path: graph <$iri> is not present in $data_path")
             1
         },
         std.Malformed { .. } => {

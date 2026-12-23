@@ -59,6 +59,12 @@ pub fn Merger.append(mut merger: Merger, dataset: semantic.rdf.Dataset) {
     merger.sources += 1
 }
 
+/// Adds a graph to the default graph as an independent blank-node scope.
+pub fn Merger.append_default_graph(mut merger: Merger, triples: Vec<semantic.rdf.Triple>) {
+    append_graph(mut merger, triples, .None)
+    merger.sources += 1
+}
+
 pub fn Merger.finish(move merger: Merger) -> semantic.rdf.Dataset {
     move merger.dataset
 }

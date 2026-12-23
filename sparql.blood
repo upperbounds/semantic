@@ -38,6 +38,7 @@ pub struct Query {
     pub is_ask: bool,
     template: Option<Template>,
     description: Option<Vec<semantic.rdf.Node>>,
+    sources: Vec<DatasetSource>,
     has_paths: bool,
     columns: Vec<Column>,
     group: Group,
@@ -481,9 +482,12 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
 -> Query fails { semantic.turtle.ParseError } {
     let is_select = form == .Select
     let is_describe = form == .Describe
-    let construct_pattern: (Option<Template>, Option<Group>) =
-        if form == .Construct { parse_construct(mut p, text)? } else { (.None, .None) }
-    let (template, shorthand_group) = move construct_pattern
+    let template: Option<Template> = if form == .Construct && semantic.turtle.peek(p.reader, text) == '{' {
+        let (explicit, _) = parse_construct(mut p, text, false)?
+        .Some(move explicit)
+    } else {
+        .None
+    }
     let distinct = is_select && take_keyword(mut p, text, "DISTINCT")
     // REDUCED permits retaining every duplicate.
     let _ = is_select && !distinct && take_keyword(mut p, text, "REDUCED")
@@ -513,10 +517,13 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
             fail semantic.turtle.error(p.reader, text, "SELECT expects variables, (expression AS ?alias), or '*'")
         }
     }
-    if semantic.turtle.query_keyword(p.reader, text, "FROM") {
-        fail semantic.turtle.error(p.reader, text, "SPARQL FROM is unsupported; supply the dataset as a file")
-    }
-    let group = if shorthand_group is .Some(pattern) {
+    let sources = dataset_sources(mut p, text)?
+    let group = if form == .Construct && template.is_none() {
+        if !take_keyword(mut p, text, "WHERE") {
+            fail semantic.turtle.error(p.reader, text, "expected a CONSTRUCT template or WHERE")
+        }
+        let (shorthand, pattern) = parse_construct(mut p, text, true)?
+        template = .Some(move shorthand)
         move pattern
     } else {
         let has_where = take_keyword(mut p, text, "WHERE")
@@ -568,7 +575,7 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
         }
     }
     Query {
-        is_ask: form == .Ask, template: move template, description: move description,
+        is_ask: form == .Ask, template: move template, description: move description, sources: move sources,
         has_paths: p.has_paths, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
         projections: move projections, trailing_values: move trailing_values,
