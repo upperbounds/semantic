@@ -1,0 +1,51 @@
+namespace semantic.n3
+
+test "N3 round trips an implication without asserting its formulas" {
+    let input = "@prefix : <urn:example:> . { ?x a :Person ; :knows ?y } => { ?y :knownBy ?x . } ."
+    let document = parse(input, "")?
+    assert document.statements.len() == 1
+    let output = serialize(document)
+    assert output.contains(" => ")
+    assert parse(output, "")? == document
+    let failure = try {
+        let _ = to_rdf(document)?
+        ""
+    } catch { NotRdf { message } => message.clone() }
+    assert failure == "N3 implication cannot be represented in RDF"
+}
+
+test "N3 projects ordinary triples and collections to RDF without blank node collisions" {
+    let input = "@prefix : <urn:example:> . _:b0 :list (:a [ :p 'hello'@EN ]) ; :link :c . :c is :inverse of _:b0 ."
+    let document = parse(input, "")?
+    let actual = to_rdf(document)?
+    let expected = semantic.trig.parse("@prefix : <urn:example:> . _:shared :list (:a [ :p \"hello\"@en ]) ; :link :c ; :inverse :c .", "")?
+    assert semantic.compare.isomorphic(actual, expected)
+}
+
+test "N3 quotes nested formulas and preserves backward implication" {
+    let input = "@prefix : <urn:example:> . { { ?x :p ?y } :saidBy :author } <= { ?x :q (?y :v) } ."
+    let document = parse(input, "")?
+    let output = serialize(document)
+    assert output.contains(" <= ")
+    assert parse(output, "")? == document
+}
+
+test "N3 resolves the implicit local namespace and honors explicit prefix declarations" {
+    let document = parse(":item :p :first . @prefix : <urn:ex:> . :item :p :second .", "https://example.test/rules.n3")?
+    let actual = to_rdf(document)?
+    let expected = semantic.trig.parse(
+        "<https://example.test/rules.n3#item> <https://example.test/rules.n3#p> <https://example.test/rules.n3#first> . <urn:ex:item> <urn:ex:p> <urn:ex:second> .",
+        "",
+    )?
+    assert semantic.compare.isomorphic(actual, expected)
+}
+
+test "N3 rejects an unclosed formula or missing implication operand" {
+    for text in ["{ ?x <urn:p> ?y .", "{ ?x <urn:p> ?y } => ."] {
+        let accepted = try {
+            let _ = parse(text, "")?
+            true
+        } catch { semantic.turtle.ParseError { .. } => false }
+        assert !accepted
+    }
+}

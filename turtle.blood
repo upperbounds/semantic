@@ -6,12 +6,18 @@ pub struct ParseError {
     pub message: str,
 }
 
-priv struct Parser {
-    at: u64,
+/// Lexical state shared by the Turtle, TriG and N3 readers.
+pub struct Reader {
+    pub at: u64,
     base: str,
     prefixes: Map<str, str>,
     labels: Map<str, str>,
     next_blank: u64,
+    implicit_namespace: bool,
+}
+
+priv struct Parser {
+    reader: Reader,
     dataset: semantic.rdf.Dataset,
     graph: Option<u64>,
 }
@@ -19,7 +25,35 @@ priv struct Parser {
 priv const RDF: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 priv const XSD: str = "http://www.w3.org/2001/XMLSchema#"
 
-priv fn error(p: Parser, text: str, message: str) -> ParseError {
+pub fn Reader.new(base: str, text: str) -> Reader fails { ParseError } {
+    let reader = Reader {
+        at: 0, base: base.clone(), prefixes: Map.new(), labels: Map.new(), next_blank: 0, implicit_namespace: false,
+    }
+    if !base.is_empty() && !semantic.iri.is_absolute(base) {
+        fail error(reader, text, "base IRI must be absolute")
+    }
+    move reader
+}
+
+pub fn Reader.n3(base: str, text: str) -> Reader fails { ParseError } {
+    let reader = Reader.new(base, text)?
+    reader.implicit_namespace = true
+    move reader
+}
+
+pub fn Reader.nested(p: Reader) -> Reader {
+    Reader {
+        at: p.at, base: p.base.clone(), prefixes: p.prefixes.clone(), labels: Map.new(),
+        next_blank: p.next_blank, implicit_namespace: p.implicit_namespace,
+    }
+}
+
+pub fn Reader.resume(mut p: Reader, nested: Reader) {
+    p.at = nested.at
+    p.next_blank = nested.next_blank
+}
+
+pub fn error(p: Reader, text: str, message: str) -> ParseError {
     let line: u64 = 1
     let column: u64 = 1
     let last_cr = false
@@ -40,26 +74,26 @@ priv fn byte_at(text: str, at: u64) -> u8 {
     if at < text.len() { text.byte(at) } else { 0 }
 }
 
-priv fn peek(p: Parser, text: str) -> u8 { byte_at(text, p.at) }
+pub fn peek(p: Reader, text: str) -> u8 { byte_at(text, p.at) }
 
-priv fn starts(p: Parser, text: str, prefix: str) -> bool {
+pub fn starts(p: Reader, text: str, prefix: str) -> bool {
     let end = p.at + prefix.len()
     end <= text.len() && text.is_char_boundary(end) && text[p.at..end] == prefix
 }
 
-priv fn consume(mut p: Parser, text: str, b: u8) -> bool {
+pub fn consume(mut p: Reader, text: str, b: u8) -> bool {
     if p.at == text.len() || peek(p, text) != b { return false }
     p.at += 1
     true
 }
 
-priv fn expect(mut p: Parser, text: str, b: u8, message: str) fails { ParseError } {
+pub fn expect(mut p: Reader, text: str, b: u8, message: str) fails { ParseError } {
     if !consume(mut p, text, b) { fail error(p, text, message) }
 }
 
 priv fn space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 
-priv fn skip(mut p: Parser, text: str) {
+pub fn skip(mut p: Reader, text: str) {
     while p.at < text.len() {
         let b = peek(p, text)
         if space(b) {
@@ -87,7 +121,7 @@ priv fn iri_forbidden(cp: u32) -> bool {
         cp == 94 || cp == 96 || cp == 123 || cp == 124 || cp == 125
 }
 
-priv fn escape(mut p: Parser, text: str, iri: bool) -> str fails { ParseError } {
+priv fn escape(mut p: Reader, text: str, iri: bool) -> str fails { ParseError } {
     p.at += 1
     if p.at == text.len() { fail error(p, text, "unterminated escape") }
     let b = peek(p, text)
@@ -120,7 +154,7 @@ priv fn escape(mut p: Parser, text: str, iri: bool) -> str fails { ParseError } 
     }
 }
 
-priv fn read_delimited(mut p: Parser, text: str, ending: str, iri: bool) -> str fails { ParseError } {
+priv fn read_delimited(mut p: Reader, text: str, ending: str, iri: bool) -> str fails { ParseError } {
     let value = ""
     let start = p.at
     while p.at < text.len() {
@@ -145,7 +179,7 @@ priv fn read_delimited(mut p: Parser, text: str, ending: str, iri: bool) -> str 
     fail error(p, text, "unterminated IRI or string")
 }
 
-priv fn read_iri_ref(mut p: Parser, text: str) -> str fails { ParseError } {
+priv fn read_iri_ref(mut p: Reader, text: str) -> str fails { ParseError } {
     expect(mut p, text, '<', "expected '<'")?
     let reference = read_delimited(mut p, text, ">", true)?
     if semantic.iri.is_absolute(reference) { return move reference }
@@ -195,7 +229,7 @@ priv fn local_escape(b: u8) -> bool {
     false
 }
 
-priv fn read_local(mut p: Parser, text: str) -> str fails { ParseError } {
+priv fn read_local(mut p: Reader, text: str) -> str fails { ParseError } {
     let start = p.at
     let end = start
     let segment = start
@@ -231,7 +265,7 @@ priv fn read_local(mut p: Parser, text: str) -> str fails { ParseError } {
     move value
 }
 
-priv fn read_prefix(mut p: Parser, text: str) -> str fails { ParseError } {
+priv fn read_prefix(mut p: Reader, text: str) -> str fails { ParseError } {
     let start = p.at
     let end = prefix_end(text, start)
     p.at = end
@@ -239,23 +273,27 @@ priv fn read_prefix(mut p: Parser, text: str) -> str fails { ParseError } {
     text[start..end].clone()
 }
 
-priv fn read_iri(mut p: Parser, text: str) -> str fails { ParseError } {
+pub fn read_iri(mut p: Reader, text: str) -> str fails { ParseError } {
     if peek(p, text) == '<' { return read_iri_ref(mut p, text)? }
     let prefix = read_prefix(mut p, text)?
-    let .Some(expansion) = p.prefixes.lookup(prefix) else {
+    let expansion = if p.prefixes.lookup(prefix) is .Some(value) {
+        move value
+    } else if prefix.is_empty() && p.implicit_namespace && !p.base.is_empty() {
+        semantic.iri.resolve(p.base, "#")
+    } else {
         fail error(p, text, "undefined prefix '$prefix'")
     }
     let local = read_local(mut p, text)?
     "$expansion$local"
 }
 
-priv fn fresh_label(mut p: Parser) -> str {
+pub fn fresh_label(mut p: Reader) -> str {
     let label = "b${p.next_blank}"
     p.next_blank += 1
     move label
 }
 
-priv fn read_blank(mut p: Parser, text: str) -> semantic.rdf.Node fails { ParseError } {
+pub fn read_blank(mut p: Reader, text: str) -> semantic.rdf.Node fails { ParseError } {
     p.at += 2
     let start = p.at
     if start == text.len() { fail error(p, text, "expected a blank node label") }
@@ -284,6 +322,22 @@ priv fn read_blank(mut p: Parser, text: str) -> semantic.rdf.Node fails { ParseE
     .Blank(move value)
 }
 
+/// Reads an N3 quick variable with the Turtle name character classes.
+pub fn read_variable(mut p: Reader, text: str) -> str fails { ParseError } {
+    expect(mut p, text, '?', "expected '?' before a variable")?
+    let start = p.at
+    if p.at == text.len() { fail error(p, text, "expected a variable name") }
+    let first = std.text.decode_char(text, p.at)
+    if !name_base(first.c) && first.c != 95 { fail error(p, text, "expected a variable name") }
+    p.at += first.len
+    while p.at < text.len() {
+        let d = std.text.decode_char(text, p.at)
+        if !name_tail(d.c) { break }
+        p.at += d.len
+    }
+    text[start..p.at].clone()
+}
+
 priv fn emit(mut p: Parser, subject: semantic.rdf.Node, predicate: str, move object: semantic.rdf.Object) {
     let triple = semantic.rdf.Triple {
         subject: subject.clone(), predicate: predicate.clone(), object: move object,
@@ -301,7 +355,7 @@ priv fn digits(text: str, start: u64) -> u64 {
     at
 }
 
-priv fn read_numeric(mut p: Parser, text: str) -> semantic.rdf.Object fails { ParseError } {
+priv fn read_numeric(mut p: Reader, text: str) -> semantic.rdf.Literal fails { ParseError } {
     let start = p.at
     let unsigned = if peek(p, text) == '+' || peek(p, text) == '-' { start + 1 } else { start }
     let whole_end = digits(text, unsigned)
@@ -324,11 +378,11 @@ priv fn read_numeric(mut p: Parser, text: str) -> semantic.rdf.Object fails { Pa
     typed(text[start..end].clone(), "$XSD$datatype")
 }
 
-priv fn typed(lexical: str, datatype: str) -> semantic.rdf.Object {
-    .Value(semantic.rdf.Literal { lexical: lexical.clone(), kind: .Datatype(datatype.clone()) })
+priv fn typed(lexical: str, datatype: str) -> semantic.rdf.Literal {
+    semantic.rdf.Literal { lexical: lexical.clone(), kind: .Datatype(datatype.clone()) }
 }
 
-priv fn read_language(mut p: Parser, text: str) -> str fails { ParseError } {
+priv fn read_language(mut p: Reader, text: str) -> str fails { ParseError } {
     p.at += 1
     let start = p.at
     while alpha(peek(p, text).to_u32()) { p.at += 1 }
@@ -341,7 +395,7 @@ priv fn read_language(mut p: Parser, text: str) -> str fails { ParseError } {
     text[start..p.at].lower()
 }
 
-priv fn read_literal(mut p: Parser, text: str) -> semantic.rdf.Object fails { ParseError } {
+priv fn read_literal(mut p: Reader, text: str) -> semantic.rdf.Literal fails { ParseError } {
     let quote = if peek(p, text) == '"' { "\"" } else { "'" }
     let long = "$quote$quote$quote"
     let end = if starts(p, text, long) { long.clone() } else { quote.clone() }
@@ -349,7 +403,7 @@ priv fn read_literal(mut p: Parser, text: str) -> semantic.rdf.Object fails { Pa
     let lexical = read_delimited(mut p, text, end, false)?
     skip(mut p, text)
     if peek(p, text) == '@' {
-        return .Value(semantic.rdf.Literal { lexical: move lexical, kind: .Language(read_language(mut p, text)?) })
+        return semantic.rdf.Literal { lexical: move lexical, kind: .Language(read_language(mut p, text)?) }
     }
     if starts(p, text, "^^") {
         p.at += 2
@@ -359,18 +413,18 @@ priv fn read_literal(mut p: Parser, text: str) -> semantic.rdf.Object fails { Pa
     typed(lexical, semantic.rdf.STRING)
 }
 
-priv fn keyword(p: Parser, text: str, word: str) -> bool {
+pub fn keyword(p: Reader, text: str, word: str) -> bool {
     starts(p, text, word) && keyword_boundary(p, text, word.len())
 }
 
-priv fn keyword_boundary(p: Parser, text: str, width: u64) -> bool {
+priv fn keyword_boundary(p: Reader, text: str, width: u64) -> bool {
     let end = p.at + width
     if end == text.len() { return true }
     let next = std.text.decode_char(text, end).c
     next != 58 && !name_tail(next) && byte_at(text, prefix_end(text, p.at)) != ':'
 }
 
-priv fn read_verb(mut p: Parser, text: str) -> str fails { ParseError } {
+priv fn read_verb(mut p: Reader, text: str) -> str fails { ParseError } {
     if keyword(p, text, "a") {
         p.at += 1
         return "${RDF}type"
@@ -380,36 +434,37 @@ priv fn read_verb(mut p: Parser, text: str) -> str fails { ParseError } {
 
 priv fn properties(mut p: Parser, text: str, subject: semantic.rdf.Node, depth: u64) fails { ParseError } {
     while true {
-        let predicate = read_verb(mut p, text)?
+        let predicate = read_verb(mut p.reader, text)?
         while true {
-            skip(mut p, text)
+            skip(mut p.reader, text)
             let object = read_object(mut p, text, depth)?
             emit(mut p, subject, predicate, move object)
-            skip(mut p, text)
-            if !consume(mut p, text, ',') { break }
+            skip(mut p.reader, text)
+            if !consume(mut p.reader, text, ',') { break }
         }
-        if !consume(mut p, text, ';') { break }
-        skip(mut p, text)
-        while consume(mut p, text, ';') { skip(mut p, text) }
-        if peek(p, text) == '.' || peek(p, text) == ']' || peek(p, text) == '}' { break }
+        if !consume(mut p.reader, text, ';') { break }
+        skip(mut p.reader, text)
+        while consume(mut p.reader, text, ';') { skip(mut p.reader, text) }
+        let next = peek(p.reader, text)
+        if next == '.' || next == ']' || next == '}' { break }
     }
 }
 
 priv fn collection(mut p: Parser, text: str, depth: u64) -> semantic.rdf.Node fails { ParseError } {
-    p.at += 1
-    skip(mut p, text)
-    if consume(mut p, text, ')') { return .Iri("${RDF}nil") }
-    let head = semantic.rdf.Node.Blank(fresh_label(mut p))
+    p.reader.at += 1
+    skip(mut p.reader, text)
+    if consume(mut p.reader, text, ')') { return .Iri("${RDF}nil") }
+    let head = semantic.rdf.Node.Blank(fresh_label(mut p.reader))
     let cell = head.clone()
     while true {
         let item = read_object(mut p, text, depth)?
         emit(mut p, cell, "${RDF}first", move item)
-        skip(mut p, text)
-        if consume(mut p, text, ')') {
+        skip(mut p.reader, text)
+        if consume(mut p.reader, text, ')') {
             emit(mut p, cell, "${RDF}rest", .Resource(.Iri("${RDF}nil")))
             break
         }
-        let next = semantic.rdf.Node.Blank(fresh_label(mut p))
+        let next = semantic.rdf.Node.Blank(fresh_label(mut p.reader))
         emit(mut p, cell, "${RDF}rest", .Resource(next.clone()))
         cell = move next
     }
@@ -422,58 +477,63 @@ priv struct Subject {
 }
 
 priv fn read_subject(mut p: Parser, text: str, depth: u64) -> Subject fails { ParseError } {
-    if depth > 256 { fail error(p, text, "Turtle nesting exceeds 256 levels") }
-    if consume(mut p, text, '[') {
-        skip(mut p, text)
-        let node = semantic.rdf.Node.Blank(fresh_label(mut p))
-        let has_properties = !consume(mut p, text, ']')
+    if depth > 256 { fail error(p.reader, text, "Turtle nesting exceeds 256 levels") }
+    if consume(mut p.reader, text, '[') {
+        skip(mut p.reader, text)
+        let node = semantic.rdf.Node.Blank(fresh_label(mut p.reader))
+        let has_properties = !consume(mut p.reader, text, ']')
         if has_properties {
             properties(mut p, text, node, depth + 1)?
-            expect(mut p, text, ']', "expected ']' after blank node properties")?
+            expect(mut p.reader, text, ']', "expected ']' after blank node properties")?
         }
         return Subject { node: move node, has_properties }
     }
-    let node: semantic.rdf.Node = if peek(p, text) == '(' {
+    let node: semantic.rdf.Node = if peek(p.reader, text) == '(' {
         collection(mut p, text, depth + 1)?
-    } else if starts(p, text, "_:") {
-        read_blank(mut p, text)?
+    } else if starts(p.reader, text, "_:") {
+        read_blank(mut p.reader, text)?
     } else {
-        .Iri(read_iri(mut p, text)?)
+        .Iri(read_iri(mut p.reader, text)?)
     }
     Subject { node: move node, has_properties: false }
 }
 
-priv fn read_object(mut p: Parser, text: str, depth: u64) -> semantic.rdf.Object fails { ParseError } {
+pub fn literal(mut p: Reader, text: str) -> Option<semantic.rdf.Literal> fails { ParseError } {
     let b = peek(p, text)
-    if b == '"' || b == '\'' { return read_literal(mut p, text)? }
-    if digit(b.to_u32()) || b == '.' || b == '+' || b == '-' { return read_numeric(mut p, text)? }
+    if b == '"' || b == '\'' { return .Some(read_literal(mut p, text)?) }
+    if digit(b.to_u32()) || b == '.' || b == '+' || b == '-' { return .Some(read_numeric(mut p, text)?) }
     if keyword(p, text, "true") {
         p.at += 4
-        return typed("true", "${XSD}boolean")
+        return .Some(typed("true", "${XSD}boolean"))
     }
     if keyword(p, text, "false") {
         p.at += 5
-        return typed("false", "${XSD}boolean")
+        return .Some(typed("false", "${XSD}boolean"))
     }
+    .None
+}
+
+priv fn read_object(mut p: Parser, text: str, depth: u64) -> semantic.rdf.Object fails { ParseError } {
+    if literal(mut p.reader, text)? is .Some(value) { return .Value(move value) }
     let subject = read_subject(mut p, text, depth)?
     .Resource(subject.node.clone())
 }
 
-priv fn directive(mut p: Parser, text: str, trig: bool) -> bool fails { ParseError } {
+pub fn directive(mut p: Reader, text: str, adjacent_tokens: bool) -> bool fails { ParseError } {
     let old = peek(p, text) == '@'
     let start = if old { p.at + 1 } else { p.at }
     let length: u64 = 0
     let prefix = false
     let after_prefix = byte_at(text, start + 6)
     if start + 6 < text.len() && text.is_char_boundary(start + 6) &&
-        (space(after_prefix) || (trig && (after_prefix == '#' || (old && after_prefix == ':')))) {
+        (space(after_prefix) || (adjacent_tokens && (after_prefix == '#' || (old && after_prefix == ':')))) {
         let token = text[start..start + 6]
         prefix = if old { token == "prefix" } else { token.lower() == "prefix" }
         if prefix { length = 6 }
     }
     let after_base = byte_at(text, start + 4)
     if length == 0 && start + 4 < text.len() && text.is_char_boundary(start + 4) &&
-        (space(after_base) || (trig && (after_base == '<' || after_base == '#'))) {
+        (space(after_base) || (adjacent_tokens && (after_base == '<' || after_base == '#'))) {
         let token = text[start..start + 4]
         if (old && token == "base") || (!old && token.lower() == "base") { length = 4 }
     }
@@ -494,35 +554,35 @@ priv fn directive(mut p: Parser, text: str, trig: bool) -> bool fails { ParseErr
 }
 
 priv fn statement_body(mut p: Parser, text: str, subject: Subject, in_block: bool) fails { ParseError } {
-    let b = peek(p, text)
+    let b = peek(p.reader, text)
     if !subject.has_properties || (b != '.' && !(in_block && b == '}')) {
         properties(mut p, text, subject.node, 0)?
     }
 }
 
 priv fn graph_block(mut p: Parser, text: str, move name: Option<semantic.rdf.Node>) fails { ParseError } {
-    expect(mut p, text, '{', "expected '{' to open a graph")?
+    expect(mut p.reader, text, '{', "expected '{' to open a graph")?
     if move name is .Some(node) {
         p.graph = .Some(p.dataset.named_graphs.ensure(move node, []))
     }
-    skip(mut p, text)
-    while !consume(mut p, text, '}') {
+    skip(mut p.reader, text)
+    while !consume(mut p.reader, text, '}') {
         let subject = read_subject(mut p, text, 0)?
-        skip(mut p, text)
+        skip(mut p.reader, text)
         statement_body(mut p, text, subject, true)?
-        if peek(p, text) != '}' { expect(mut p, text, '.', "expected '.' or '}' in graph")? }
-        skip(mut p, text)
+        if peek(p.reader, text) != '}' { expect(mut p.reader, text, '.', "expected '.' or '}' in graph")? }
+        skip(mut p.reader, text)
     }
     p.graph = .None
 }
 
-priv fn graph_keyword(p: Parser, text: str) -> bool {
+priv fn graph_keyword(p: Reader, text: str) -> bool {
     let end = p.at + 5
     end <= text.len() && text.is_char_boundary(end) &&
         text[p.at..end].lower() == "graph" && keyword_boundary(p, text, 5)
 }
 
-priv fn graph_label(mut p: Parser, text: str) -> semantic.rdf.Node fails { ParseError } {
+priv fn graph_label(mut p: Reader, text: str) -> semantic.rdf.Node fails { ParseError } {
     if consume(mut p, text, '[') {
         skip(mut p, text)
         expect(mut p, text, ']', "expected an empty blank node label")?
@@ -533,42 +593,39 @@ priv fn graph_label(mut p: Parser, text: str) -> semantic.rdf.Node fails { Parse
 }
 
 priv fn statement(mut p: Parser, text: str, allow_graphs: bool) fails { ParseError } {
-    if allow_graphs && peek(p, text) == '{' {
+    if allow_graphs && peek(p.reader, text) == '{' {
         graph_block(mut p, text, .None)?
         return
     }
-    if allow_graphs && graph_keyword(p, text) {
-        p.at += 5
-        skip(mut p, text)
-        let name = graph_label(mut p, text)?
-        skip(mut p, text)
+    if allow_graphs && graph_keyword(p.reader, text) {
+        p.reader.at += 5
+        skip(mut p.reader, text)
+        let name = graph_label(mut p.reader, text)?
+        skip(mut p.reader, text)
         graph_block(mut p, text, .Some(move name))?
         return
     }
-    let collection_subject = peek(p, text) == '('
+    let collection_subject = peek(p.reader, text) == '('
     let subject = read_subject(mut p, text, 0)?
-    skip(mut p, text)
-    if allow_graphs && !collection_subject && !subject.has_properties && peek(p, text) == '{' {
+    skip(mut p.reader, text)
+    if allow_graphs && !collection_subject && !subject.has_properties && peek(p.reader, text) == '{' {
         graph_block(mut p, text, .Some(subject.node.clone()))?
         return
     }
     statement_body(mut p, text, subject, false)?
-    expect(mut p, text, '.', "expected '.' after Turtle statement")?
+    expect(mut p.reader, text, '.', "expected '.' after Turtle statement")?
 }
 
 priv fn parse_document(text: str, base: str, allow_graphs: bool) -> semantic.rdf.Dataset fails { ParseError } {
     let p = Parser {
-        at: 0, base: base.clone(), prefixes: Map.new(), labels: Map.new(), next_blank: 0,
+        reader: Reader.new(base, text)?,
         dataset: semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() },
         graph: .None,
     }
-    if !base.is_empty() && !semantic.iri.is_absolute(base) {
-        fail error(p, text, "base IRI must be absolute")
-    }
-    skip(mut p, text)
-    while p.at < text.len() {
-        if !directive(mut p, text, allow_graphs)? { statement(mut p, text, allow_graphs)? }
-        skip(mut p, text)
+    skip(mut p.reader, text)
+    while p.reader.at < text.len() {
+        if !directive(mut p.reader, text, allow_graphs)? { statement(mut p, text, allow_graphs)? }
+        skip(mut p.reader, text)
     }
     move p.dataset
 }

@@ -264,7 +264,7 @@ pub fn write_node(mut out: str, node: semantic.rdf.Node) {
     }
 }
 
-priv fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
+pub fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
     out.push("\"")
     for cp in literal.lexical.chars() {
         out.push(match cp {

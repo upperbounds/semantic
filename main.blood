@@ -1,6 +1,6 @@
 namespace semantic
 
-priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal datasets, 1 for different datasets, and 2 on error.\n"
+priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\n"
 
 priv fn file_base(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let absolute = std.sys.Fs.resolve(path)?
@@ -16,6 +16,17 @@ priv fn file_base(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError
 
 priv fn read_dataset(path: str, base_override: Option<str>) -> Option<semantic.rdf.Dataset>
 needs { std.sys.Fs, std.sys.Stdio } {
+    if path.ends_with(".n3") {
+        let .Some(document) = read_n3(path, base_override) else { return .None }
+        return try {
+            .Some(semantic.n3.to_rdf(document)?)
+        } catch {
+            semantic.n3.NotRdf { message } => {
+                std.sys.Stdio.eprintln("$path: $message")
+                .None
+            },
+        }
+    }
     try {
         let text = std.sys.Fs.read_text(path)?
         if path.ends_with(".nq") { return .Some(semantic.nquads.parse(text)?) }
@@ -58,6 +69,28 @@ needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
+priv fn read_n3(path: str, base_override: Option<str>) -> Option<semantic.n3.Document>
+needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        let base = if base_override is .Some(iri) { iri.clone() } else { file_base(path)? }
+        .Some(semantic.n3.parse(text, base)?)
+    } catch {
+        semantic.turtle.ParseError { line, column, message } => {
+            std.sys.Stdio.eprintln("$path:$line:$column: $message")
+            .None
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("$path: invalid UTF-8")
+            .None
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("$path: I/O error")
+            .None
+        },
+    }
+}
+
 priv fn write_dataset(dataset: semantic.rdf.Dataset, target: str, context: str) -> u8 needs { std.sys.Stdio } {
     if target != "nquads" && target != "trig" && target != "jsonld" && !dataset.named_graphs.is_empty() {
         std.sys.Stdio.eprintln("$context: cannot convert named graphs to $target; use --to trig, --to jsonld, or --to nquads")
@@ -87,7 +120,7 @@ priv fn write_dataset(dataset: semantic.rdf.Dataset, target: str, context: str) 
 
 priv fn valid_target(target: str) -> bool {
     target == "ntriples" || target == "nquads" || target == "turtle" || target == "ttl" || target == "trig" ||
-        target == "jsonld"
+        target == "jsonld" || target == "n3"
 }
 
 priv fn validate_or_convert(args: Vec<str>, convert: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -99,13 +132,27 @@ priv fn validate_or_convert(args: Vec<str>, convert: bool) -> u8 needs { std.sys
     }
     let path = if with_base { args[first + 2] } else { args[first] }
     let base: Option<str> = if with_base {
-        if !(path.ends_with(".ttl") || path.ends_with(".trig") || path.ends_with(".jsonld")) || args[first + 1].is_empty() {
-            std.sys.Stdio.eprintln("--base requires a nonempty IRI and a .ttl, .trig, or .jsonld input")
+        if !(path.ends_with(".ttl") || path.ends_with(".trig") || path.ends_with(".jsonld") || path.ends_with(".n3")) ||
+            args[first + 1].is_empty() {
+            std.sys.Stdio.eprintln("--base requires a nonempty IRI and a .ttl, .trig, .n3, or .jsonld input")
             return 2
         }
         .Some(args[first + 1].clone())
     } else {
         .None
+    }
+    if path.ends_with(".n3") && (!convert || args[2] == "n3") {
+        let .Some(document) = read_n3(path, base) else { return 1 }
+        if !convert { return 0 }
+        return try {
+            std.sys.Stdio.write_out(semantic.n3.serialize(document))?
+            0
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("$path: I/O error writing output")
+                1
+            },
+        }
     }
     let .Some(dataset) = read_dataset(path, base) else { return 1 }
     if convert { write_dataset(dataset, args[2], path) } else { 0 }

@@ -1,0 +1,327 @@
+namespace semantic.n3
+
+@derive(Eq)
+pub enum Term {
+    Resource(semantic.rdf.Node),
+    Literal(semantic.rdf.Literal),
+    Variable(str),
+    Collection(Vec<Term>),
+    Formula(Vec<Statement>),
+}
+
+@derive(Eq)
+pub enum Statement {
+    Triple { subject: Term, predicate: Term, object: Term },
+    Standalone(Term),
+}
+
+@derive(Eq)
+pub struct Document {
+    pub statements: Vec<Statement>,
+}
+
+pub struct NotRdf {
+    pub message: str,
+}
+
+priv const RDF: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+priv const IMPLIES: str = "http://www.w3.org/2000/10/swap/log#implies"
+priv const IMPLIED_BY: str = "http://www.w3.org/2000/10/swap/log#impliedBy"
+priv const SAME_AS: str = "http://www.w3.org/2002/07/owl#sameAs"
+
+priv fn iri(value: str) -> Term { .Resource(.Iri(value.clone())) }
+
+priv fn add(mut statements: Vec<Statement>, subject: Term, predicate: Term, move object: Term, reverse: bool) {
+    if reverse {
+        statements.push(.Triple { subject: move object, predicate: predicate.clone(), object: subject.clone() })
+    } else {
+        statements.push(.Triple { subject: subject.clone(), predicate: predicate.clone(), object: move object })
+    }
+}
+
+priv fn term(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str, depth: u64)
+-> Term fails { semantic.turtle.ParseError } {
+    if depth > 256 { fail semantic.turtle.error(reader, text, "N3 nesting exceeds 256 levels") }
+    if reader.at == text.len() { fail semantic.turtle.error(reader, text, "expected an N3 term") }
+    let next = semantic.turtle.peek(reader, text)
+    if next == '{' {
+        reader.at += 1
+        let nested = reader.nested()
+        let quoted: Vec<Statement> = []
+        body(mut nested, mut quoted, text, depth + 1, true)?
+        reader.resume(nested)
+        return .Formula(move quoted)
+    }
+    if next == '(' {
+        reader.at += 1
+        let items: Vec<Term> = []
+        semantic.turtle.skip(mut reader, text)
+        while !semantic.turtle.consume(mut reader, text, ')') {
+            items.push(expression(mut reader, mut statements, text, depth + 1)?)
+            semantic.turtle.skip(mut reader, text)
+        }
+        return .Collection(move items)
+    }
+    if next == '[' {
+        reader.at += 1
+        semantic.turtle.skip(mut reader, text)
+        let subject: Term = if semantic.turtle.keyword(reader, text, "id") {
+            reader.at += 2
+            semantic.turtle.skip(mut reader, text)
+            iri(semantic.turtle.read_iri(mut reader, text)?)
+        } else {
+            .Resource(.Blank(semantic.turtle.fresh_label(mut reader)))
+        }
+        semantic.turtle.skip(mut reader, text)
+        if !semantic.turtle.consume(mut reader, text, ']') {
+            properties(mut reader, mut statements, text, subject, depth + 1)?
+            semantic.turtle.expect(mut reader, text, ']', "expected ']' after N3 property list")?
+        }
+        return move subject
+    }
+    if next == '?' { return .Variable(semantic.turtle.read_variable(mut reader, text)?) }
+    if semantic.turtle.starts(reader, text, "_:") {
+        return .Resource(semantic.turtle.read_blank(mut reader, text)?)
+    }
+    if semantic.turtle.literal(mut reader, text)? is .Some(value) { return .Literal(move value) }
+    if next == '@' { fail semantic.turtle.error(reader, text, "unsupported N3 directive or keyword") }
+    iri(semantic.turtle.read_iri(mut reader, text)?)
+}
+
+priv fn expression(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str, depth: u64)
+-> Term fails { semantic.turtle.ParseError } {
+    let value = term(mut reader, mut statements, text, depth)?
+    semantic.turtle.skip(mut reader, text)
+    while semantic.turtle.peek(reader, text) == '!' || semantic.turtle.peek(reader, text) == '^' {
+        let reverse = semantic.turtle.peek(reader, text) == '^'
+        reader.at += 1
+        semantic.turtle.skip(mut reader, text)
+        let predicate = term(mut reader, mut statements, text, depth)?
+        let next = Term.Resource(.Blank(semantic.turtle.fresh_label(mut reader)))
+        add(mut statements, value, predicate, next.clone(), reverse)
+        value = move next
+        semantic.turtle.skip(mut reader, text)
+    }
+    move value
+}
+
+priv struct Verb {
+    predicate: Term,
+    reverse: bool,
+}
+
+// IRIREF takes precedence over a symbolic verb beginning with '<'.
+priv fn angle_iri(reader: semantic.turtle.Reader, text: str) -> bool {
+    for i in reader.at + 1..text.len() {
+        let b = text.byte(i)
+        if b == '>' { return true }
+        if b <= 32 || b == '<' || b == '"' || b == '{' || b == '}' || b == '|' || b == '^' || b == '`' {
+            return false
+        }
+    }
+    false
+}
+
+priv fn verb(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str, depth: u64)
+-> Verb fails { semantic.turtle.ParseError } {
+    if semantic.turtle.keyword(reader, text, "a") {
+        reader.at += 1
+        return Verb { predicate: iri("${RDF}type"), reverse: false }
+    }
+    if semantic.turtle.consume(mut reader, text, '=') {
+        let predicate = if semantic.turtle.consume(mut reader, text, '>') { IMPLIES } else { SAME_AS }
+        return Verb { predicate: iri(predicate), reverse: false }
+    }
+    if semantic.turtle.starts(reader, text, "<=") && !angle_iri(reader, text) {
+        reader.at += 2
+        return Verb { predicate: iri(IMPLIED_BY), reverse: false }
+    }
+    let needs_of = semantic.turtle.keyword(reader, text, "is")
+    let reverse = needs_of || (semantic.turtle.starts(reader, text, "<-") && !angle_iri(reader, text))
+    if reverse {
+        reader.at += 2
+    } else if semantic.turtle.keyword(reader, text, "has") {
+        reader.at += 3
+    }
+    semantic.turtle.skip(mut reader, text)
+    let predicate = expression(mut reader, mut statements, text, depth)?
+    if needs_of {
+        if !semantic.turtle.keyword(reader, text, "of") {
+            fail semantic.turtle.error(reader, text, "expected 'of' after inverse predicate")
+        }
+        reader.at += 2
+    }
+    Verb { predicate: move predicate, reverse }
+}
+
+priv fn properties(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str,
+subject: Term, depth: u64) fails { semantic.turtle.ParseError } {
+    while true {
+        let relation = verb(mut reader, mut statements, text, depth)?
+        while true {
+            semantic.turtle.skip(mut reader, text)
+            let object = expression(mut reader, mut statements, text, depth)?
+            add(mut statements, subject, relation.predicate, move object, relation.reverse)
+            if !semantic.turtle.consume(mut reader, text, ',') { break }
+        }
+        if !semantic.turtle.consume(mut reader, text, ';') { break }
+        semantic.turtle.skip(mut reader, text)
+        while semantic.turtle.consume(mut reader, text, ';') { semantic.turtle.skip(mut reader, text) }
+        let next = semantic.turtle.peek(reader, text)
+        if next == ']' || next == '}' || next == '.' { break }
+    }
+}
+
+priv fn body(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str,
+depth: u64, quoted: bool) fails { semantic.turtle.ParseError } {
+    semantic.turtle.skip(mut reader, text)
+    while reader.at < text.len() {
+        if quoted && semantic.turtle.consume(mut reader, text, '}') { return }
+        if !semantic.turtle.directive(mut reader, text, true)? {
+            let before = statements.len()
+            let subject = expression(mut reader, mut statements, text, depth)?
+            let next = semantic.turtle.peek(reader, text)
+            if next == '.' || (quoted && next == '}') {
+                if statements.len() == before { statements.push(.Standalone(move subject)) }
+            } else {
+                properties(mut reader, mut statements, text, subject, depth)?
+            }
+            if !(quoted && semantic.turtle.peek(reader, text) == '}') {
+                semantic.turtle.expect(mut reader, text, '.', "expected '.' after N3 statement")?
+            }
+        }
+        semantic.turtle.skip(mut reader, text)
+    }
+    if quoted { fail semantic.turtle.error(reader, text, "unterminated N3 formula; expected '}'") }
+}
+
+/// Parses the N3 graph syntax, including quoted formulas and quick variables.
+pub fn parse(text: str, base: str) -> Document fails { semantic.turtle.ParseError } {
+    let reader = semantic.turtle.Reader.n3(base, text)?
+    let statements: Vec<Statement> = []
+    body(mut reader, mut statements, text, 0, false)?
+    Document { statements: move statements }
+}
+
+priv fn write_term(mut out: str, value: Term, indent: u64) {
+    match value {
+        .Resource(node) => semantic.ntriples.write_node(mut out, node),
+        .Literal(literal) => semantic.ntriples.write_literal(mut out, literal),
+        .Variable(name) => out.push("?$name"),
+        .Collection(items) => {
+            out.push("(")
+            for i in 0..items.len() {
+                if i > 0 { out.push(" ") }
+                write_term(mut out, items[i], indent)
+            }
+            out.push(")")
+        },
+        .Formula(statements) => {
+            out.push("{")
+            if !statements.is_empty() {
+                out.push("\n")
+                write_statements(mut out, statements, indent + 1)
+                for i in 0..indent { out.push("    ") }
+            }
+            out.push("}")
+        },
+    }
+}
+
+priv fn write_statements(mut out: str, statements: Vec<Statement>, indent: u64) {
+    for statement in statements {
+        for i in 0..indent { out.push("    ") }
+        match statement {
+            .Standalone(value) => write_term(mut out, value, indent),
+            .Triple { subject, predicate, object } => {
+                write_term(mut out, subject, indent)
+                match predicate {
+                    .Resource(.Iri(value)) if value == IMPLIES => out.push(" => "),
+                    .Resource(.Iri(value)) if value == IMPLIED_BY => out.push(" <= "),
+                    _ => {
+                        out.push(" ")
+                        write_term(mut out, predicate, indent)
+                        out.push(" ")
+                    },
+                }
+                write_term(mut out, object, indent)
+            },
+        }
+        out.push(" .\n")
+    }
+}
+
+/// Writes expanded N3 without asserting any statements in quoted formulas.
+pub fn serialize(document: Document) -> str {
+    let out = ""
+    write_statements(mut out, document.statements, 0)
+    move out
+}
+
+priv struct Projection {
+    triples: Vec<semantic.rdf.Triple>,
+    labels: Map<str, str>,
+    next_blank: u64,
+}
+
+priv fn projection_label(mut p: Projection) -> str {
+    let label = "b${p.next_blank}"
+    p.next_blank += 1
+    move label
+}
+
+priv fn project_object(mut p: Projection, value: Term) -> semantic.rdf.Object fails { NotRdf } {
+    if value is .Literal(literal) { return .Value(literal.clone()) }
+    .Resource(project_node(mut p, value)?)
+}
+
+priv fn project_collection(mut p: Projection, items: Vec<Term>) -> semantic.rdf.Node fails { NotRdf } {
+    let next: semantic.rdf.Node = .Iri("${RDF}nil")
+    let i = items.len()
+    while i > 0 {
+        i -= 1
+        let cell = semantic.rdf.Node.Blank(projection_label(mut p))
+        let object = project_object(mut p, items[i])?
+        p.triples.push(semantic.rdf.Triple { subject: cell.clone(), predicate: "${RDF}first", object: move object })
+        p.triples.push(semantic.rdf.Triple { subject: cell.clone(), predicate: "${RDF}rest", object: .Resource(move next) })
+        next = move cell
+    }
+    move next
+}
+
+priv fn project_node(mut p: Projection, value: Term) -> semantic.rdf.Node fails { NotRdf } {
+    match value {
+        .Resource(.Iri(id)) => .Iri(id.clone()),
+        .Resource(.Blank(id)) => {
+            if p.labels.lookup(id) is .Some(label) { return .Blank(move label) }
+            let label = projection_label(mut p)
+            p.labels.insert(id.clone(), label.clone())
+            .Blank(move label)
+        },
+        .Collection(items) => project_collection(mut p, items)?,
+        .Variable(name) => fail NotRdf { message: "N3 variable '?$name' cannot be represented in RDF" },
+        .Formula(_) => fail NotRdf { message: "quoted N3 formula cannot be represented in RDF" },
+        .Literal(_) => fail NotRdf { message: "N3 literal subject cannot be represented in RDF" },
+    }
+}
+
+/// Projects the RDF-compatible subset of an N3 document. N3 collections
+/// become RDF first/rest triples; formulas are never flattened into the graph.
+pub fn to_rdf(document: Document) -> semantic.rdf.Dataset fails { NotRdf } {
+    let p = Projection { triples: [], labels: Map.new(), next_blank: 0 }
+    for statement in document.statements {
+        let .Triple { subject, predicate, object } = statement else {
+            fail NotRdf { message: "standalone N3 term has no RDF triple representation" }
+        }
+        let .Resource(.Iri(id)) = predicate else {
+            fail NotRdf { message: "RDF predicates must be IRIs; this N3 predicate is not an IRI" }
+        }
+        if (id == IMPLIES || id == IMPLIED_BY) && (subject is .Formula(_) || object is .Formula(_)) {
+            fail NotRdf { message: "N3 implication cannot be represented in RDF" }
+        }
+        let node = project_node(mut p, subject)?
+        let value = project_object(mut p, object)?
+        p.triples.push(semantic.rdf.Triple { subject: move node, predicate: id.clone(), object: move value })
+    }
+    semantic.rdf.Dataset { default_graph: move p.triples, named_graphs: Map.new() }
+}
