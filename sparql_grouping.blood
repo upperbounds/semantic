@@ -7,6 +7,8 @@ priv enum AggregateKind {
     Avg,
     Min,
     Max,
+    GroupConcat,
+    Sample,
 }
 
 priv enum AggregateInput {
@@ -14,6 +16,8 @@ priv enum AggregateInput {
     Sum(Expression),
     Avg(Expression),
     Extreme { expression: Expression, preferred: Ordering },
+    GroupConcat { expression: Expression, separator: str },
+    Sample(Expression),
 }
 
 priv struct Aggregate {
@@ -30,13 +34,25 @@ priv struct Grouping {
     sample_slots: Vec<u64>,
 }
 
-priv fn take_aggregate(mut p: Parser, text: str) -> Option<AggregateKind> {
-    if take_keyword(mut p, text, "COUNT") { return .Some(.Count) }
-    if take_keyword(mut p, text, "SUM") { return .Some(.Sum) }
-    if take_keyword(mut p, text, "AVG") { return .Some(.Avg) }
-    if take_keyword(mut p, text, "MIN") { return .Some(.Min) }
-    if take_keyword(mut p, text, "MAX") { return .Some(.Max) }
+priv fn aggregate_call(p: Parser, text: str) -> Option<(AggregateKind, str)> {
+    if semantic.turtle.query_keyword(p.reader, text, "COUNT") { return .Some((.Count, "COUNT")) }
+    if semantic.turtle.query_keyword(p.reader, text, "SUM") { return .Some((.Sum, "SUM")) }
+    if semantic.turtle.query_keyword(p.reader, text, "AVG") { return .Some((.Avg, "AVG")) }
+    if semantic.turtle.query_keyword(p.reader, text, "MIN") { return .Some((.Min, "MIN")) }
+    if semantic.turtle.query_keyword(p.reader, text, "MAX") { return .Some((.Max, "MAX")) }
+    if semantic.turtle.query_keyword(p.reader, text, "GROUP_CONCAT") { return .Some((.GroupConcat, "GROUP_CONCAT")) }
+    if semantic.turtle.query_keyword(p.reader, text, "SAMPLE") { return .Some((.Sample, "SAMPLE")) }
     .None
+}
+
+priv fn concat_separator(mut p: Parser, text: str) -> str fails { semantic.turtle.ParseError } {
+    if !symbol(mut p, text, ";") { return " " }
+    if !take_keyword(mut p, text, "SEPARATOR") || !symbol(mut p, text, "=") {
+        fail semantic.turtle.error(p.reader, text, "expected SEPARATOR = after ';' in GROUP_CONCAT")
+    }
+    let separator = semantic.turtle.read_string(mut p.reader, text)?
+    semantic.turtle.skip(mut p.reader, text)
+    move separator
 }
 
 priv fn count_input(mut p: Parser, text: str) -> Option<u64> fails { semantic.turtle.ParseError } {
@@ -66,6 +82,11 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
             expression: aggregate_expression(mut p, text)?,
             preferred: if kind == .Min { .Less } else { .Greater },
         },
+        .GroupConcat => .GroupConcat {
+            expression: aggregate_expression(mut p, text)?,
+            separator: concat_separator(mut p, text)?,
+        },
+        .Sample => .Sample(aggregate_expression(mut p, text)?),
     }
     if !symbol(mut p, text, ")") {
         fail semantic.turtle.error(p.reader, text, "expected ')' after aggregate argument")
@@ -133,11 +154,7 @@ priv fn group_keys(mut p: Parser, text: str) -> (Vec<u64>, Vec<Assignment>) fail
 priv fn having_condition(p: Parser, text: str) -> bool {
     semantic.turtle.peek(p.reader, text) == '(' ||
         builtin_call(p, text) ||
-        semantic.turtle.query_keyword(p.reader, text, "COUNT") ||
-        semantic.turtle.query_keyword(p.reader, text, "SUM") ||
-        semantic.turtle.query_keyword(p.reader, text, "AVG") ||
-        semantic.turtle.query_keyword(p.reader, text, "MIN") ||
-        semantic.turtle.query_keyword(p.reader, text, "MAX")
+        aggregate_call(p, text).is_some()
 }
 
 priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semantic.turtle.ParseError } {
@@ -259,6 +276,31 @@ priv fn group_extreme(expression: Expression, preferred: Ordering, distinct: boo
     move best
 }
 
+priv fn group_concat(expression: Expression, separator: str, distinct: bool, members: Vec<u64>,
+rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+    let seen: Set<semantic.rdf.Literal> = Set.new()
+    let out = ""
+    let first = true
+    for index in members {
+        let .Some(value) = evaluate_string(expression, rows[index], dataset, active) else { return .None }
+        if distinct && !seen.insert(value.clone()) { continue }
+        if !first { out.push(separator) }
+        out.push(value.lexical)
+        first = false
+    }
+    .Some(string_term(out))
+}
+
+priv fn group_sample(expression: Expression, members: Vec<u64>, rows: Vec<Vec<Option<semantic.rdf.Object>>>,
+dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+    // Removing duplicates cannot change whether the first successful value is an allowed sample.
+    for index in members {
+        let value = evaluate_expression(expression, rows[index], dataset, active)
+        if value.is_some() { return move value }
+    }
+    .None
+}
+
 priv fn group_rows(rows: Vec<Vec<Option<semantic.rdf.Object>>>, grouping: Grouping,
  empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>, dataset: DatasetIndex, active: GraphIndex)
  -> Vec<Vec<Option<semantic.rdf.Object>>> {
@@ -286,16 +328,14 @@ priv fn group_rows(rows: Vec<Vec<Option<semantic.rdf.Object>>>, grouping: Groupi
                 .Avg(expression) => group_sum_or_avg(expression, aggregate.distinct, true, members[i], rows, dataset, active),
                 .Extreme { expression, preferred } =>
                     group_extreme(expression, preferred, aggregate.distinct, members[i], rows, dataset, active),
+                .GroupConcat { expression, separator } =>
+                    group_concat(expression, separator, aggregate.distinct, members[i], rows, dataset, active),
+                .Sample(expression) => group_sample(expression, members[i], rows, dataset, active),
             }
         }
         // HAVING uses an implicit SAMPLE for variables that are not grouping keys.
         for slot in grouping.sample_slots {
-            for member in members[i] {
-                if rows[member][slot] is .Some(value) {
-                    row[slot] = .Some(value.clone())
-                    break
-                }
-            }
+            row[slot] = group_sample(.Term(.Variable(slot)), members[i], rows, dataset, active)
         }
         if !passes(having, row, dataset, active) { continue }
         for slot in grouping.sample_slots { row[slot] = .None }

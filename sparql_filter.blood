@@ -134,7 +134,8 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     let negated = take_keyword(mut p, text, "NOT")
     if take_keyword(mut p, text, "EXISTS") { return parse_exists(mut p, text, negated)? }
     if negated { fail semantic.turtle.error(p.reader, text, "expected EXISTS after NOT") }
-    if p.allow_aggregate && take_aggregate(mut p, text) is .Some(kind) {
+    if p.allow_aggregate && aggregate_call(p, text) is .Some((kind, name)) {
+        let _ = take_keyword(mut p, text, name)
         return .Term(.Variable(parse_aggregate_slot(mut p, text, kind)?))
     }
     let operand: semantic.matching.Slot = if is_variable(p, text) {

@@ -429,12 +429,19 @@ priv fn read_language(mut p: Reader, text: str) -> str fails { ParseError } {
     text[start..p.at].lower()
 }
 
-priv fn read_literal(mut p: Reader, text: str) -> semantic.rdf.Literal fails { ParseError } {
-    let quote = if peek(p, text) == '"' { "\"" } else { "'" }
+/// Reads a quoted string without a datatype or language suffix.
+pub fn read_string(mut p: Reader, text: str) -> str fails { ParseError } {
+    let next = peek(p, text)
+    if next != '"' && next != '\'' { fail error(p, text, "expected a quoted string") }
+    let quote = if next == '"' { "\"" } else { "'" }
     let long = "$quote$quote$quote"
     let end = if starts(p, text, long) { long.clone() } else { quote.clone() }
     p.at += end.len()
-    let lexical = read_delimited(mut p, text, end, false)?
+    read_delimited(mut p, text, end, false)?
+}
+
+priv fn read_literal(mut p: Reader, text: str) -> semantic.rdf.Literal fails { ParseError } {
+    let lexical = read_string(mut p, text)?
     skip(mut p, text)
     if peek(p, text) == '@' {
         return semantic.rdf.Literal { lexical: move lexical, kind: .Language(read_language(mut p, text)?) }

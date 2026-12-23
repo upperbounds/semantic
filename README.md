@@ -106,7 +106,7 @@ The query engine supports:
 - `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, and `STRLEN` for strings and language-tagged literals
 - `REGEX` and `REPLACE` for pattern matching and substitution
 - Numeric `+`, `-`, `*`, and `/`, including unary signs
-- `GROUP BY` variable and computed keys, `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` projections, and group filters with `HAVING`
+- `GROUP BY` variable and computed keys, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT`, and `SAMPLE`, and group filters with `HAVING`
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
 - `LIMIT` and `OFFSET` in either order
 - Turtle-style abbreviations such as `a`, `;`, and `,`
@@ -181,7 +181,11 @@ Use `GROUP BY (DATATYPE(?value) AS ?type)` to group by datatype. A key alias is 
 
 `MIN(expression)` and `MAX(expression)` select a term using the same comparisons as `ORDER BY`, preserving its datatype and lexical form. Both accept `DISTINCT`. An empty implicit group or an argument error leaves the result unbound.
 
-`HAVING` can use `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can reference grouping variables, aggregate aliases, and trailing `VALUES` variables. Other aggregates are unsupported.
+`GROUP_CONCAT(DISTINCT ?label; SEPARATOR=", ")` joins strings in a group with a custom separator. The default separator is one space, and the result is always an untagged string. An empty implicit group returns `""`; an unbound or non-string input leaves the result unbound. Use `STR` to convert other literals or IRIs to strings. The concatenation order is unspecified.
+
+`SAMPLE(expression)` returns one successful result from each group, preserving the RDF term. It accepts `DISTINCT` and leaves the result unbound when no argument evaluates successfully. Which value it picks is unspecified.
+
+`HAVING` can use aggregates and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can use grouping variables, aggregates, aggregate aliases, and trailing `VALUES` variables.
 
 Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `SERVICE`, `FROM`, the `CONSTRUCT WHERE` shorthand, and `DESCRIBE` are unsupported. Supply the dataset as a local file.
 

@@ -91,9 +91,11 @@
     "agg-min-01", "agg-min-02", "agg-min-distinct", "agg-max-01", "agg-max-02", "agg-max-distinct",
     "agg-empty-group-max-1", "agg-empty-group-max-2", "agg-avg-01",
     {"id": "agg-avg-02", "numeric_values": ["avg"]}, "agg-avg-03",
-    {"id": "agg-avg-distinct", "numeric_values": ["avg"]}
+    {"id": "agg-avg-distinct", "numeric_values": ["avg"]},
+    "agg-groupconcat-01", "agg-groupconcat-02", "agg-groupconcat-03", "agg-groupconcat-04", "agg-groupconcat-05",
+    "agg-groupconcat-06", "agg-groupconcat-distinct", "agg-sample-01", "agg-sample-distinct"
   ],
-  "sparql11/grouping": ["group01", "group05", "group06"],
+  "sparql11/grouping": ["group01", "group03", "group04", "group05", "group06"],
   "sparql11/functions": [
     "if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty",
     "concat01", "concat02", "concat-empty", "concat-single", "contains01", "starts01", "ends01",
@@ -119,6 +121,7 @@
   ],
   "sparql11/syntax-query": [
     "test_1", "test_2", "test_3", "test_10", "test_11", "test_12", "test_13", "test_14", "test_15", "test_16", "test_17",
+    "test_18", "test_19", "test_20",
     "test_43", "test_44", "test_45", "test_48", "test_55", "test_56", "test_57", "test_58", "test_59",
     "test_60", "test_61a", "test_62a", "test_group_by_values_scope_01", "test_group_by_values_scope_03"
   ]

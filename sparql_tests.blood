@@ -656,6 +656,54 @@ test "SPARQL regex expression errors leave bindings unbound" {
     assert ask(query, dataset)
 }
 
+test "SPARQL GROUP_CONCAT deduplicates RDF terms and always returns an untagged string" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT (GROUP_CONCAT(?label) AS ?all)
+               (GROUP_CONCAT(DISTINCT ?label; SEPARATOR = "|") AS ?distinct)
+               (GROUP_CONCAT(DISTINCT ?label; SEPARATOR = "") AS ?joined)
+        { VALUES ?label { "a"@en "a"@fr "a"@en } }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?all\t?distinct\t?joined\n\"a a a\"\t\"a|a\"\t\"aa\"\n"
+}
+
+test "SPARQL GROUP_CONCAT and SAMPLE handle empty groups and argument errors" {
+    let dataset = semantic.trig.parse("", "")?
+    let empty = parse(
+        "SELECT (GROUP_CONCAT(?x) AS ?labels) (SAMPLE(?x) AS ?sample) { ?s <urn:label> ?x }",
+        "",
+    )?
+    assert tsv(select(empty, dataset)) == "?labels\t?sample\n\"\"\t\n"
+    let errors = parse(
+        """
+        SELECT (GROUP_CONCAT(?x) AS ?unbound)
+               (GROUP_CONCAT(COALESCE(?x, 1)) AS ?notString)
+               (SAMPLE(DISTINCT CONCAT(?x, "!")) AS ?sample)
+               (SAMPLE(?missing) AS ?none)
+        { VALUES ?x { UNDEF "ok" } }
+        """,
+        "",
+    )?
+    assert tsv(select(errors, dataset)) == "?unbound\t?notString\t?sample\t?none\n\t\t\"ok!\"\t\n"
+}
+
+test "SPARQL can use GROUP_CONCAT and SAMPLE directly in solution modifiers" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?key { VALUES (?key ?label) { (1 "z") (2 "a") (3 "") } }
+        GROUP BY ?key
+        HAVING (SAMPLE(?label) != "")
+        ORDER BY GROUP_CONCAT(?label)
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?key\n2\n1\n"
+}
+
 test "SPARQL ASK respects pagination and trailing VALUES" {
     let dataset = semantic.trig.parse("<urn:a> <urn:p> 1, 2 .", "")?
     let found = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 2 }", "")?
@@ -858,7 +906,7 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT ?s (COUNT(*) AS ?n) { ?s ?p ?o } GROUP BY ?s ORDER BY ?o",
         "SELECT (COUNT(*) AS ?n) {} HAVING",
         "SELECT (COUNT(*) AS ?n) {} HAVING (COUNT() > 0)",
-        "SELECT (COUNT(*) AS ?n) {} HAVING (SAMPLE(?n) > 0)",
+        "SELECT (COUNT(*) AS ?n) {} HAVING (SAMPLE(*) > 0)",
         "SELECT (COUNT(*) AS ?n) { FILTER(COUNT(*) > 0) }",
         "SELECT (SUM(*) AS ?n) {}",
         "SELECT (SUM(COUNT(?n)) AS ?sum) {}",
@@ -878,6 +926,10 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (STRLEN() AS ?x) {}",
         "SELECT * { FILTER REGEX('a') }",
         "SELECT (REPLACE('a', 'a') AS ?x) {}",
+        "SELECT (GROUP_CONCAT(*; SEPARATOR = ';') AS ?x) {}",
+        "SELECT (GROUP_CONCAT(?x; SEPARATOR = 1) AS ?s) {}",
+        "SELECT (GROUP_CONCAT(?x; SEPARATOR = ';'@en) AS ?s) {}",
+        "SELECT (SAMPLE(SUM(?x)) AS ?s) {}",
         "SELECT (CONCAT(?x, 'a') AS ?s) { VALUES ?x { 'b' } } GROUP BY (1 AS ?key)",
         "SELECT (COALESCE(1 2) AS ?n) {}",
         "SELECT ?g (IF(true, COUNT(*), ?x) AS ?n) { VALUES (?g ?x) { (1 2) } } GROUP BY ?g",

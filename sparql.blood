@@ -357,10 +357,14 @@ priv fn order_key(mut p: Parser, text: str) -> SortKey fails { semantic.turtle.P
     let descending = take_keyword(mut p, text, "DESC")
     let directed = descending || take_keyword(mut p, text, "ASC")
     let next = semantic.turtle.peek(p.reader, text)
-    if (directed && next != '(') || (!directed && next != '(' && !is_variable(p, text) && !builtin_call(p, text)) {
+    if (directed && next != '(') ||
+        (!directed && next != '(' && !is_variable(p, text) && !builtin_call(p, text) && aggregate_call(p, text).is_none()) {
         fail semantic.turtle.error(p.reader, text, "ORDER BY expects a variable, parenthesized expression, or supported function call")
     }
-    SortKey { expression: expression_primary(mut p, text, 0)?, descending }
+    p.allow_aggregate = true
+    let expression = expression_primary(mut p, text, 0)?
+    p.allow_aggregate = false
+    SortKey { expression: move expression, descending }
 }
 
 priv fn slice_count(mut p: Parser, text: str, clause: str) -> u64 fails { semantic.turtle.ParseError } {
@@ -492,12 +496,12 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, is_ask: bool, mov
     semantic.turtle.skip(mut p.reader, text)
     let (keys, key_assignments) = group_keys(mut p, text)?
     let having = parse_having(mut p, text)?
+    let modifiers = modifiers(mut p, text)?
     let visible_slots: Vec<u64> = []
     if (p.aggregates.any { aggregate => aggregate.distinct && aggregate.input is .Count(.None) }) {
         for slot in p.visible.keys_view() { visible_slots.push(slot) }
     }
     let sample_slots = having_sample_slots(p, keys, having)
-    let modifiers = modifiers(mut p, text)?
     let trailing_values: Option<Values> = if take_keyword(mut p, text, "VALUES") {
         .Some(parse_values(mut p, text)?)
     } else {
