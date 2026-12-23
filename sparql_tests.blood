@@ -1296,6 +1296,86 @@ test "SPARQL string functions preserve code points, full case mappings, and comp
     assert ask_fixed(query, dataset)?
 }
 
+test "SPARQL IRI and URI resolve dynamic references against the query base" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        BASE <https://example.test/dir/query?old#unused>
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        ASK {
+            VALUES ?ref { "../café/%2f?new#part" }
+            FILTER(IRI(?ref) = <https://example.test/café/%2f?new#part>)
+            FILTER(URI("#here"^^xsd:string) = <https://example.test/dir/query?old#here>)
+            FILTER(IRI("") = <https://example.test/dir/query?old>)
+            FILTER(IRI("//[::1]:80/a") = <https://[::1]:80/a>)
+            FILTER(IRI(<https://EXAMPLE.test/a/../b>) = <https://EXAMPLE.test/a/../b>)
+            FILTER ISIRI(IRI("urn:example:item"))
+            FILTER(COALESCE(IRI("bad space"), IRI("bad%2"), IRI("a#b#c"),
+                            IRI("9:relative"), IRI("http://[broken]"), IRI("http://host:n/a"),
+                            IRI("term"@en), IRI(1), <urn:fallback>) = <urn:fallback>)
+            FILTER(sameTerm(ENCODE_FOR_URI("é 😀/%2F!?~_.-+"@fr),
+                            "%C3%A9%20%F0%9F%98%80%2F%252F%21%3F~_.-%2B"))
+            FILTER(COALESCE(ENCODE_FOR_URI(<urn:iri>), "error") = "error")
+        }
+        """,
+        "file:///input/query.rq",
+    )?
+    assert ask_fixed(query, dataset)?
+    let implicit = parse("ASK { FILTER(IRI('item') = <file:///input/item>) }", "file:///input/query.rq")?
+    assert ask_fixed(implicit, dataset)?
+    let absent = parse("ASK { FILTER(COALESCE(IRI('item'), <urn:fallback>) = <urn:fallback>) }", "")?
+    assert ask_fixed(absent, dataset)?
+}
+
+test "SPARQL term constructors feed CONSTRUCT and preserve lexical forms" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        BASE <https://example.test/items/>
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        CONSTRUCT { ?id <urn:label> ?label ; <urn:value> ?value }
+        WHERE {
+            VALUES (?name ?tag ?text ?type) { ("Café /" "FR-CA" "007" xsd:integer) }
+            BIND(IRI(ENCODE_FOR_URI(?name)) AS ?id)
+            BIND(STRLANG(?name, ?tag) AS ?label)
+            BIND(STRDT(?text, ?type) AS ?value)
+        }
+        """,
+        "",
+    )?
+    let graph = construct_fixed(query, dataset)?
+    let expected = semantic.turtle.parse(
+        """
+        <https://example.test/items/Caf%C3%A9%20%2F>
+            <urn:label> "Café /"@fr-ca ;
+            <urn:value> "007"^^<http://www.w3.org/2001/XMLSchema#integer> .
+        """,
+        "",
+    )?
+    assert semantic.turtle.serialize(graph) == semantic.turtle.serialize(expected)
+    let errors = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+        ASK {
+            BIND(STRDT("not a number", xsd:integer) AS ?literal)
+            FILTER(isLiteral(?literal) && !isNumeric(?literal) && STR(?literal) = "not a number")
+            FILTER(sameTerm(?literal, "not a number"^^xsd:integer))
+            FILTER(COALESCE(xsd:integer("not a number"), 7) = 7)
+            FILTER(sameTerm(STRLANG("example"^^xsd:string, "zh-Hant-TW-u-nu-hanidec"), "example"@zh-hant-tw-u-nu-hanidec))
+            FILTER(LANG(STRLANG("example", "I-KLINGON")) = "i-klingon")
+            FILTER(LANG(STRLANG("example", "x-Local")) = "x-local")
+            FILTER(COALESCE(STRLANG("x", ""), STRLANG("x", "en_US"), STRLANG("x", "en--US"),
+                            STRLANG("x", "en-u"), STRLANG("x", "en-a-abc-a-def"), STRLANG("x", "en"@en),
+                            STRDT("lang missing", rdf:langString), STRDT("x"@en, xsd:string), STRDT("x", "urn:type"),
+                            "error") = "error")
+        }
+        """,
+        "",
+    )?
+    assert ask_fixed(errors, dataset)?
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "DESCRIBE WHERE { ?s ?p ?o }",
@@ -1389,6 +1469,10 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (SUBSTR('abc', 1, 2, 3) AS ?x) {}",
         "SELECT (STRAFTER('abc') AS ?x) {}",
         "SELECT (LCASE() AS ?x) {}",
+        "SELECT (URI(1, 2) AS ?x) {}",
+        "SELECT (ENCODE_FOR_URI() AS ?x) {}",
+        "SELECT (STRLANG('text') AS ?x) {}",
+        "SELECT (STRDT(?text, ?type) AS ?x) { ?s ?type ?text } GROUP BY ?text",
         "SELECT (SUBSTR(?s, ?start, ?length) AS ?x) { ?s ?p ?length } GROUP BY ?s ?start",
         "SELECT (YEAR() AS ?x) {}",
         "SELECT (TIMEZONE(1, 2) AS ?x) {}",

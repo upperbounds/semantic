@@ -173,6 +173,7 @@ priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
         .Not(inner) | .Datatype(inner) | .Lang(inner) | .Str(inner) | .StrLen(inner) |
         .TermTest { argument: inner, .. } | .Cast { argument: inner, .. } | .DateTimePart { argument: inner, .. } |
         .NumericFunction { argument: inner, .. } | .StringCase { argument: inner, .. } |
+        .MakeIri { argument: inner, .. } | .EncodeForUri(inner) |
         .NumericSign { operand: inner, .. } => expression_slots(mut slots, inner),
         .Relational { left, right, .. } | .StringBinary { left, right, .. } | .SameTerm { left, right } => {
             expression_slots(mut slots, left)
@@ -185,6 +186,10 @@ priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
         .LangMatches { tag, range } => {
             expression_slots(mut slots, tag)
             expression_slots(mut slots, range)
+        },
+        .MakeLiteral { lexical, suffix, .. } => {
+            expression_slots(mut slots, lexical)
+            expression_slots(mut slots, suffix)
         },
         .All(terms) | .Any(terms) | .Coalesce(terms) | .Concat(terms) | .Substr(terms) |
         .RegexCall { arguments: terms, .. } => {

@@ -41,6 +41,10 @@ pub fn Reader.n3(base: str, text: str) -> Reader fails { ParseError } {
     move reader
 }
 
+pub fn Reader.base_iri(p: Reader) -> str {
+    p.base.clone()
+}
+
 pub fn Reader.nested(p: Reader) -> Reader {
     Reader {
         at: p.at, base: p.base.clone(), prefixes: p.prefixes.clone(), labels: Map.new(),

@@ -12,6 +12,9 @@ priv enum Expression {
     Datatype(Expression),
     Lang(Expression),
     Str(Expression),
+    MakeIri { argument: Expression, base: str },
+    EncodeForUri(Expression),
+    MakeLiteral { lexical: Expression, suffix: Expression, language: bool },
     StrLen(Expression),
     StringCase { argument: Expression, upper: bool },
     Substr(Vec<Expression>),
@@ -145,6 +148,17 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     if take_keyword(mut p, text, "DATATYPE") { return .Datatype(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "LANG") { return .Lang(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "STR") { return .Str(single_argument(mut p, text, depth)?) }
+    if take_keyword(mut p, text, "IRI") || take_keyword(mut p, text, "URI") {
+        let base = p.reader.base_iri()
+        return .MakeIri { argument: single_argument(mut p, text, depth)?, base: move base }
+    }
+    if take_keyword(mut p, text, "ENCODE_FOR_URI") { return .EncodeForUri(single_argument(mut p, text, depth)?) }
+    let language = take_keyword(mut p, text, "STRLANG")
+    if language || take_keyword(mut p, text, "STRDT") {
+        let name = if language { "STRLANG" } else { "STRDT" }
+        let (lexical, suffix) = binary_arguments(mut p, text, depth + 1, name)?
+        return .MakeLiteral { lexical: move lexical, suffix: move suffix, language }
+    }
     if take_keyword(mut p, text, "STRLEN") { return .StrLen(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "UCASE") {
         return .StringCase { argument: single_argument(mut p, text, depth)?, upper: true }
@@ -346,6 +360,11 @@ priv fn builtin_call(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "LANG") ||
         semantic.turtle.query_keyword(p.reader, text, "LANGMATCHES") ||
         semantic.turtle.query_keyword(p.reader, text, "STR") ||
+        semantic.turtle.query_keyword(p.reader, text, "IRI") ||
+        semantic.turtle.query_keyword(p.reader, text, "URI") ||
+        semantic.turtle.query_keyword(p.reader, text, "ENCODE_FOR_URI") ||
+        semantic.turtle.query_keyword(p.reader, text, "STRLANG") ||
+        semantic.turtle.query_keyword(p.reader, text, "STRDT") ||
         semantic.turtle.query_keyword(p.reader, text, "STRLEN") ||
         semantic.turtle.query_keyword(p.reader, text, "SUBSTR") ||
         semantic.turtle.query_keyword(p.reader, text, "UCASE") ||
@@ -692,7 +711,7 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
             let .Some(.Value(literal)) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
             let datatype = match literal.kind {
                 .Datatype(id) => id.clone(),
-                .Language(_) => "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
+                .Language(_) => semantic.rdf.LANG_STRING,
             }
             .Some(.Resource(.Iri(move datatype)))
         },
@@ -704,6 +723,21 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
             .Some(.Value(literal)) => .Some(string_term(literal.lexical)),
             .Some(.Resource(.Iri(id))) => .Some(string_term(id)),
             _ => .None,
+        },
+        .MakeIri { argument, base } => {
+            let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
+            make_iri(value, base)
+        },
+        .EncodeForUri(argument) => {
+            let .Some(literal) = evaluate_string(argument, bindings, dataset, active) else { return .None }
+            let encoded = ""
+            std.url.encode_component(mut encoded, literal.lexical)
+            .Some(string_term(encoded))
+        },
+        .MakeLiteral { lexical, suffix, language } => {
+            let .Some(.Value(text)) = evaluate_expression(lexical, bindings, dataset, active) else { return .None }
+            let .Some(kind) = evaluate_expression(suffix, bindings, dataset, active) else { return .None }
+            make_literal(text, kind, language)
         },
         .StrLen(argument) => {
             let .Some(literal) = evaluate_string(argument, bindings, dataset, active) else { return .None }

@@ -112,3 +112,106 @@ pub fn resolve(base_iri: str, reference: str) -> str {
     if r.fragment is .Some(value) { result.push("#$value") }
     move result
 }
+
+priv fn unreserved(c: u32) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '.' || c == '_' || c == '~'
+}
+
+priv fn sub_delimiter(c: u32) -> bool {
+    match c {
+        '!' | '$' | '&' | 39 | '(' | ')' | '*' | '+' | ',' | ';' | '=' => true,
+        _ => false,
+    }
+}
+
+priv fn iri_unicode(c: u32, query: bool) -> bool {
+    // RFC 3987 ucschar; private-use characters are also allowed in queries.
+    if query && ((c >= 0xE000 && c <= 0xF8FF) ||
+        (c >= 0xF0000 && c <= 0x10FFFD && (c & 0xFFFF) <= 0xFFFD)) { return true }
+    (c >= 0xA0 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFDCF) ||
+        (c >= 0xFDF0 && c <= 0xFFEF) ||
+        (c >= 0x10000 && c <= 0xDFFFD && (c & 0xFFFF) <= 0xFFFD) ||
+        (c >= 0xE1000 && c <= 0xEFFFD)
+}
+
+priv fn valid_component(text: str, extra: str, query: bool) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        if d.c == '%' {
+            if text.len() - at < 2 || !std.text.is_ascii_hexdigit(text.byte(at)) ||
+                !std.text.is_ascii_hexdigit(text.byte(at + 1)) { return false }
+            at += 2
+        } else if !(unreserved(d.c) || sub_delimiter(d.c) || iri_unicode(d.c, query) ||
+            (d.c < 128 && extra.contains(std.text.from_scalar(d.c)))) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn valid_ip_literal(host: str) -> bool {
+    if host.starts_with("v") || host.starts_with("V") {
+        // IPvFuture allows hex version digits followed by a dot and an ASCII address.
+        let dot = host.find(".") ?? host.len()
+        if dot < 2 || dot + 1 >= host.len() { return false }
+        for i in 1..dot {
+            if !std.text.is_ascii_hexdigit(host.byte(i)) { return false }
+        }
+        for c in host[dot + 1..host.len()].chars() {
+            if !(unreserved(c) || sub_delimiter(c) || c == ':') { return false }
+        }
+        return true
+    }
+    let _ = std.sys.Ipv6Addr.parse(host) catch { std.Malformed { .. } => return false }
+    true
+}
+
+priv fn valid_authority(authority: str) -> bool {
+    let host_start: u64 = 0
+    let at = authority.find("@") ?? authority.len()
+    if at < authority.len() {
+        if !valid_component(authority[0..at], ":", false) { return false }
+        host_start = at + 1
+    }
+    let host_port = authority[host_start..authority.len()]
+    let end: u64 = 0
+    if host_port.starts_with("[") {
+        let close = host_port.find("]") ?? host_port.len()
+        if close == host_port.len() || !valid_ip_literal(host_port[1..close]) { return false }
+        end = close + 1
+    } else {
+        end = host_port.find(":") ?? host_port.len()
+        if !valid_component(host_port[0..end], "", false) { return false }
+    }
+    if end == host_port.len() { return true }
+    if host_port.byte(end) != ':' { return false }
+    for i in end + 1..host_port.len() {
+        if !std.text.is_ascii_digit(host_port.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn valid_reference(reference: Parts) -> bool {
+    if reference.authority is .Some(authority) && !valid_authority(authority) { return false }
+    if reference.scheme.is_empty() && reference.authority.is_none() && !reference.path.starts_with("/") {
+        let first_end = reference.path.find("/") ?? reference.path.len()
+        if reference.path[0..first_end].contains(":") { return false }
+    }
+    if !valid_component(reference.path, ":@/", false) { return false }
+    if reference.query is .Some(query) && !valid_component(query, ":@/?", true) { return false }
+    if reference.fragment is .Some(fragment) && !valid_component(fragment, ":@/?", false) { return false }
+    true
+}
+
+/// Validates an IRI reference and resolves it without changing absolute IRI spelling.
+pub fn resolve_checked(base: str, reference: str) -> Option<str> {
+    let parsed = parts(reference)
+    if !valid_reference(parsed) { return .None }
+    if !parsed.scheme.is_empty() { return .Some(reference.clone()) }
+    let origin = parts(base)
+    if origin.scheme.is_empty() || !valid_reference(origin) { return .None }
+    .Some(resolve(base, reference))
+}

@@ -106,6 +106,7 @@ The query engine supports:
 - `MINUS` to subtract compatible solutions that share at least one bound variable
 - `BOUND`, `DATATYPE`, `LANG`, `LANGMATCHES`, `STR`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
 - `IN`, `NOT IN`, `sameTerm`, `isIRI` (also `isURI`), `isBlank`, `isLiteral`, and `isNumeric`
+- `IRI` (also `URI`), `ENCODE_FOR_URI`, `STRLANG`, and `STRDT` for constructing RDF terms
 - XSD casts to `string`, `boolean`, `integer`, `decimal`, `float`, `double`, and `dateTime`
 - `YEAR`, `MONTH`, `DAY`, `HOURS`, `MINUTES`, `SECONDS`, `TZ`, `TIMEZONE`, and `NOW`
 - `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, `STRLEN`, `SUBSTR`, `UCASE`, `LCASE`, `STRBEFORE`, and `STRAFTER` for strings and language-tagged literals
@@ -162,6 +163,10 @@ Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` ex
 `COALESCE(?label, "(unlabeled)")` returns the first argument that evaluates successfully. `IF(?price > 10, "high", "low")` evaluates only the selected branch. An error in the `IF` condition propagates; `COALESCE` returns an error when no argument succeeds.
 
 `?status IN ("open", "pending")` tests membership using `=`. A match takes precedence over errors from other list entries. `sameTerm` compares exact RDF terms, so `"01"^^xsd:integer` and `1` are different terms even though they compare equal with `=`. `isNumeric` checks both the numeric datatype and the validity of the literal's value, including ranges for derived integer types.
+
+`BIND(IRI(ENCODE_FOR_URI(?name)) AS ?id)` turns a name into an IRI under the query's `BASE`. By default the CLI uses the query file's IRI as the base. `ENCODE_FOR_URI` percent-encodes the UTF-8 bytes of reserved and non-ASCII characters; use it on individual components. `IRI` resolves a reference without fetching it.
+
+`STRLANG(?label, "en")` adds a language tag. `STRDT(?text, xsd:integer)` adds a datatype while preserving the original text, even if it is invalid for that datatype. Use `xsd:integer(?text)` when you want validation and conversion.
 
 With the `xsd:` prefix declared, use `BIND(xsd:integer(?text) AS ?number)` to convert imported text. Invalid lexical forms and incompatible types raise expression errors, so `COALESCE(xsd:integer(?text), 0)` can supply a fallback. Casting a numeric value to `xsd:integer` truncates toward zero. Casting the string `"2.5"` to `xsd:integer` raises an error; cast it to `xsd:decimal` first to truncate it.
 
