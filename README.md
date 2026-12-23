@@ -93,6 +93,7 @@ The query engine supports:
 - Basic graph patterns and joins
 - Named `GRAPH` groups and graph-name variables
 - `UNION` for alternative graph patterns
+- `VALUES` for inline or trailing tables, including `UNDEF` cells
 - `OPTIONAL` groups and group-scoped `FILTER` expressions
 - `BOUND`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in filters
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
@@ -118,7 +119,9 @@ Sort keys can use variables that aren't projected. `DISTINCT` is applied before 
 
 To match alternatives, use `{ ?person ex:email ?contact } UNION { ?person ex:username ?contact }`. Filters inside a branch apply only to that branch. If two branches produce the same row, both rows are returned unless you use `DISTINCT`.
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Date/time comparisons, arithmetic, and other functions are outside this subset. `MINUS`, `BIND`, `VALUES`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
+Use `VALUES ?person { ex:alice ex:bob }` for a single column, or `VALUES (?person ?email) { (ex:alice UNDEF) (ex:bob <mailto:bob@example.com>) }` for tuples. `UNDEF` leaves a variable unbound in that row and doesn't overwrite an existing binding. A trailing `VALUES` clause joins with the results of `WHERE` before sorting, deduplication, and pagination.
+
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Date/time comparisons, arithmetic, and other functions are outside this subset. `MINUS`, `BIND`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 

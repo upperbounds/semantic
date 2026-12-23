@@ -1,0 +1,87 @@
+namespace semantic.sparql
+
+priv struct Values {
+    columns: Vec<u64>,
+    rows: Vec<Vec<Option<semantic.rdf.Object>>>,
+}
+
+priv fn values_column(mut p: Parser, text: str) -> u64 fails { semantic.turtle.ParseError } {
+    let index = visible_slot(mut p, text)?
+    semantic.turtle.skip(mut p.reader, text)
+    index
+}
+
+priv fn values_cell(mut p: Parser, text: str) -> Option<semantic.rdf.Object> fails { semantic.turtle.ParseError } {
+    if take_keyword(mut p, text, "UNDEF") { return .None }
+    if take_keyword(mut p, text, "TRUE") { return .Some(bool_term(true)) }
+    if take_keyword(mut p, text, "FALSE") { return .Some(bool_term(false)) }
+    if semantic.turtle.literal(mut p.reader, text)? is .Some(literal) {
+        semantic.turtle.skip(mut p.reader, text)
+        return .Some(.Value(move literal))
+    }
+    if is_variable(p, text) || semantic.turtle.starts(p.reader, text, "_:") {
+        fail semantic.turtle.error(p.reader, text, "VALUES cells require an IRI, literal, or UNDEF")
+    }
+    let id = semantic.turtle.read_iri(mut p.reader, text)?
+    semantic.turtle.skip(mut p.reader, text)
+    .Some(.Resource(.Iri(move id)))
+}
+
+priv fn parse_values(mut p: Parser, text: str) -> Values fails { semantic.turtle.ParseError } {
+    let tuple = symbol(mut p, text, "(")
+    let columns: Vec<u64> = []
+    if tuple {
+        let seen: Set<u64> = Set.new()
+        while !symbol(mut p, text, ")") {
+            let index = values_column(mut p, text)?
+            if !seen.insert(index) {
+                fail semantic.turtle.error(p.reader, text, "duplicate variable in VALUES header")
+            }
+            columns.push(index)
+        }
+    } else {
+        columns.push(values_column(mut p, text)?)
+    }
+    if !symbol(mut p, text, "{") { fail semantic.turtle.error(p.reader, text, "expected '{' before VALUES rows") }
+    let rows: Vec<Vec<Option<semantic.rdf.Object>>> = []
+    while !symbol(mut p, text, "}") {
+        if tuple && !symbol(mut p, text, "(") {
+            fail semantic.turtle.error(p.reader, text, "expected '(' to open a VALUES row")
+        }
+        let row: Vec<Option<semantic.rdf.Object>> = []
+        for i in 0..columns.len() {
+            let next = semantic.turtle.peek(p.reader, text)
+            if next == ')' || next == '}' {
+                fail semantic.turtle.error(p.reader, text, "VALUES row has fewer cells than the header")
+            }
+            row.push(values_cell(mut p, text)?)
+        }
+        if tuple && !symbol(mut p, text, ")") {
+            fail semantic.turtle.error(p.reader, text, "expected ')' after VALUES row; row must match the header width")
+        }
+        rows.push(move row)
+    }
+    Values { columns: move columns, rows: move rows }
+}
+
+priv fn join_values(left: Vec<Vec<Option<semantic.rdf.Object>>>, table: Values) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+    if table.rows.is_empty() { return [] }
+    let rows: Vec<Vec<Option<semantic.rdf.Object>>> = []
+    let added: Vec<u64> = []
+    for solution in left {
+        let bindings = solution.clone()
+        for row in table.rows {
+            let compatible = for i in 0..table.columns.len() {
+                if row[i] is .Some(value) &&
+                    !semantic.matching.bind(.Variable(table.columns[i]), value, mut bindings, mut added) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if compatible { rows.push(bindings.clone()) }
+            semantic.matching.undo(mut bindings, mut added)
+        }
+    }
+    move rows
+}

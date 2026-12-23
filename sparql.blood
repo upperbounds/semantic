@@ -4,6 +4,7 @@ priv enum Step {
     Triple([semantic.matching.Slot; 3]),
     Group(Group),
     Union(Vec<Group>),
+    Values(Values),
     Named { name: semantic.matching.Slot, group: Group },
     Optional(Group),
 }
@@ -35,6 +36,7 @@ pub struct Query {
     slots: u64,
     distinct: bool,
     modifiers: Modifiers,
+    trailing_values: Option<Values>,
 }
 
 @derive(Copy)
@@ -84,14 +86,14 @@ priv fn variable(mut p: Parser, text: str) -> Column fails { semantic.turtle.Par
     Column { name: move name, slot: index }
 }
 
-priv fn pattern_variable(mut p: Parser, text: str) -> semantic.matching.Slot fails { semantic.turtle.ParseError } {
+priv fn visible_slot(mut p: Parser, text: str) -> u64 fails { semantic.turtle.ParseError } {
     let index = variable(mut p, text)?.slot
     let _ = p.visible.insert(index)
-    .Variable(index)
+    index
 }
 
 priv fn iri_or_variable(mut p: Parser, text: str) -> semantic.matching.Slot fails { semantic.turtle.ParseError } {
-    if is_variable(p, text) { return pattern_variable(mut p, text)? }
+    if is_variable(p, text) { return .Variable(visible_slot(mut p, text)?) }
     .Constant(.Resource(.Iri(semantic.turtle.read_iri(mut p.reader, text)?)))
 }
 
@@ -135,7 +137,7 @@ priv fn collection(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64, d
 priv fn pattern_term(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64, depth: u64)
 -> semantic.matching.Slot fails { semantic.turtle.ParseError } {
     if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL term nesting exceeds 256 levels") }
-    if is_variable(p, text) { return pattern_variable(mut p, text)? }
+    if is_variable(p, text) { return .Variable(visible_slot(mut p, text)?) }
     if semantic.turtle.starts(p.reader, text, "_:") {
         let .Blank(label) = semantic.turtle.read_blank(mut p.reader, text)? else {
             fail semantic.turtle.error(p.reader, text, "expected a query blank node label")
@@ -176,7 +178,7 @@ priv fn verb(mut p: Parser, text: str) -> semantic.matching.Slot fails { semanti
 }
 
 priv fn unsupported(p: Parser, text: str) -> Option<str> {
-    for word in ["MINUS", "BIND", "VALUES", "SERVICE", "SELECT"] {
+    for word in ["MINUS", "BIND", "SERVICE", "SELECT"] {
         if semantic.turtle.query_keyword(p.reader, text, word) { return .Some(word.clone()) }
     }
     .None
@@ -194,6 +196,7 @@ priv fn pattern_end(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "GRAPH") ||
         semantic.turtle.query_keyword(p.reader, text, "OPTIONAL") ||
         semantic.turtle.query_keyword(p.reader, text, "UNION") ||
+        semantic.turtle.query_keyword(p.reader, text, "VALUES") ||
         semantic.turtle.query_keyword(p.reader, text, "FILTER") || unsupported(p, text).is_some()
 }
 
@@ -269,6 +272,10 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
             group = next_group(mut p)
         } else if take_keyword(mut p, text, "FILTER") {
             filters.push(parse_filter(mut p, text)?)
+        } else if take_keyword(mut p, text, "VALUES") {
+            steps.push(.Values(parse_values(mut p, text)?))
+            p.steps += 1
+            group = next_group(mut p)
         } else if semantic.turtle.peek(p.reader, text) == '{' {
             steps.push(group_or_union(mut p, text, depth + 1)?)
             group = next_group(mut p)
@@ -321,13 +328,14 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
         }
         order.push(order_key(mut p, text)?)
         while p.reader.at < text.len() && !semantic.turtle.query_keyword(p.reader, text, "LIMIT") &&
-            !semantic.turtle.query_keyword(p.reader, text, "OFFSET") {
+            !semantic.turtle.query_keyword(p.reader, text, "OFFSET") &&
+            !semantic.turtle.query_keyword(p.reader, text, "VALUES") {
             order.push(order_key(mut p, text)?)
         }
     }
     let limit: Option<u64> = .None
     let offset: Option<u64> = .None
-    while p.reader.at < text.len() {
+    while true {
         if take_keyword(mut p, text, "LIMIT") {
             if limit.is_some() { fail semantic.turtle.error(p.reader, text, "duplicate LIMIT clause") }
             limit = .Some(slice_count(mut p, text, "LIMIT")?)
@@ -335,7 +343,7 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
             if offset.is_some() { fail semantic.turtle.error(p.reader, text, "duplicate OFFSET clause") }
             offset = .Some(slice_count(mut p, text, "OFFSET")?)
         } else {
-            fail semantic.turtle.error(p.reader, text, "unsupported SPARQL syntax after the WHERE group")
+            break
         }
     }
     Modifiers { order: move order, offset: offset ?? 0, limit: limit ?? std.u64.MAX }
@@ -377,6 +385,14 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     let group = graph_group(mut p, text, 0)?
     semantic.turtle.skip(mut p.reader, text)
     let modifiers = modifiers(mut p, text)?
+    let trailing_values: Option<Values> = if take_keyword(mut p, text, "VALUES") {
+        .Some(parse_values(mut p, text)?)
+    } else {
+        .None
+    }
+    if p.reader.at != text.len() {
+        fail semantic.turtle.error(p.reader, text, "unsupported SPARQL syntax after the WHERE group")
+    }
     if p.steps > 256 {
         fail semantic.turtle.error(p.reader, text, "SPARQL query exceeds 256 graph matching steps")
     }
@@ -387,5 +403,8 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
             if p.visible.contains(slots[i]) { columns.push(Column { name: names[i].clone(), slot: slots[i] }) }
         }
     }
-    Query { columns: move columns, group: move group, slots: p.slots, distinct, modifiers: move modifiers }
+    Query {
+        columns: move columns, group: move group, slots: p.slots, distinct,
+        modifiers: move modifiers, trailing_values: move trailing_values,
+    }
 }

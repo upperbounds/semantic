@@ -40,5 +40,11 @@
   "solution-seq": [
     "limit-1", "limit-2", "limit-3", "limit-4", "offset-1", "offset-2", "offset-3",
     "offset-4", "slice-1", "slice-2", "slice-3", "slice-4", "slice-5"
+  ],
+  "sparql11/bindings": [
+    "inline1", "graph", "graph-no-var",
+    "values1", "values2", "values3", "values4", "values5", "values6", "values7", "values8",
+    {"id": "values-order-by", "ordered": true}, "values-offset-limit", "values-distinct",
+    "values-select-star", "values-no-vars-no-rows", "values-no-vars-two-rows"
   ]
 }

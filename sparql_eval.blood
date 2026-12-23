@@ -161,6 +161,7 @@ apply_filters: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
                 }
                 rows = join(rows, right, [], false)
             },
+            .Values(table) => rows = join_values(rows, table),
             .Named { name, group: nested } => rows = join(rows, named_rows(dataset, name, nested, empty), [], false),
             .Optional(nested) => {
                 // Only filters directly inside OPTIONAL become left-join conditions.
@@ -188,6 +189,7 @@ pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result {
     let empty: Vec<Option<semantic.rdf.Object>> = []
     for i in 0..query.slots { empty.push(.None) }
     let rows = evaluate_group(index, index.default_graph, query.group, empty, true)
+    if query.trailing_values is .Some(table) { rows = join_values(rows, table) }
     let order = query.modifiers.order
     let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order) }
     for i in 0..rows.len() {

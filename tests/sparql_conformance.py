@@ -23,7 +23,7 @@ except ImportError:
 
 SUITE_URL = "https://github.com/w3c/rdf-tests.git"
 SUITE_REVISION = "d50a26826f57e04c356d5c30f47fc03125d2a370"
-BASE = "https://w3c.github.io/rdf-tests/sparql/sparql10/"
+BASE = "https://w3c.github.io/rdf-tests/sparql/"
 MF = rdf.Namespace("http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#")
 QT = rdf.Namespace("http://www.w3.org/2001/sw/DataAccess/tests/test-query#")
 RS = rdf.Namespace("http://www.w3.org/2001/sw/DataAccess/tests/result-set#")
@@ -119,7 +119,7 @@ def write_dataset(path, dataset):
                 out.write("}\n")
 
 
-def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib):
+def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False):
     action = manifest.value(case, MF.action)
     query_url = str(manifest.value(action, QT.query))
     result_url = str(manifest.value(case, MF.result))
@@ -136,13 +136,19 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib):
     result = command(binary, "query", data_path, query_path)
     if result.returncode:
         return "failed", result.stderr.strip() or f"exit {result.returncode}"
-    expected, ordered = expected_result(suite / result_url.removeprefix(base), result_url)
+    expected, indexed = expected_result(suite / result_url.removeprefix(base), result_url)
+    ordered = ordered or indexed
     actual = result_graph(parse_tsv(result.stdout), ordered)
     want = result_graph(expected, ordered)
     if not isomorphic(actual, want):
         return "failed", "TSV did not match W3C expected bindings"
-    if compare_rdflib and not isomorphic(actual, result_graph(from_result(dataset.query(query)), ordered)):
-        return "peer difference", "RDFLib differed from the W3C result"
+    if compare_rdflib:
+        try:
+            peer = from_result(dataset.query(query))
+        except AttributeError as error:
+            return "peer difference", f"RDFLib could not evaluate the query: {error}"
+        if not isomorphic(actual, result_graph(peer, ordered)):
+            return "peer difference", "RDFLib differed from the W3C result"
     return "passed", None
 
 
@@ -161,16 +167,19 @@ def main():
     try:
         with TemporaryDirectory(prefix="semantic-sparql-") as directory:
             workspace = Path(directory)
-            root = checkout(args.suite, workspace, SUITE_URL, SUITE_REVISION, "sparql") / "sparql10"
+            root = checkout(args.suite, workspace, SUITE_URL, SUITE_REVISION, "sparql")
             for folder, ids in selected.items():
-                suite, base = root / folder, BASE + folder + "/"
+                relative = folder if "/" in folder else f"sparql10/{folder}"
+                suite, base = root / relative, BASE + relative + "/"
                 manifest = rdf.Graph().parse(suite / "manifest.ttl", publicID=base + "manifest.ttl")
                 cases = {str(case).rsplit("#", 1)[-1]: case for case in manifest.subjects(MF.action)}
-                for case_id in ids:
+                for fixture in ids:
+                    case_id = fixture["id"] if isinstance(fixture, dict) else fixture
+                    ordered = isinstance(fixture, dict) and fixture.get("ordered", False)
                     if case_id not in cases:
                         raise ValueError(f"no case {case_id} in {folder}")
                     status, detail = check_case(
-                        binary, manifest, cases[case_id], suite, base, workspace, args.compare_rdflib,
+                        binary, manifest, cases[case_id], suite, base, workspace, args.compare_rdflib, ordered,
                     )
                     counts[status] += 1
                     if detail:

@@ -138,6 +138,27 @@ test "SPARQL UNION keeps branch filters local inside OPTIONAL" {
     assert tsv(select(query, dataset)) == "?label\t?p\t?d\n\"A\"\t5\t\n\"A\"\t\t2\n\"B\"\t\t\n\"C\"\t\t\n"
 }
 
+test "SPARQL VALUES preserves duplicate tuples and rolls back partial matches" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> 1 . <urn:b> <urn:p> 2 .", "")?
+    let query = parse(
+        "SELECT * { ?s <urn:p> ?flag VALUES (?n ?flag) { (9 99) (UNDEF 1) (2 UNDEF) (2 UNDEF) } } ORDER BY ?s ?n",
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?s\t?flag\t?n\n<urn:a>\t1\t\n<urn:a>\t1\t2\n<urn:a>\t1\t2\n<urn:b>\t2\t2\n<urn:b>\t2\t2\n"
+}
+
+test "SPARQL trailing VALUES joins after WHERE filters and before solution modifiers" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> 1 . <urn:b> <urn:p> 2 .", "")?
+    let query = parse(
+        """
+        SELECT * { ?s <urn:p> ?n FILTER(!BOUND(?rank)) } ORDER BY ?rank LIMIT 1 OFFSET 1
+        VALUES (?s ?rank) { (<urn:a> 8) (<urn:b> 3) }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?s\t?n\t?rank\n<urn:a>\t1\t8\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -149,6 +170,13 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT * { ?s ?p ?o UNION { ?x ?p ?o } }",
         "SELECT * { { ?s ?p ?o } UNION ?x ?p ?o }",
         "SELECT * { { _:x ?p ?o } UNION { _:x ?p ?o } }",
+        "SELECT * { VALUES (?x ?y) { (1) } }",
+        "SELECT * { VALUES (?x) { (1 2) } }",
+        "SELECT * { VALUES ?x { _:b } }",
+        "SELECT * { VALUES ?x { ?y } }",
+        "SELECT * { VALUES (?x $$x) { (1 1) } }",
+        "SELECT * { _:x ?p ?o VALUES ?v { 1 } _:x ?p ?o }",
+        "SELECT * {} VALUES ?x { 1 } LIMIT 2",
         "SELECT ?s { ?s ?p ?o } ORDER BY",
         "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
         "SELECT ?s { ?s ?p ?o } ORDER BY (?o + 1)",
