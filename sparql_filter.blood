@@ -83,8 +83,15 @@ priv fn expression_unary(mut p: Parser, text: str, depth: u64) -> Expression fai
 priv fn expression_product(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
     let first = expression_unary(mut p, text, depth)?
     let rest: Vec<ArithmeticOperand> = []
-    while symbol(mut p, text, "*") {
-        rest.push(ArithmeticOperand { op: .Multiply, expression: expression_unary(mut p, text, depth)? })
+    while true {
+        let op: ArithmeticOperator = if symbol(mut p, text, "*") {
+            .Multiply
+        } else if symbol(mut p, text, "/") {
+            .Divide
+        } else {
+            break
+        }
+        rest.push(ArithmeticOperand { op, expression: expression_unary(mut p, text, depth)? })
     }
     if rest.is_empty() { move first } else { .Arithmetic { first: move first, rest: move rest } }
 }

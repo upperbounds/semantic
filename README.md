@@ -97,8 +97,8 @@ The query engine supports:
 - `BIND(expression AS ?variable)` using the same expressions as `FILTER`
 - `OPTIONAL` groups and group-scoped `FILTER` expressions
 - `BOUND`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in filters
-- Numeric `+`, `-`, and `*`, including unary signs
-- `GROUP BY` variable keys, `COUNT`, `SUM`, `MIN`, and `MAX` projections, and group filters with `HAVING`
+- Numeric `+`, `-`, `*`, and `/`, including unary signs
+- `GROUP BY` variable keys, `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` projections, and group filters with `HAVING`
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
 - `LIMIT` and `OFFSET` in either order
 - Turtle-style abbreviations such as `a`, `;`, and `,`
@@ -141,11 +141,13 @@ ORDER BY DESC(?total) ?class
 
 `SUM(?price * ?quantity)` adds the numeric results of an expression. `SUM(DISTINCT ...)` deduplicates those results before adding them. `SUM` returns integer zero for an empty implicit group. An unbound, nonnumeric, or erroneous input leaves the sum unbound for that group.
 
+`AVG(expression)` divides the sum by the number of values. `AVG(DISTINCT ...)` deduplicates before both summing and counting. If the argument has no bound, non-error values, the average is integer zero. Otherwise, a summation error leaves the average unbound.
+
 `MIN(expression)` and `MAX(expression)` select a term using the same comparisons as `ORDER BY`, preserving its datatype and lexical form. Both accept `DISTINCT`. An empty implicit group or an argument error leaves the result unbound.
 
-`HAVING` can use `COUNT`, `SUM`, `MIN`, `MAX`, and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can reference grouping variables, aggregate aliases, and trailing `VALUES` variables. Grouping by computed expressions and other aggregates are unsupported.
+`HAVING` can use `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can reference grouping variables, aggregate aliases, and trailing `VALUES` variables. Grouping by computed expressions and other aggregates are unsupported.
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Arithmetic stays exact for integers and decimals and promotes to floating point when required by the operand types. Division, date/time comparisons, and other functions are outside this subset. `MINUS`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `MINUS`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 

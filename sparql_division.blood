@@ -1,0 +1,86 @@
+namespace semantic.sparql
+
+priv const DIVISION_PRECISION: i64 = 34
+
+priv fn common_divisor(numerator: std.bigint.BigInt, denominator: std.bigint.BigInt)
+-> std.bigint.BigInt fails { std.DivByZero } {
+    let a = numerator.clone()
+    let b = denominator.clone()
+    while !b.is_zero() {
+        let remainder = a.rem(b)?
+        a = move b
+        b = move remainder
+    }
+    move a
+}
+
+priv fn terminating_places(denominator: std.bigint.BigInt) -> Option<i64> fails { std.DivByZero } {
+    // A reduced fraction terminates in base ten iff its denominator has only factors 2 and 5.
+    let rest = denominator.clone()
+    let places: i64 = 0
+    let factors: [u64; 2] = [2, 5]
+    for prime in factors {
+        let factor = std.bigint.BigInt.from_u64(prime)
+        let count: i64 = 0
+        while rest != std.bigint.BigInt.one() {
+            let (quotient, remainder) = rest.div_rem(factor)?
+            if !remainder.is_zero() { break }
+            rest = move quotient
+            count += 1
+        }
+        places = std.num.max(places, count)
+    }
+    if rest == std.bigint.BigInt.one() { .Some(places) } else { .None }
+}
+
+priv fn scale_integer(number: std.bigint.BigInt, zeros: u64) -> std.bigint.BigInt fails { std.Malformed } {
+    if zeros == 0 { return number.clone() }
+    let suffix = std.text.repeat("0", zeros)
+    std.bigint.BigInt.parse_radix("${number.to_str()}$suffix", 10)?
+}
+
+priv fn repeating_places(numerator: std.bigint.BigInt, denominator: std.bigint.BigInt)
+-> i64 fails { std.Malformed } {
+    // Digit counts bound floor(log10(numerator / denominator)) to two adjacent integers.
+    let delta = numerator.to_str().len().to_i64() - denominator.to_str().len().to_i64()
+    let comparison = if delta >= 0 {
+        numerator.cmp(scale_integer(denominator, delta.to_u64())?)
+    } else {
+        scale_integer(numerator, (-delta).to_u64())?.cmp(denominator)
+    }
+    let order = if comparison == .Less { delta - 1 } else { delta }
+    DIVISION_PRECISION - 1 - order
+}
+
+priv fn rounded_quotient(numerator: std.bigint.BigInt, denominator: std.bigint.BigInt, places: i64)
+-> std.bigint.BigInt fails { std.Malformed, std.DivByZero } {
+    let top = scale_integer(numerator, std.num.max(places, 0).to_u64())?
+    let bottom = scale_integer(denominator, std.num.max(-places, 0).to_u64())?
+    let (quotient, remainder) = top.div_rem(bottom)?
+    let two = std.bigint.BigInt.from_u64(2)
+    let halfway = remainder.mul(two).cmp(bottom)
+    if halfway == .Greater || (halfway == .Equal && !quotient.rem(two)?.is_zero()) {
+        return quotient.add(std.bigint.BigInt.one())
+    }
+    move quotient
+}
+
+priv fn decimal_division(left: Decimal, right: Decimal) -> semantic.rdf.Literal fails { std.Malformed, std.DivByZero } {
+    if right.digits.is_empty() { fail std.DivByZero {} }
+    if left.digits.is_empty() { return numeric_literal("0.0", 2) }
+    let left_exponent = decimal_exponent(left)
+    let right_exponent = decimal_exponent(right)
+    let a = coefficient(left, left_exponent)?.abs()
+    let b = coefficient(right, right_exponent)?.abs()
+    let common = common_divisor(a, b)?
+    let numerator = a.div(common)?
+    let denominator = b.div(common)?
+    let places = if terminating_places(denominator)? is .Some(exact) {
+        exact
+    } else {
+        repeating_places(numerator, denominator)?
+    }
+    let quotient = rounded_quotient(numerator, denominator, places)?
+    let signed = if left.negative != right.negative { quotient.neg() } else { move quotient }
+    exact_literal(signed, left_exponent - right_exponent - places, 2)
+}

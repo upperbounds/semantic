@@ -5,6 +5,7 @@ priv enum ArithmeticOperator {
     Add,
     Subtract,
     Multiply,
+    Divide,
 }
 
 priv struct ArithmeticOperand {
@@ -59,7 +60,8 @@ priv fn exact_literal(number: std.bigint.BigInt, exponent: i64, kind: u8) -> sem
 }
 
 priv fn exact_arithmetic(op: ArithmeticOperator, left: Decimal, right: Decimal, kind: u8)
--> semantic.rdf.Literal fails { std.Malformed } {
+-> semantic.rdf.Literal fails { std.Malformed, std.DivByZero } {
+    if op == .Divide { return decimal_division(left, right)? }
     let a_exp = decimal_exponent(left)
     let b_exp = decimal_exponent(right)
     if op == .Multiply {
@@ -97,6 +99,7 @@ priv fn float_arithmetic(op: ArithmeticOperator, left: f64, right: f64, kind: u8
             .Add => a + b,
             .Subtract => a - b,
             .Multiply => a * b,
+            .Divide => a / b,
         }
         return result.to_f64()
     }
@@ -104,6 +107,7 @@ priv fn float_arithmetic(op: ArithmeticOperator, left: f64, right: f64, kind: u8
         .Add => left + right,
         .Subtract => left - right,
         .Multiply => left * right,
+        .Divide => left / right,
     }
 }
 
@@ -116,7 +120,10 @@ priv fn arithmetic(op: ArithmeticOperator, left: semantic.rdf.Literal, right: se
     if kind <= 2 {
         let .Some(a) = decimal(left.lexical, a_kind == 1) else { return .None }
         let .Some(b) = decimal(right.lexical, b_kind == 1) else { return .None }
-        let result = exact_arithmetic(op, a, b, kind) catch { std.Malformed { .. } => return .None }
+        let result = exact_arithmetic(op, a, b, kind) catch {
+            std.Malformed { .. } => return .None,
+            std.DivByZero { .. } => return .None,
+        }
         return .Some(move result)
     }
     let .Some(a) = promoted_float(left.lexical, a_kind, kind) else { return .None }

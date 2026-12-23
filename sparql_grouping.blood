@@ -4,6 +4,7 @@ namespace semantic.sparql
 priv enum AggregateKind {
     Count,
     Sum,
+    Avg,
     Min,
     Max,
 }
@@ -11,6 +12,7 @@ priv enum AggregateKind {
 priv enum AggregateInput {
     Count(Option<u64>),
     Sum(Expression),
+    Avg(Expression),
     Extreme { expression: Expression, preferred: Ordering },
 }
 
@@ -36,6 +38,7 @@ priv struct Grouping {
 priv fn take_aggregate(mut p: Parser, text: str) -> Option<AggregateKind> {
     if take_keyword(mut p, text, "COUNT") { return .Some(.Count) }
     if take_keyword(mut p, text, "SUM") { return .Some(.Sum) }
+    if take_keyword(mut p, text, "AVG") { return .Some(.Avg) }
     if take_keyword(mut p, text, "MIN") { return .Some(.Min) }
     if take_keyword(mut p, text, "MAX") { return .Some(.Max) }
     .None
@@ -63,6 +66,7 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
     let input: AggregateInput = match kind {
         .Count => .Count(count_input(mut p, text)?),
         .Sum => .Sum(aggregate_expression(mut p, text)?),
+        .Avg => .Avg(aggregate_expression(mut p, text)?),
         .Min | .Max => .Extreme {
             expression: aggregate_expression(mut p, text)?,
             preferred: if kind == .Min { .Less } else { .Greater },
@@ -86,7 +90,7 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
 
 priv fn parse_aggregate_alias(mut p: Parser, text: str) -> (Column, AggregateAlias) fails { semantic.turtle.ParseError } {
     let .Some(kind) = take_aggregate(mut p, text) else {
-        fail semantic.turtle.error(p.reader, text, "SELECT expressions support COUNT, SUM, MIN, or MAX with an AS alias")
+        fail semantic.turtle.error(p.reader, text, "SELECT expressions support COUNT, SUM, AVG, MIN, or MAX with an AS alias")
     }
     let source = parse_aggregate_slot(mut p, text, kind)?
     if !take_keyword(mut p, text, "AS") {
@@ -124,6 +128,7 @@ priv fn having_condition(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "BOUND") ||
         semantic.turtle.query_keyword(p.reader, text, "COUNT") ||
         semantic.turtle.query_keyword(p.reader, text, "SUM") ||
+        semantic.turtle.query_keyword(p.reader, text, "AVG") ||
         semantic.turtle.query_keyword(p.reader, text, "MIN") ||
         semantic.turtle.query_keyword(p.reader, text, "MAX")
 }
@@ -226,19 +231,31 @@ visible_slots: Vec<u64>) -> u64 {
     seen.len()
 }
 
-priv fn group_sum(expression: Expression, distinct: bool, members: Vec<u64>, rows: Vec<Vec<Option<semantic.rdf.Object>>>)
--> Option<semantic.rdf.Object> {
+priv fn group_sum_or_avg(expression: Expression, distinct: bool, average: bool, members: Vec<u64>,
+rows: Vec<Vec<Option<semantic.rdf.Object>>>) -> Option<semantic.rdf.Object> {
     let seen: Set<semantic.rdf.Literal> = Set.new()
     let total = numeric_literal("0", 1)
+    let count: u64 = 0
+    let argument_error = false
     for offset in 0..members.len() {
         // SUM adds the first value to the sum of the rest of the group.
         let index = members[members.len() - 1 - offset]
-        let .Some(.Value(value)) = evaluate_expression(expression, rows[index]) else { return .None }
+        let .Some(term) = evaluate_expression(expression, rows[index]) else {
+            if !average { return .None }
+            argument_error = true
+            continue
+        }
+        let .Value(value) = term else { return .None }
         if distinct && !seen.insert(value.clone()) { continue }
         let .Some(next) = arithmetic(.Add, value, total) else { return .None }
+        count += 1
         total = move next
     }
-    .Some(.Value(move total))
+    if !average || count == 0 { return .Some(.Value(move total)) }
+    if argument_error { return .None }
+    let divisor = numeric_literal(std.text.show(count), 1)
+    let .Some(mean) = arithmetic(.Divide, total, divisor) else { return .None }
+    .Some(.Value(move mean))
 }
 
 priv fn group_extreme(expression: Expression, preferred: Ordering, distinct: bool, members: Vec<u64>,
@@ -280,7 +297,8 @@ empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>) -> Vec<Vec<Opt
                     let total = group_count(input, aggregate.distinct, members[i], rows, grouping.visible_slots)
                     .Some(.Value(numeric_literal(std.text.show(total), 1)))
                 },
-                .Sum(expression) => group_sum(expression, aggregate.distinct, members[i], rows),
+                .Sum(expression) => group_sum_or_avg(expression, aggregate.distinct, false, members[i], rows),
+                .Avg(expression) => group_sum_or_avg(expression, aggregate.distinct, true, members[i], rows),
                 .Extreme { expression, preferred } =>
                     group_extreme(expression, preferred, aggregate.distinct, members[i], rows),
             }
