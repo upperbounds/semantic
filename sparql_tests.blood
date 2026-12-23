@@ -45,10 +45,52 @@ test "SPARQL TSV uses numeric shorthand only when it preserves the RDF term" {
     assert tsv(select(query, dataset)) == "?n\n+01\n1.0\n\"1\"^^<http://www.w3.org/2001/XMLSchema#double>\n"
 }
 
+test "SPARQL filters inside OPTIONAL act on joined bindings without dropping unmatched rows" {
+    let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :a :title \"A\" ; :price 8, 9 . :b :title \"B\" ; :price 20 . :c :title \"C\" .", "")?
+    let inside = parse(
+        "PREFIX : <urn:ex:> SELECT ?title ?price { ?book :title ?title OPTIONAL { ?book :price ?price FILTER(?title = \"A\" && ?price < 10) } }",
+        "",
+    )?
+    let outside = parse(
+        "PREFIX : <urn:ex:> SELECT ?title ?price { FILTER(?price < 10) ?book :title ?title OPTIONAL { ?book :price ?price } }",
+        "",
+    )?
+    assert tsv(select(inside, dataset)) == "?title\t?price\n\"A\"\t8\n\"A\"\t9\n\"B\"\t\n\"C\"\t\n"
+    assert tsv(select(outside, dataset)) == "?title\t?price\n\"A\"\t8\n\"A\"\t9\n"
+}
+
+test "SPARQL OPTIONAL subgroup filters cannot see bindings from outside that subgroup" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:title> \"A\" ; <urn:price> 8 .", "")?
+    let query = parse(
+        "SELECT ?title ?price { ?s <urn:title> ?title OPTIONAL { { ?s <urn:price> ?price FILTER(?title = \"A\") } } }",
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?title\t?price\n\"A\"\t\n"
+}
+
+test "SPARQL BOUND and comparisons preserve filter errors and exact numeric equality" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> 9007199254740993 . <urn:b> <urn:p> 9007199254740992 . <urn:c> <urn:p> \"text\" .", "")?
+    let query = parse("SELECT * { ?s <urn:p> ?n FILTER(!BOUND(?missing) && ?n > 9007199254740992.0) }", "")?
+    assert tsv(select(query, dataset)) == "?s\t?n\n<urn:a>\t9007199254740993\n"
+    let error_or_true = parse("SELECT DISTINCT ?s { ?s <urn:p> ?n FILTER((?missing = 1) || BOUND(?n)) }", "")?
+    assert tsv(select(error_or_true, dataset)) == "?s\n<urn:a>\n<urn:b>\n<urn:c>\n"
+    let mismatch = parse("SELECT * { ?s <urn:p> ?n FILTER(?n != 'text') }", "")?
+    assert tsv(select(mismatch, dataset)) == "?s\t?n\n"
+}
+
+test "SPARQL invalid numeric and boolean literals have false effective boolean values" {
+    let dataset = semantic.trig.parse("<urn:s> <urn:p> <urn:o> .", "")?
+    let query = parse(
+        "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> SELECT ?s { ?s <urn:p> <urn:o> FILTER(!'invalid'^^xsd:integer && !'yes'^^xsd:boolean && !'infinity'^^xsd:double) }",
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?s\n<urn:s>\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
-        "SELECT ?s { ?s ?p ?o FILTER (?o = 'x') }",
+        "SELECT ?s { ?s ?p ?o FILTER (REGEX(?o, 'x')) }",
         "SELECT * { GRAPH <urn:g> { _:x ?p ?o } _:x ?p ?o }",
         "SELECT * FROM <urn:remote> WHERE { ?s ?p ?o }",
         "SELECT * { SERVICE <urn:remote> { ?s ?p ?o } }",

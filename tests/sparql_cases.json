@@ -1,0 +1,31 @@
+{
+  "basic": [
+    "bgp-no-match", "prefix-name-1", "spoo-1", "base-prefix-1", "base-prefix-2",
+    "base-prefix-3", "base-prefix-4", "base-prefix-5", "list-1", "list-2",
+    "list-3", "list-4", "quotes-1", "quotes-2", "quotes-3", "quotes-4",
+    "term-1", "term-2", "term-3", "term-4", "term-5", "term-6", "term-7",
+    "term-8", "term-9", "var-1", "var-2"
+  ],
+  "distinct": [
+    "no-distinct-1", "distinct-1", "no-distinct-2", "distinct-2",
+    "no-distinct-3", "distinct-3", "no-distinct-9", "distinct-9"
+  ],
+  "graph": [
+    "dawg-graph-01", "dawg-graph-02", "dawg-graph-03", "dawg-graph-04",
+    "dawg-graph-05", "dawg-graph-06", "dawg-graph-08", "dawg-graph-09",
+    "dawg-graph-10b", "graph-empty", "graph-exist", "graph-not-exist",
+    "graph-variable-join", "graph-nested-1", "graph-nested-2", "graph-nested-3", "graph-nested-4"
+  ],
+  "triple-match": ["dawg-triple-pattern-001", "dawg-triple-pattern-002", "dawg-triple-pattern-003", "dawg-triple-pattern-004"],
+  "bnode-coreference": ["dawg-bnode-coref-001"],
+  "optional": ["dawg-optional-001", "dawg-optional-002", "dawg-optional-complex-3"],
+  "optional-filter": [
+    "dawg-optional-filter-001", "dawg-optional-filter-002", "dawg-optional-filter-003",
+    "dawg-optional-filter-004", "dawg-optional-filter-005-not-simplified"
+  ],
+  "bound": ["dawg-bound-query-001"],
+  "expr-equals": [
+    "eq-1", "eq-2", "eq-3", "eq-4", "eq-5", "eq-2-1", "eq-2-2", "eq-graph-1",
+    "eq-graph-2", "eq-graph-3", "eq-graph-4", "eq-graph-5", "eq-float", "eq-bool"
+  ]
+}

@@ -47,8 +47,13 @@ priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<sem
     if !query.distinct || solutions.seen.insert(row.clone()) { solutions.rows.push(move row) }
 }
 
-priv fn match_triples(mut solutions: Solutions, dataset: DatasetIndex, query: Query, index: GraphIndex,
-slots: [semantic.matching.Slot; 3], mut bindings: Vec<Option<semantic.rdf.Object>>, next: u64) {
+priv fn match_basic(mut rows: Vec<Vec<Option<semantic.rdf.Object>>>, index: GraphIndex, steps: Vec<Step>,
+mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) {
+    if at == end {
+        rows.push(bindings.clone())
+        return
+    }
+    let .Triple(slots) = steps[at] else { return }
     let candidates: Option<view Vec<u64>> = if semantic.matching.bound(slots[1], bindings) is .Some(predicate) {
         let .Resource(.Iri(iri)) = predicate else { return }
         let .Some(indices) = index.predicates.get_view_str(iri) else { return }
@@ -61,56 +66,113 @@ slots: [semantic.matching.Slot; 3], mut bindings: Vec<Option<semantic.rdf.Object
     for i in 0..count {
         let triple = if candidates is .Some(indices) { indices[i] } else { i }
         if semantic.matching.triple(slots, index.triples[triple], mut bindings, mut added) {
-            solve(mut solutions, dataset, query, mut bindings, next)
+            match_basic(mut rows, index, steps, mut bindings, at + 1, end)
         }
         semantic.matching.undo(mut bindings, mut added)
     }
 }
 
-priv fn match_graph(mut solutions: Solutions, dataset: DatasetIndex, query: Query,
-name: semantic.matching.Slot, mut bindings: Vec<Option<semantic.rdf.Object>>, next: u64) {
-    if semantic.matching.bound(name, bindings) is .Some(value) {
-        if value is .Resource(node) && dataset.named_graphs.contains(node) {
-            solve(mut solutions, dataset, query, mut bindings, next)
+priv fn merge(left: Vec<Option<semantic.rdf.Object>>, right: Vec<Option<semantic.rdf.Object>>)
+-> Option<Vec<Option<semantic.rdf.Object>>> {
+    let merged = left.clone()
+    for i in 0..right.len() {
+        if right[i] is .Some(value) {
+            if left[i] is .Some(existing) {
+                if existing != value { return .None }
+            } else {
+                merged[i] = .Some(value.clone())
+            }
         }
-        return
     }
+    .Some(move merged)
+}
+
+priv fn join(left: Vec<Vec<Option<semantic.rdf.Object>>>, right: Vec<Vec<Option<semantic.rdf.Object>>>,
+conditions: Vec<Expression>, optional: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+    let rows: Vec<Vec<Option<semantic.rdf.Object>>> = []
+    for a in left {
+        let matched = false
+        for b in right {
+            if merge(a, b) is .Some(solution) && passes(conditions, solution) {
+                rows.push(move solution)
+                matched = true
+            }
+        }
+        if optional && !matched { rows.push(a.clone()) }
+    }
+    move rows
+}
+
+priv fn named_rows(dataset: DatasetIndex, name: semantic.matching.Slot, group: Group, empty: Vec<Option<semantic.rdf.Object>>)
+-> Vec<Vec<Option<semantic.rdf.Object>>> {
+    if name is .Constant(.Resource(node)) {
+        let .Some(index) = dataset.named_graphs.get_view(node) else { return [] }
+        return evaluate_group(dataset, index, group, empty, true)
+    }
+    let rows: Vec<Vec<Option<semantic.rdf.Object>>> = []
     let added: Vec<u64> = []
     for node in dataset.named_graphs.keys_view() {
-        if semantic.matching.bind(name, .Resource(node.clone()), mut bindings, mut added) {
-            solve(mut solutions, dataset, query, mut bindings, next)
+        if dataset.named_graphs.get_view(node) is .Some(index) {
+            let solutions = evaluate_group(dataset, index, group, empty, true)
+            for solution in solutions {
+                let bindings = solution.clone()
+                if semantic.matching.bind(name, .Resource(node.clone()), mut bindings, mut added) {
+                    rows.push(move bindings)
+                }
+                added.clear()
+            }
         }
-        semantic.matching.undo(mut bindings, mut added)
     }
+    move rows
 }
 
-priv fn solve(mut solutions: Solutions, dataset: DatasetIndex, query: Query,
-mut bindings: Vec<Option<semantic.rdf.Object>>, step: u64) {
-    if step == query.steps.len() {
-        project(mut solutions, query, bindings)
-        return
-    }
-    match query.steps[step] {
-        .NamedGraph(name) => match_graph(mut solutions, dataset, query, name, mut bindings, step + 1),
-        .Triple { graph, slots } => match graph {
-            .Default => match_triples(mut solutions, dataset, query, dataset.default_graph, slots, mut bindings, step + 1),
-            .Named(name) => {
-                if semantic.matching.bound(name, bindings) is .Some(value) && value is .Resource(node) &&
-                    dataset.named_graphs.get_view(node) is .Some(index) {
-                    match_triples(mut solutions, dataset, query, index, slots, mut bindings, step + 1)
+priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, empty: Vec<Option<semantic.rdf.Object>>,
+apply_filters: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+    let rows: Vec<Vec<Option<semantic.rdf.Object>>> = [empty.clone()]
+    let at: u64 = 0
+    while at < group.steps.len() && !rows.is_empty() {
+        match group.steps[at] {
+            .Triple(_) => {
+                let end = at + 1
+                while end < group.steps.len() && group.steps[end] is .Triple(_) { end += 1 }
+                let next_rows: Vec<Vec<Option<semantic.rdf.Object>>> = []
+                for row in rows {
+                    let bindings = row.clone()
+                    match_basic(mut next_rows, active, group.steps, mut bindings, at, end)
                 }
+                rows = move next_rows
+                at = end
+                continue
             },
-        },
+            .Group(nested) => {
+                let right = evaluate_group(dataset, active, nested, empty, true)
+                rows = join(rows, right, [], false)
+            },
+            .Named { name, group: nested } => rows = join(rows, named_rows(dataset, name, nested, empty), [], false),
+            .Optional(nested) => {
+                // Only filters directly inside OPTIONAL become left-join conditions.
+                // Subgroups on the right still evaluate independently.
+                let right = evaluate_group(dataset, active, nested, empty, false)
+                rows = join(rows, right, nested.filters, true)
+            },
+        }
+        at += 1
     }
+    if apply_filters && !group.filters.is_empty() {
+        rows.retain { row => passes(group.filters, row) }
+    }
+    move rows
 }
 
 /// Evaluates a supported query without mutating the input dataset.
 pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result {
     let index = index_dataset(dataset)
     let solutions = Solutions { rows: [], seen: Set.new() }
-    let bindings: Vec<Option<semantic.rdf.Object>> = []
-    for i in 0..query.slots { bindings.push(.None) }
-    solve(mut solutions, index, query, mut bindings, 0)
+    let empty: Vec<Option<semantic.rdf.Object>> = []
+    for i in 0..query.slots { empty.push(.None) }
+    for row in evaluate_group(index, index.default_graph, query.group, empty, true) {
+        project(mut solutions, query, row)
+    }
     let columns: Vec<str> = []
     for column in query.columns { columns.push(column.name.clone()) }
     Result { columns: move columns, rows: move solutions.rows }

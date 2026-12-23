@@ -1,0 +1,320 @@
+namespace semantic.sparql
+
+priv enum Expression {
+    Term(semantic.matching.Slot),
+    Bound(u64),
+    Not(Expression),
+    All(Vec<Expression>),
+    Any(Vec<Expression>),
+    Relational { left: Expression, op: Relation, right: Expression },
+}
+
+@derive(Copy, Eq)
+priv enum Relation {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+priv const XSD: str = "http://www.w3.org/2001/XMLSchema#"
+
+priv fn symbol(mut p: Parser, text: str, token: str) -> bool {
+    if !semantic.turtle.starts(p.reader, text, token) { return false }
+    p.reader.at += token.len()
+    semantic.turtle.skip(mut p.reader, text)
+    true
+}
+
+priv fn filter_primary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL FILTER nesting exceeds 256 levels") }
+    if symbol(mut p, text, "(") {
+        let inner = filter_or(mut p, text, depth + 1)?
+        if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after filter expression") }
+        return move inner
+    }
+    if take_keyword(mut p, text, "BOUND") {
+        if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after BOUND") }
+        let index = variable(mut p, text)?.slot
+        semantic.turtle.skip(mut p.reader, text)
+        if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after BOUND variable") }
+        return .Bound(index)
+    }
+    let operand: semantic.matching.Slot = if is_variable(p, text) {
+        .Variable(variable(mut p, text)?.slot)
+    } else if semantic.turtle.literal(mut p.reader, text)? is .Some(literal) {
+        .Constant(.Value(move literal))
+    } else {
+        let id = semantic.turtle.read_iri(mut p.reader, text) catch {
+            semantic.turtle.ParseError { .. } =>
+                fail semantic.turtle.error(p.reader, text, "unsupported FILTER operand; expected a variable, RDF constant, or BOUND"),
+        }
+        iri(id)
+    }
+    semantic.turtle.skip(mut p.reader, text)
+    .Term(move operand)
+}
+
+priv fn filter_unary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL FILTER nesting exceeds 256 levels") }
+    if symbol(mut p, text, "!") { return .Not(filter_unary(mut p, text, depth + 1)?) }
+    filter_primary(mut p, text, depth)?
+}
+
+priv fn relation(mut p: Parser, text: str) -> Option<Relation> {
+    if symbol(mut p, text, "!=") { return .Some(.NotEqual) }
+    if symbol(mut p, text, "<=") { return .Some(.LessEqual) }
+    if symbol(mut p, text, ">=") { return .Some(.GreaterEqual) }
+    if symbol(mut p, text, "=") { return .Some(.Equal) }
+    if symbol(mut p, text, "<") { return .Some(.Less) }
+    if symbol(mut p, text, ">") { return .Some(.Greater) }
+    .None
+}
+
+priv fn filter_relation(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    let left = filter_unary(mut p, text, depth)?
+    if relation(mut p, text) is .Some(op) {
+        return .Relational { left: move left, op, right: filter_unary(mut p, text, depth)? }
+    }
+    move left
+}
+
+priv fn filter_and(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    let first = filter_relation(mut p, text, depth)?
+    if !symbol(mut p, text, "&&") { return move first }
+    let terms: Vec<Expression> = [move first]
+    while true {
+        terms.push(filter_relation(mut p, text, depth)?)
+        if !symbol(mut p, text, "&&") { break }
+    }
+    .All(move terms)
+}
+
+priv fn filter_or(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    let first = filter_and(mut p, text, depth)?
+    if !symbol(mut p, text, "||") { return move first }
+    let terms: Vec<Expression> = [move first]
+    while true {
+        terms.push(filter_and(mut p, text, depth)?)
+        if !symbol(mut p, text, "||") { break }
+    }
+    .Any(move terms)
+}
+
+priv fn parse_filter(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
+    if semantic.turtle.peek(p.reader, text) != '(' && !semantic.turtle.query_keyword(p.reader, text, "BOUND") {
+        fail semantic.turtle.error(p.reader, text, "FILTER expects a parenthesized expression or BOUND(variable)")
+    }
+    filter_primary(mut p, text, 0)?
+}
+
+priv struct Decimal {
+    negative: bool,
+    magnitude: i64,
+    digits: str,
+}
+
+priv fn decimal(text: str, integer: bool) -> Option<Decimal> {
+    let value = text.trim()
+    let digits = ""
+    let whole: u64 = 0
+    let dot = false
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if i == 0 && (byte == '-' || byte == '+') { continue }
+        if byte == '.' && !dot && !integer {
+            dot = true
+            continue
+        }
+        if byte < '0' || byte > '9' { return .None }
+        if !dot { whole += 1 }
+        digits.push(std.text.from_scalar(byte.to_u32()))
+    }
+    if digits.is_empty() { return .None }
+    let start: u64 = 0
+    while start < digits.len() && digits.byte(start) == '0' { start += 1 }
+    if start == digits.len() { return .Some(Decimal { negative: false, magnitude: 0, digits: "" }) }
+    let end = digits.len()
+    while digits.byte(end - 1) == '0' { end -= 1 }
+    .Some(Decimal {
+        negative: value.starts_with("-"), magnitude: whole.to_i64() - start.to_i64(),
+        digits: digits[start..end].clone(),
+    })
+}
+
+priv fn compare_decimal_magnitude(left: Decimal, right: Decimal) -> Ordering {
+    if left.digits.is_empty() {
+        return if right.digits.is_empty() { .Equal } else { .Less }
+    }
+    if right.digits.is_empty() { return .Greater }
+    if left.magnitude < right.magnitude { return .Less }
+    if left.magnitude > right.magnitude { return .Greater }
+    std.text.cmp(left.digits, right.digits)
+}
+
+priv fn compare_decimal(left: Decimal, right: Decimal) -> Ordering {
+    if left.negative != right.negative { return if left.negative { .Less } else { .Greater } }
+    if left.negative { compare_decimal_magnitude(right, left) } else { compare_decimal_magnitude(left, right) }
+}
+
+priv fn number_kind(datatype: str) -> u8 {
+    match datatype {
+        "http://www.w3.org/2001/XMLSchema#integer" => 1,
+        "http://www.w3.org/2001/XMLSchema#decimal" => 2,
+        "http://www.w3.org/2001/XMLSchema#float" => 3,
+        "http://www.w3.org/2001/XMLSchema#double" => 4,
+        _ => 0,
+    }
+}
+
+priv fn float_number(text: str, kind: u8) -> Option<f64> {
+    let lexical = text.trim()
+    if kind <= 2 && decimal(lexical, kind == 1).is_none() { return .None }
+    let value = match lexical {
+        "INF" => std.f64.INFINITY,
+        "-INF" => std.f64.NEG_INFINITY,
+        "NaN" => std.f64.NAN,
+        _ => {
+            // The std parser also accepts spellings such as "infinity" and "nan".
+            let start: u64 = if lexical.starts_with("-") || lexical.starts_with("+") { 1 } else { 0 }
+            if start == lexical.len() { return .None }
+            let first = lexical.byte(start)
+            if first != '.' && (first < '0' || first > '9') { return .None }
+            std.num.parse_f64(lexical) catch { std.Malformed { .. } => return .None }
+        },
+    }
+    .Some(if kind == 3 { value.to_f32().to_f64() } else { value })
+}
+
+priv fn applies(op: Relation, order: Ordering) -> bool {
+    match op {
+        .Equal => order == .Equal,
+        .NotEqual => order != .Equal,
+        .Less => order == .Less,
+        .LessEqual => order != .Greater,
+        .Greater => order == .Greater,
+        .GreaterEqual => order != .Less,
+    }
+}
+
+priv fn compare_numbers(op: Relation, left: str, left_kind: u8, right: str, right_kind: u8) -> Option<bool> {
+    if left_kind == 0 || right_kind == 0 { return .None }
+    let kind = std.num.max(left_kind, right_kind)
+    if kind <= 2 {
+        let .Some(a) = decimal(left, left_kind == 1) else { return .None }
+        let .Some(b) = decimal(right, right_kind == 1) else { return .None }
+        return .Some(applies(op, compare_decimal(a, b)))
+    }
+    let .Some(a) = float_number(left, left_kind) else { return .None }
+    let .Some(b) = float_number(right, right_kind) else { return .None }
+    let x = if kind == 3 { a.to_f32().to_f64() } else { a }
+    let y = if kind == 3 { b.to_f32().to_f64() } else { b }
+    if std.f64.is_nan(x) || std.f64.is_nan(y) { return .Some(op == .NotEqual) }
+    let order: Ordering = if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    .Some(applies(op, order))
+}
+
+priv fn boolean(text: str) -> Option<bool> {
+    match text.trim() {
+        "true" | "1" => .Some(true),
+        "false" | "0" => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn equality(op: Relation, equal: bool) -> Option<bool> {
+    if op == .Equal { return .Some(equal) }
+    if op == .NotEqual { return .Some(!equal) }
+    .None
+}
+
+priv fn compare_literals(op: Relation, left: semantic.rdf.Literal, right: semantic.rdf.Literal) -> Option<bool> {
+    if left.kind is .Datatype(a) && right.kind is .Datatype(b) {
+        let left_kind = number_kind(a)
+        let right_kind = number_kind(b)
+        if left_kind != 0 || right_kind != 0 {
+            return compare_numbers(op, left.lexical, left_kind, right.lexical, right_kind)
+        }
+        if a == semantic.rdf.STRING && b == semantic.rdf.STRING {
+            return .Some(applies(op, std.text.cmp(left.lexical, right.lexical)))
+        }
+        if a == "${XSD}boolean" && b == a {
+            let .Some(x) = boolean(left.lexical) else { return .None }
+            let .Some(y) = boolean(right.lexical) else { return .None }
+            let order: Ordering = if x == y { .Equal } else if x { .Greater } else { .Less }
+            return .Some(applies(op, order))
+        }
+    }
+    if left.kind is .Language(_) || right.kind is .Language(_) { return equality(op, left == right) }
+    // For other datatypes, RDF term equality is defined for identical terms;
+    // distinct unsupported literals have no value comparison in this subset.
+    if left == right { return equality(op, true) }
+    .None
+}
+
+priv fn truth(value: Option<semantic.rdf.Object>) -> Option<bool> {
+    if value is .Some(.Value(literal)) && literal.kind is .Datatype(datatype) {
+        if datatype == "${XSD}boolean" { return .Some(boolean(literal.lexical) == .Some(true)) }
+        if datatype == semantic.rdf.STRING { return .Some(!literal.lexical.is_empty()) }
+        let kind = number_kind(datatype)
+        if kind == 1 || kind == 2 {
+            if decimal(literal.lexical, kind == 1) is .Some(number) { return .Some(!number.digits.is_empty()) }
+            return .Some(false)
+        }
+        if kind != 0 {
+            let .Some(number) = float_number(literal.lexical, kind) else { return .Some(false) }
+            return .Some(number != 0.0 && !std.f64.is_nan(number))
+        }
+    }
+    .None
+}
+
+priv fn bool_term(value: bool) -> semantic.rdf.Object {
+    .Value(semantic.rdf.Literal { lexical: if value { "true" } else { "false" }, kind: .Datatype("${XSD}boolean") })
+}
+
+priv fn evaluate_condition(terms: Vec<Expression>, bindings: Vec<Option<semantic.rdf.Object>>, decisive: bool)
+-> Option<semantic.rdf.Object> {
+    let error = false
+    for term in terms {
+        if truth(evaluate_expression(term, bindings)) is .Some(value) {
+            if value == decisive { return .Some(bool_term(decisive)) }
+        } else {
+            error = true
+        }
+    }
+    if error { .None } else { .Some(bool_term(!decisive)) }
+}
+
+priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semantic.rdf.Object>>)
+-> Option<semantic.rdf.Object> {
+    match expression {
+        .Term(slot) => semantic.matching.bound(slot, bindings),
+        .Bound(slot) => .Some(bool_term(bindings[slot].is_some())),
+        .Not(term) => {
+            let .Some(value) = truth(evaluate_expression(term, bindings)) else { return .None }
+            .Some(bool_term(!value))
+        },
+        .All(terms) => evaluate_condition(terms, bindings, false),
+        .Any(terms) => evaluate_condition(terms, bindings, true),
+        .Relational { left, op, right } => {
+            let .Some(a) = evaluate_expression(left, bindings) else { return .None }
+            let .Some(b) = evaluate_expression(right, bindings) else { return .None }
+            let answer = if a is .Value(x) && b is .Value(y) {
+                compare_literals(op, x, y)
+            } else {
+                equality(op, a == b)
+            }
+            if answer is .Some(value) { .Some(bool_term(value)) } else { .None }
+        },
+    }
+}
+
+priv fn passes(filters: Vec<Expression>, bindings: Vec<Option<semantic.rdf.Object>>) -> bool {
+    for filter in filters {
+        if truth(evaluate_expression(filter, bindings)) != .Some(true) { return false }
+    }
+    true
+}

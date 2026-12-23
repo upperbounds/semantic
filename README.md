@@ -10,7 +10,7 @@ An experimental RDF and Notation3 toolkit written in [Blood](https://github.com/
 - **Dataset operations:** merge independent blank-node scopes, remove duplicate quads, and compare datasets up to blank-node isomorphism.
 - **SPARQL:** evaluate a focused `SELECT` subset over local datasets and write SPARQL TSV results.
 - **Forward inference:** derive facts from range-restricted N3 rules, with optional derivation explanations.
-- **Conformance tooling:** runners for pinned W3C N3 syntax and JSON-LD `toRdf` suites.
+- **Conformance tooling:** runners for pinned W3C N3 syntax, JSON-LD `toRdf`, and SPARQL suites.
 
 ## Requirements
 
@@ -92,6 +92,8 @@ The query engine supports:
 - `PREFIX` and `BASE` declarations
 - Basic graph patterns and joins
 - Named `GRAPH` groups and graph-name variables
+- `OPTIONAL` groups and group-scoped `FILTER` expressions
+- `BOUND`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in filters
 - Turtle-style abbreviations such as `a`, `;`, and `,`
 - SPARQL TSV output, including empty fields for unbound variables
 
@@ -100,12 +102,14 @@ For example:
 ```sparql
 PREFIX ex: <https://example.com/>
 
-SELECT ?name WHERE {
+SELECT ?name ?email WHERE {
   ?person ex:name ?name .
+  OPTIONAL { ?person ex:email ?email . }
+  FILTER (?name != "")
 }
 ```
 
-This is intentionally not a complete SPARQL implementation. It currently excludes `FILTER`, `OPTIONAL`, `UNION`, `MINUS`, `BIND`, `VALUES`, `SERVICE`, property paths, `FROM`, solution modifiers such as `ORDER BY`, and non-`SELECT` query forms. Supply the dataset as a local file rather than through the query.
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Date/time comparisons, arithmetic, and other filter functions are outside this subset. `UNION`, `MINUS`, `BIND`, `VALUES`, `SERVICE`, property paths, `FROM`, solution modifiers such as `ORDER BY`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 
@@ -135,7 +139,7 @@ The CLI is a thin wrapper around modules that can also be used directly from Blo
 | `jsonld.blood`, `jsonld_context.blood` | JSON-LD expansion, contexts, and expanded output |
 | `n3.blood` | N3 document model, parser, serializer, and RDF projection |
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
-| `sparql.blood`, `sparql_eval.blood`, `matching.blood` | SPARQL parsing, graph matching, evaluation, and TSV output |
+| `sparql.blood`, `sparql_eval.blood`, `sparql_filter.blood`, `matching.blood` | SPARQL parsing, graph matching, filter evaluation, and TSV output |
 | `reasoner.blood` | Forward N3 inference and explanations |
 | `main.blood` | Command-line interface |
 
@@ -154,9 +158,10 @@ Run the pinned W3C suites against a built executable:
 ```sh
 python3 tests/n3_conformance.py --binary ./semantic
 python3 tests/jsonld_conformance.py --binary ./semantic
+python3 tests/sparql_conformance.py --binary ./semantic
 ```
 
-Each runner fetches its pinned suite into a temporary directory unless `--suite PATH` supplies a checkout at the required revision. Use `--jobs N` to change parallelism. Known JSON-LD exclusions and gaps are recorded explicitly in `tests/jsonld_cases.json`; these runners are regression checks, not a claim of complete W3C conformance.
+Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout at the required revision. The N3 and JSON-LD runners accept `--jobs N`. The SPARQL runner requires RDFLib 7.6 or later and accepts `--compare-rdflib` to also compare RDFLib's evaluator against the W3C results. These runners cover selected fixtures; see `tests/jsonld_cases.json` and `tests/sparql_cases.json`.
 
 ## Current scope
 

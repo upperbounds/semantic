@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Run selected W3C SPARQL fixtures at a pinned revision (requires RDFLib 7.6+)."""
+
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from urllib.parse import quote
+
+from conformance_support import checkout, command
+
+try:
+    import rdflib as rdf
+    from rdflib.compare import isomorphic
+    from rdflib.query import Result
+    from rdflib.util import from_n3
+except ImportError:
+    sys.exit("SPARQL conformance requires RDFLib 7.6 or later (python3 -m pip install 'rdflib>=7.6').")
+
+SUITE_URL = "https://github.com/w3c/rdf-tests.git"
+SUITE_REVISION = "d50a26826f57e04c356d5c30f47fc03125d2a370"
+BASE = "https://w3c.github.io/rdf-tests/sparql/sparql10/"
+MF = rdf.Namespace("http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#")
+QT = rdf.Namespace("http://www.w3.org/2001/sw/DataAccess/tests/test-query#")
+RS = rdf.Namespace("http://www.w3.org/2001/sw/DataAccess/tests/result-set#")
+PROJECT = Path(__file__).resolve().parent.parent
+
+
+def from_result(result):
+    return [str(name) for name in result.vars], [
+        {str(name): value for name, value in row.items() if value is not None}
+        for row in result.bindings
+    ]
+
+
+def expected_result(path, url):
+    if path.suffix == ".srx":
+        with path.open("rb") as source:
+            return from_result(Result.parse(source, format="xml"))
+    graph = rdf.Graph().parse(path, publicID=url)
+    result = next(graph.subjects(rdf.RDF.type, RS.ResultSet))
+    return list(map(str, graph.objects(result, RS.resultVariable))), [
+        {str(graph.value(binding, RS.variable)): graph.value(binding, RS.value)
+         for binding in graph.objects(row, RS.binding)}
+        for row in graph.objects(result, RS.solution)
+    ]
+
+
+def tsv_term(value):
+    for datatype, pattern in (
+        (rdf.XSD.integer, r"[+-]?[0-9]+"),
+        (rdf.XSD.decimal, r"[+-]?[0-9]*\.[0-9]+"),
+        (rdf.XSD.double, r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)[eE][+-]?[0-9]+"),
+    ):
+        if re.fullmatch(pattern, value):
+            return rdf.Literal(value, datatype=datatype, normalize=False)
+    return from_n3(value)
+
+
+def parse_tsv(text):
+    if not text.endswith("\n"):
+        raise ValueError("TSV must end with a newline")
+    header, *rows = text[:-1].split("\n")
+    columns = [name[1:] for name in header.split("\t")] if header else []
+    solutions = []
+    for row in rows:
+        values = row.split("\t") if columns else []
+        if len(values) != len(columns) or (not columns and row):
+            raise ValueError(f"invalid TSV row: {row!r}")
+        solutions.append({name: tsv_term(value) for name, value in zip(columns, values) if value})
+    return columns, solutions
+
+
+def result_graph(result):
+    # A separate node per row keeps multiplicity. Isomorphism allows a single
+    # consistent blank-node renaming across all bindings without sorting rows.
+    columns, rows = result
+    graph = rdf.Graph()
+    root = rdf.URIRef("urn:result:root")
+    for name in columns:
+        graph.add((root, rdf.URIRef("urn:result:column"), rdf.Literal(name)))
+    for row in rows:
+        node = rdf.BNode()
+        graph.add((root, rdf.URIRef("urn:result:row"), node))
+        for name, value in row.items():
+            if isinstance(value, rdf.Literal):
+                tag = value.language.lower() if value.language else None
+                datatype = None if value.datatype == rdf.XSD.string else value.datatype
+                value = rdf.Literal(str(value), lang=tag, datatype=datatype, normalize=False)
+            graph.add((node, rdf.URIRef("urn:result:binding:" + quote(name, safe="")), value))
+    return graph
+
+
+def write_dataset(path, dataset):
+    def line(triple):
+        return " ".join(term.n3() for term in triple) + " .\n"
+
+    with path.open("w", encoding="utf-8") as out:
+        out.writelines(line(triple) for triple in dataset.default_graph)
+        for graph in dataset.graphs():
+            if graph.identifier != dataset.default_graph.identifier:
+                out.write(graph.identifier.n3() + " {\n")
+                out.writelines(line(triple) for triple in graph)
+                out.write("}\n")
+
+
+def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib):
+    action = manifest.value(case, MF.action)
+    query_url = str(manifest.value(action, QT.query))
+    result_url = str(manifest.value(case, MF.result))
+    source = (suite / query_url.removeprefix(base)).read_text(encoding="utf-8")
+    query = f"BASE <{query_url}>\n{source}"
+    dataset = rdf.Dataset(default_union=False)
+    for url in manifest.objects(action, QT.data):
+        dataset.default_graph.parse(suite / str(url).removeprefix(base), publicID=str(url))
+    for url in manifest.objects(action, QT.graphData):
+        dataset.graph(url).parse(suite / str(url).removeprefix(base), publicID=str(url))
+    query_path, data_path = workspace / "query.rq", workspace / "data.trig"
+    query_path.write_text(query, encoding="utf-8")
+    write_dataset(data_path, dataset)
+    result = command(binary, "query", data_path, query_path)
+    if result.returncode:
+        return "failed", result.stderr.strip() or f"exit {result.returncode}"
+    actual = result_graph(parse_tsv(result.stdout))
+    want = result_graph(expected_result(suite / result_url.removeprefix(base), result_url))
+    if not isomorphic(actual, want):
+        return "failed", "TSV did not match W3C expected bindings"
+    if compare_rdflib and not isomorphic(actual, result_graph(from_result(dataset.query(query)))):
+        return "peer difference", "RDFLib differed from the W3C result"
+    return "passed", None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=PROJECT / "semantic", help="built semantic executable")
+    parser.add_argument("--suite", type=Path, help=f"local W3C checkout at {SUITE_REVISION}; otherwise fetch it")
+    parser.add_argument("--compare-rdflib", action="store_true", help="also compare RDFLib's query results")
+    args = parser.parse_args()
+    binary = args.binary.resolve()
+    if not binary.is_file():
+        parser.error(f"{binary} does not exist; run blood build or pass --binary")
+    rdf.NORMALIZE_LITERALS = False
+    selected = json.loads(Path(__file__).with_name("sparql_cases.json").read_text(encoding="utf-8"))
+    counts = Counter()
+    try:
+        with TemporaryDirectory(prefix="semantic-sparql-") as directory:
+            workspace = Path(directory)
+            root = checkout(args.suite, workspace, SUITE_URL, SUITE_REVISION, "sparql") / "sparql10"
+            for folder, ids in selected.items():
+                suite, base = root / folder, BASE + folder + "/"
+                manifest = rdf.Graph().parse(suite / "manifest.ttl", publicID=base + "manifest.ttl")
+                cases = {str(case).rsplit("#", 1)[-1]: case for case in manifest.subjects(MF.action)}
+                for case_id in ids:
+                    if case_id not in cases:
+                        raise ValueError(f"no case {case_id} in {folder}")
+                    status, detail = check_case(
+                        binary, manifest, cases[case_id], suite, base, workspace, args.compare_rdflib,
+                    )
+                    counts[status] += 1
+                    if detail:
+                        print(f"{status}: {folder}/{case_id}: {detail}")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"SPARQL conformance: {error}\n")
+    print(f"W3C SPARQL {SUITE_REVISION[:12]}: {counts['passed'] + counts['peer difference']} passed, "
+          f"{counts['failed']} regressions, {counts['peer difference']} RDFLib differences")
+    return int(counts["failed"] != 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

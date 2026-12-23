@@ -7,7 +7,7 @@ def command(*args):
     return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=30)
 
 
-def checkout(path, workspace, url, revision):
+def checkout(path, workspace, url, revision, directory="tests"):
     if path is None:
         path = workspace / "suite"
         path.mkdir()
@@ -20,7 +20,7 @@ def checkout(path, workspace, url, revision):
     actual = command("git", "-C", path, "rev-parse", "HEAD").stdout.strip()
     if actual != revision:
         raise ValueError(f"{path} must be checked out at {revision}")
-    changes = command("git", "-C", path, "status", "--porcelain", "--untracked-files=no", "--", "tests")
+    changes = command("git", "-C", path, "status", "--porcelain", "--untracked-files=no", "--", directory)
     if changes.returncode != 0 or changes.stdout:
-        raise ValueError(f"{path}/tests has changes")
-    return path / "tests"
+        raise ValueError(f"{path}/{directory} has changes")
+    return path / directory
