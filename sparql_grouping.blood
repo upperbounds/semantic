@@ -156,9 +156,9 @@ priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
     match expression {
         .Term(.Variable(slot)) | .Bound(slot) => { let _ = slots.insert(slot) },
         .Term(.Constant(_)) | .Exists { .. } => (),
-        .Not(inner) | .Datatype(inner) | .Lang(inner) | .Str(inner) |
+        .Not(inner) | .Datatype(inner) | .Lang(inner) | .Str(inner) | .StrLen(inner) |
         .NumericSign { operand: inner, .. } => expression_slots(mut slots, inner),
-        .Relational { left, right, .. } => {
+        .Relational { left, right, .. } | .StringTest { left, right, .. } => {
             expression_slots(mut slots, left)
             expression_slots(mut slots, right)
         },
@@ -166,7 +166,7 @@ priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
             expression_slots(mut slots, tag)
             expression_slots(mut slots, range)
         },
-        .All(terms) | .Any(terms) | .Coalesce(terms) => {
+        .All(terms) | .Any(terms) | .Coalesce(terms) | .Concat(terms) => {
             for term in terms { expression_slots(mut slots, term) }
         },
         .If { condition, when_true, when_false } => {

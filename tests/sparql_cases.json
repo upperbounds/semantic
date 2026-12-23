@@ -70,7 +70,7 @@
   "sparql11/subquery": [
     "subquery01", "subquery02", "subquery03", "subquery04", "subquery05", "subquery06", "subquery07",
     "subquery08", "subquery09", "subquery10", "subquery11", "subquery13",
-    {"id": "subquery14", "graph_result": true}, "subquery15", "subquery16"
+    {"id": "subquery12", "graph_result": true}, {"id": "subquery14", "graph_result": true}, "subquery15", "subquery16"
   ],
   "sparql11/bind": ["bind01", "bind02", "bind03", "bind04", "bind05", "bind06", "bind07", "bind08", "bind10", "bind11"],
   "sparql11/aggregates": [
@@ -87,7 +87,11 @@
     {"id": "agg-avg-distinct", "numeric_values": ["avg"]}
   ],
   "sparql11/grouping": ["group01", "group05", "group06"],
-  "sparql11/functions": ["if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty"],
+  "sparql11/functions": [
+    "if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty",
+    "concat01", "concat02", "concat-empty", "concat-single", "contains01", "starts01", "ends01",
+    "length01", "length01-non-bmp"
+  ],
   "sparql11/exists": ["exists01", "exists02", "exists03", "exists04", "exists05", "exists-graph-variable"],
   "sparql11/negation": [
     "exists-01", "exists-02", "subset-by-exclusion-nex-1", "subset-by-exclusion-minus-1",

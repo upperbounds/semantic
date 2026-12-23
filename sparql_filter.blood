@@ -6,6 +6,9 @@ priv enum Expression {
     Datatype(Expression),
     Lang(Expression),
     Str(Expression),
+    StrLen(Expression),
+    Concat(Vec<Expression>),
+    StringTest { op: StringTestOp, left: Expression, right: Expression },
     LangMatches { tag: Expression, range: Expression },
     Coalesce(Vec<Expression>),
     If { condition: Expression, when_true: Expression, when_false: Expression },
@@ -28,6 +31,13 @@ priv enum Relation {
     GreaterEqual,
 }
 
+@derive(Copy)
+priv enum StringTestOp {
+    Contains,
+    Starts,
+    Ends,
+}
+
 priv const XSD: str = "http://www.w3.org/2001/XMLSchema#"
 
 priv fn symbol(mut p: Parser, text: str, token: str) -> bool {
@@ -37,19 +47,37 @@ priv fn symbol(mut p: Parser, text: str, token: str) -> bool {
     true
 }
 
-priv fn parse_coalesce(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after COALESCE") }
+priv fn expression_list(mut p: Parser, text: str, depth: u64, name: str) -> Vec<Expression> fails { semantic.turtle.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after $name") }
     let arguments: Vec<Expression> = []
     if !symbol(mut p, text, ")") {
         while true {
             arguments.push(expression_or(mut p, text, depth)?)
             if symbol(mut p, text, ")") { break }
             if !symbol(mut p, text, ",") {
-                fail semantic.turtle.error(p.reader, text, "expected ',' or ')' after COALESCE argument")
+                fail semantic.turtle.error(p.reader, text, "expected ',' or ')' after $name argument")
             }
         }
     }
-    .Coalesce(move arguments)
+    move arguments
+}
+
+priv fn string_test(p: Parser, text: str) -> Option<(StringTestOp, str)> {
+    if semantic.turtle.query_keyword(p.reader, text, "CONTAINS") { return .Some((.Contains, "CONTAINS")) }
+    if semantic.turtle.query_keyword(p.reader, text, "STRSTARTS") { return .Some((.Starts, "STRSTARTS")) }
+    if semantic.turtle.query_keyword(p.reader, text, "STRENDS") { return .Some((.Ends, "STRENDS")) }
+    .None
+}
+
+priv fn parse_string_test(mut p: Parser, text: str, depth: u64, op: StringTestOp, name: str)
+-> Expression fails { semantic.turtle.ParseError } {
+    let _ = take_keyword(mut p, text, name)
+    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after $name") }
+    let left = expression_or(mut p, text, depth)?
+    if !symbol(mut p, text, ",") { fail semantic.turtle.error(p.reader, text, "expected ',' after first $name argument") }
+    let right = expression_or(mut p, text, depth)?
+    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after second $name argument") }
+    .StringTest { op, left: move left, right: move right }
 }
 
 priv fn parse_if(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
@@ -87,6 +115,9 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     if take_keyword(mut p, text, "DATATYPE") { return .Datatype(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "LANG") { return .Lang(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "STR") { return .Str(single_argument(mut p, text, depth)?) }
+    if take_keyword(mut p, text, "STRLEN") { return .StrLen(single_argument(mut p, text, depth)?) }
+    if take_keyword(mut p, text, "CONCAT") { return .Concat(expression_list(mut p, text, depth + 1, "CONCAT")?) }
+    if string_test(p, text) is .Some((op, name)) { return parse_string_test(mut p, text, depth + 1, op, name)? }
     if take_keyword(mut p, text, "LANGMATCHES") {
         if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after LANGMATCHES") }
         let tag = expression_or(mut p, text, depth + 1)?
@@ -95,7 +126,7 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
         if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after LANGMATCHES range") }
         return .LangMatches { tag: move tag, range: move range }
     }
-    if take_keyword(mut p, text, "COALESCE") { return parse_coalesce(mut p, text, depth + 1)? }
+    if take_keyword(mut p, text, "COALESCE") { return .Coalesce(expression_list(mut p, text, depth + 1, "COALESCE")?) }
     if take_keyword(mut p, text, "IF") { return parse_if(mut p, text, depth + 1)? }
     let negated = take_keyword(mut p, text, "NOT")
     if take_keyword(mut p, text, "EXISTS") { return parse_exists(mut p, text, negated)? }
@@ -233,6 +264,9 @@ priv fn builtin_call(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "LANG") ||
         semantic.turtle.query_keyword(p.reader, text, "LANGMATCHES") ||
         semantic.turtle.query_keyword(p.reader, text, "STR") ||
+        semantic.turtle.query_keyword(p.reader, text, "STRLEN") ||
+        semantic.turtle.query_keyword(p.reader, text, "CONCAT") ||
+        string_test(p, text).is_some() ||
         semantic.turtle.query_keyword(p.reader, text, "COALESCE") ||
         semantic.turtle.query_keyword(p.reader, text, "EXISTS") ||
         semantic.turtle.query_keyword(p.reader, text, "NOT") ||
@@ -428,6 +462,30 @@ priv fn string_term(lexical: str) -> semantic.rdf.Object {
     .Value(semantic.rdf.Literal { lexical: lexical.clone(), kind: .Datatype(semantic.rdf.STRING) })
 }
 
+priv fn evaluate_string(expression: Expression, bindings: Vec<Option<semantic.rdf.Object>>, dataset: DatasetIndex,
+active: GraphIndex) -> Option<semantic.rdf.Literal> {
+    let value = evaluate_expression(expression, bindings, dataset, active)
+    let .Some(.Value(literal)) = value else { return .None }
+    if literal.kind is .Language(_) || literal.kind == .Datatype(semantic.rdf.STRING) { return .Some(move literal) }
+    .None
+}
+
+priv fn concatenate(arguments: Vec<Expression>, bindings: Vec<Option<semantic.rdf.Object>>, dataset: DatasetIndex,
+active: GraphIndex) -> Option<semantic.rdf.Object> {
+    let lexical = ""
+    let kind: semantic.rdf.LiteralKind = .Datatype(semantic.rdf.STRING)
+    for i in 0..arguments.len() {
+        let .Some(literal) = evaluate_string(arguments[i], bindings, dataset, active) else { return .None }
+        lexical.push(literal.lexical)
+        if i == 0 {
+            kind = literal.kind.clone()
+        } else if kind != literal.kind {
+            kind = .Datatype(semantic.rdf.STRING)
+        }
+    }
+    .Some(.Value(semantic.rdf.Literal { lexical: move lexical, kind: move kind }))
+}
+
 priv fn language_match(tag: str, range: str) -> bool {
     if tag.is_empty() || range.is_empty() { return false }
     if range == "*" { return true }
@@ -471,6 +529,24 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
             .Some(.Value(literal)) => .Some(string_term(literal.lexical)),
             .Some(.Resource(.Iri(id))) => .Some(string_term(id)),
             _ => .None,
+        },
+        .StrLen(argument) => {
+            let .Some(literal) = evaluate_string(argument, bindings, dataset, active) else { return .None }
+            let length: u64 = 0
+            for _ in literal.lexical.chars() { length += 1 }
+            .Some(.Value(numeric_literal(std.text.show(length), 1)))
+        },
+        .Concat(arguments) => concatenate(arguments, bindings, dataset, active),
+        .StringTest { op, left, right } => {
+            let .Some(a) = evaluate_string(left, bindings, dataset, active) else { return .None }
+            let .Some(b) = evaluate_string(right, bindings, dataset, active) else { return .None }
+            if b.kind is .Language(_) && a.kind != b.kind { return .None }
+            let matches = match op {
+                .Contains => a.lexical.contains(b.lexical),
+                .Starts => a.lexical.starts_with(b.lexical),
+                .Ends => a.lexical.ends_with(b.lexical),
+            }
+            .Some(bool_term(matches))
         },
         .LangMatches { tag, range } => {
             let .Some(.Value(a)) = evaluate_expression(tag, bindings, dataset, active) else { return .None }

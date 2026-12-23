@@ -103,6 +103,7 @@ The query engine supports:
 - `EXISTS` and `NOT EXISTS` tests correlated with the current solution and graph
 - `MINUS` to subtract compatible solutions that share at least one bound variable
 - `BOUND`, `DATATYPE`, `LANG`, `LANGMATCHES`, `STR`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
+- `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, and `STRLEN` for strings and language-tagged literals
 - Numeric `+`, `-`, `*`, and `/`, including unary signs
 - `GROUP BY` variable and computed keys, `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` projections, and group filters with `HAVING`
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
@@ -143,6 +144,8 @@ Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` ex
 `COALESCE(?label, "(unlabeled)")` returns the first argument that evaluates successfully. `IF(?price > 10, "high", "low")` evaluates only the selected branch. An error in the `IF` condition propagates; `COALESCE` returns an error when no argument succeeds.
 
 Use `FILTER LANGMATCHES(LANG(?label), "en")` to match `en` and its regional variants, and `STR(?label)` to extract the literal's text. Use `FILTER NOT EXISTS { ?person ex:email ?email }` to find people without an email. A path such as `?person ex:knows+ ?contact` follows one or more edges in the active graph and returns each reachable endpoint once per starting node.
+
+Use `CONCAT(?first, " ", ?last)` to build a full name, or `FILTER CONTAINS(?label, "cat")` to match text. The string tests are case-sensitive. `STRLEN` counts Unicode code points, and `CONCAT` keeps a language tag when all arguments share that tag.
 
 `?person a ex:Subscriber MINUS { ?person ex:status ex:Cancelled }` excludes cancelled subscribers. `MINUS` evaluates its right-hand group independently. It removes a solution only if the two sides share a bound variable and agree on every variable bound on both sides.
 

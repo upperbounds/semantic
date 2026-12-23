@@ -548,6 +548,45 @@ test "SPARQL label functions preserve RDF lexical forms and match language range
     assert tsv(select(query, dataset)) == "?s\t?label\t?tag\n<urn:a>\t\"label\"\t\"en-gb\"\n"
 }
 
+test "SPARQL string tests handle language compatibility and expression errors" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        ASK {
+            BIND(CONTAINS("chat"@fr, "a"@en) AS ?differentTags)
+            BIND(STRSTARTS("chat", "ch"@fr) AS ?taggedNeedle)
+            BIND(STRENDS(<urn:chat>, "at") AS ?iri)
+            BIND(STRLEN(123) AS ?number)
+            BIND(CONCAT("hi", ?missing) AS ?unbound)
+            FILTER(!BOUND(?differentTags) && !BOUND(?taggedNeedle) && !BOUND(?iri) &&
+                   !BOUND(?number) && !BOUND(?unbound))
+            FILTER CONTAINS("chat"@FR, "a"@fr)
+            FILTER STRSTARTS("chat"@fr, "ch"^^<http://www.w3.org/2001/XMLSchema#string>)
+            FILTER STRENDS("chat", "")
+            FILTER(!CONTAINS("chat", "Chat"))
+        }
+        """,
+        "",
+    )?
+    assert ask(query, dataset)
+}
+
+test "SPARQL grouped string expressions preserve matching tags and count Unicode code points" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT (CONCAT(?label, "!"@en) AS ?tagged)
+               (CONCAT(?label, "!") AS ?plain)
+               (STRLEN(?label) AS ?length)
+        { VALUES ?label { "é😀"@en } }
+        GROUP BY ?label HAVING STRSTARTS(?label, "e")
+        ORDER BY STRLEN(?label)
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?tagged\t?plain\t?length\n\"é😀!\"@en\t\"é😀!\"\t3\n"
+}
+
 test "SPARQL ASK respects pagination and trailing VALUES" {
     let dataset = semantic.trig.parse("<urn:a> <urn:p> 1, 2 .", "")?
     let found = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 2 }", "")?
@@ -765,6 +804,11 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (IF(true, 1) AS ?n) {}",
         "SELECT (IF(true, 1, 2, 3) AS ?n) {}",
         "SELECT (COALESCE(1,) AS ?n) {}",
+        "SELECT (CONCAT('a',) AS ?x) {}",
+        "SELECT (CONTAINS('a') AS ?x) {}",
+        "SELECT (STRSTARTS('a', 'b', 'c') AS ?x) {}",
+        "SELECT (STRLEN() AS ?x) {}",
+        "SELECT (CONCAT(?x, 'a') AS ?s) { VALUES ?x { 'b' } } GROUP BY (1 AS ?key)",
         "SELECT (COALESCE(1 2) AS ?n) {}",
         "SELECT ?g (IF(true, COUNT(*), ?x) AS ?n) { VALUES (?g ?x) { (1 2) } } GROUP BY ?g",
         "SELECT ?s { ?s ?p ?o } LIMIT -1",
