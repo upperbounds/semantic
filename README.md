@@ -96,7 +96,7 @@ The query engine supports:
 - `VALUES` for inline or trailing tables, including `UNDEF` cells
 - `BIND(expression AS ?variable)` using the same expressions as `FILTER`
 - `OPTIONAL` groups and group-scoped `FILTER` expressions
-- `BOUND`, `DATATYPE`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
+- `BOUND`, `DATATYPE`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
 - Numeric `+`, `-`, `*`, and `/`, including unary signs
 - `GROUP BY` variable and computed keys, `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` projections, and group filters with `HAVING`
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
@@ -121,6 +121,8 @@ LIMIT 20
 Sort keys can use variables that aren't projected. `DISTINCT` is applied before pagination. Include an `ORDER BY` with enough keys to break ties when you need repeatable pages.
 
 Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` expressions can reuse an earlier alias in the same clause. A failed expression leaves its column blank and keeps the row. Aliases are assigned after `HAVING` and trailing `VALUES`, so `ORDER BY` can use them. Grouped expressions can combine aggregates, grouping keys, earlier aliases, and variables from trailing `VALUES`. `DATATYPE(?value)` returns a literal's datatype IRI, including `rdf:langString` for a language-tagged string.
+
+`COALESCE(?label, "(unlabeled)")` returns the first argument that evaluates successfully. `IF(?price > 10, "high", "low")` evaluates only the selected branch. An error in the `IF` condition propagates; `COALESCE` returns an error when no argument succeeds.
 
 To match alternatives, use `{ ?person ex:email ?contact } UNION { ?person ex:username ?contact }`. Filters inside a branch apply only to that branch. If two branches produce the same row, both rows are returned unless you use `DISTINCT`.
 

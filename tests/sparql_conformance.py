@@ -179,6 +179,9 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, o
             peer = from_result(dataset.query(query))
         except AttributeError as error:
             return "peer difference", f"RDFLib could not evaluate the query: {error}"
+        if any(not isinstance(value, (rdf.URIRef, rdf.BNode, rdf.Literal))
+               for row in peer[1] for value in row.values()):
+            return "peer difference", "RDFLib returned a non-RDF binding value"
         if not isomorphic(actual, result_graph(peer, ordered, numeric_values)):
             return "peer difference", "RDFLib differed from the W3C result"
     return "passed", None

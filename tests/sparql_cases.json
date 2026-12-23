@@ -72,6 +72,7 @@
     {"id": "agg-avg-distinct", "numeric_values": ["avg"]}
   ],
   "sparql11/grouping": ["group01", "group05", "group06"],
+  "sparql11/functions": ["if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty"],
   "sparql11/project-expression": [
     "projexp01", "projexp02", "projexp03", {"id": "projexp04", "ordered": true},
     "projexp05", "projexp06", "projexp07"

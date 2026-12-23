@@ -161,7 +161,14 @@ priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
             expression_slots(mut slots, left)
             expression_slots(mut slots, right)
         },
-        .All(terms) | .Any(terms) => { for term in terms { expression_slots(mut slots, term) } },
+        .All(terms) | .Any(terms) | .Coalesce(terms) => {
+            for term in terms { expression_slots(mut slots, term) }
+        },
+        .If { condition, when_true, when_false } => {
+            expression_slots(mut slots, condition)
+            expression_slots(mut slots, when_true)
+            expression_slots(mut slots, when_false)
+        },
         .Arithmetic { first, rest } => {
             expression_slots(mut slots, first)
             for term in rest { expression_slots(mut slots, term.expression) }

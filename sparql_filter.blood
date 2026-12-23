@@ -4,6 +4,8 @@ priv enum Expression {
     Term(semantic.matching.Slot),
     Bound(u64),
     Datatype(Expression),
+    Coalesce(Vec<Expression>),
+    If { condition: Expression, when_true: Expression, when_false: Expression },
     Not(Expression),
     All(Vec<Expression>),
     Any(Vec<Expression>),
@@ -31,6 +33,32 @@ priv fn symbol(mut p: Parser, text: str, token: str) -> bool {
     true
 }
 
+priv fn parse_coalesce(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after COALESCE") }
+    let arguments: Vec<Expression> = []
+    if !symbol(mut p, text, ")") {
+        while true {
+            arguments.push(expression_or(mut p, text, depth)?)
+            if symbol(mut p, text, ")") { break }
+            if !symbol(mut p, text, ",") {
+                fail semantic.turtle.error(p.reader, text, "expected ',' or ')' after COALESCE argument")
+            }
+        }
+    }
+    .Coalesce(move arguments)
+}
+
+priv fn parse_if(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after IF") }
+    let condition = expression_or(mut p, text, depth)?
+    if !symbol(mut p, text, ",") { fail semantic.turtle.error(p.reader, text, "expected ',' after IF condition") }
+    let when_true = expression_or(mut p, text, depth)?
+    if !symbol(mut p, text, ",") { fail semantic.turtle.error(p.reader, text, "expected ',' after IF true branch") }
+    let when_false = expression_or(mut p, text, depth)?
+    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after IF false branch") }
+    .If { condition: move condition, when_true: move when_true, when_false: move when_false }
+}
+
 priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
     if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL expression nesting exceeds 256 levels") }
     if symbol(mut p, text, "(") {
@@ -51,11 +79,17 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
         if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after DATATYPE argument") }
         return .Datatype(move argument)
     }
+    if take_keyword(mut p, text, "COALESCE") { return parse_coalesce(mut p, text, depth + 1)? }
+    if take_keyword(mut p, text, "IF") { return parse_if(mut p, text, depth + 1)? }
     if p.allow_aggregate && take_aggregate(mut p, text) is .Some(kind) {
         return .Term(.Variable(parse_aggregate_slot(mut p, text, kind)?))
     }
     let operand: semantic.matching.Slot = if is_variable(p, text) {
         .Variable(variable(mut p, text)?.slot)
+    } else if take_keyword(mut p, text, "TRUE") {
+        .Constant(bool_term(true))
+    } else if take_keyword(mut p, text, "FALSE") {
+        .Constant(bool_term(false))
     } else if semantic.turtle.literal(mut p.reader, text)? is .Some(literal) {
         .Constant(.Value(move literal))
     } else {
@@ -160,7 +194,10 @@ priv fn expression_or(mut p: Parser, text: str, depth: u64) -> Expression fails 
 }
 
 priv fn builtin_call(p: Parser, text: str) -> bool {
-    semantic.turtle.query_keyword(p.reader, text, "BOUND") || semantic.turtle.query_keyword(p.reader, text, "DATATYPE")
+    semantic.turtle.query_keyword(p.reader, text, "BOUND") ||
+        semantic.turtle.query_keyword(p.reader, text, "DATATYPE") ||
+        semantic.turtle.query_keyword(p.reader, text, "COALESCE") ||
+        semantic.turtle.query_keyword(p.reader, text, "IF")
 }
 
 priv fn parse_filter(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
@@ -373,6 +410,17 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
                 .Language(_) => "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
             }
             .Some(.Resource(.Iri(move datatype)))
+        },
+        .Coalesce(arguments) => {
+            for argument in arguments {
+                let value = evaluate_expression(argument, bindings)
+                if value.is_some() { return move value }
+            }
+            .None
+        },
+        .If { condition, when_true, when_false } => {
+            let .Some(value) = truth(evaluate_expression(condition, bindings)) else { return .None }
+            if value { evaluate_expression(when_true, bindings) } else { evaluate_expression(when_false, bindings) }
         },
         .Not(term) => {
             let .Some(value) = truth(evaluate_expression(term, bindings)) else { return .None }

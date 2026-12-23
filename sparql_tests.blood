@@ -501,6 +501,41 @@ test "SPARQL anonymous computed grouping keys partition rows without exposing th
     assert tsv(select(query, dataset)) == "?n\n2\n1\n1\n"
 }
 
+test "SPARQL IF selects one branch and COALESCE keeps the first successful term" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT (COALESCE(?missing, 1/0, 0, 9) AS ?first)
+               (COALESCE(FALSE, 1/0) AS ?flag)
+               (IF(TRUE, <urn:chosen>, 1/0) AS ?yes)
+               (IF("", 1/0, COALESCE(?missing, "fallback")) AS ?no)
+               (IF(?missing, 1, 2) AS ?badCondition)
+               (IF(true, COALESCE(), 2) AS ?badBranch)
+               (COALESCE(1/0, ?missing) AS ?allErrors) {}
+        """,
+        "",
+    )?
+    let boolean = "http://www.w3.org/2001/XMLSchema#boolean"
+    assert tsv(select(query, dataset)) ==
+        "?first\t?flag\t?yes\t?no\t?badCondition\t?badBranch\t?allErrors\n0\t\"false\"^^<$boolean>\t<urn:chosen>\t\"fallback\"\t\t\t\n"
+}
+
+test "SPARQL IF and COALESCE work in grouped expressions and HAVING" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?key (IF(COUNT(*) > 1, COALESCE(MAX(?x), 0), 1/0) AS ?score) {
+            VALUES ?x { 1 1 UNDEF UNDEF 2 }
+        }
+        GROUP BY (COALESCE(?x, 0) AS ?key)
+        HAVING IF(?key = 0, COUNT(*) = 2, COALESCE(?missing, COUNT(*) > 1))
+        ORDER BY ?key
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?key\t?score\n0\t0\n1\t1\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -554,6 +589,11 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
         "SELECT ?s { ?s ?p ?o } ORDER BY (?o /)",
         "SELECT (AVG(*) AS ?n) {}",
+        "SELECT (IF(true, 1) AS ?n) {}",
+        "SELECT (IF(true, 1, 2, 3) AS ?n) {}",
+        "SELECT (COALESCE(1,) AS ?n) {}",
+        "SELECT (COALESCE(1 2) AS ?n) {}",
+        "SELECT ?g (IF(true, COUNT(*), ?x) AS ?n) { VALUES (?g ?x) { (1 2) } } GROUP BY ?g",
         "SELECT ?s { ?s ?p ?o } LIMIT -1",
         "SELECT ?s { ?s ?p ?o } OFFSET 1.5",
         "SELECT ?s { ?s ?p ?o } LIMIT 18446744073709551616",
