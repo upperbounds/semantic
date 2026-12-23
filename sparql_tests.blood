@@ -704,6 +704,67 @@ test "SPARQL can use GROUP_CONCAT and SAMPLE directly in solution modifiers" {
     assert tsv(select(query, dataset)) == "?key\n2\n1\n"
 }
 
+test "SPARQL IN and NOT IN use value equality and let a match override errors" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        ASK {
+            BIND(3 IN (1 / 0, 2) AS ?inError)
+            BIND(3 NOT IN (?missing, 2) AS ?notInError)
+            FILTER(!BOUND(?inError) && !BOUND(?notInError))
+            FILTER(1 + 1 IN (?missing, 2.0) && !(2 NOT IN (1 / 0, 2.0)))
+            FILTER(<urn:a> NOT IN (<urn:b>) && 2 NOT IN () && !(2 IN ()))
+        }
+        """,
+        "",
+    )?
+    assert ask(query, dataset)
+}
+
+test "SPARQL term tests preserve RDF identity and validate numeric literal ranges" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> _:b .", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        ASK {
+            ?s <urn:p> ?blank
+            FILTER(isIRI(?s) && isURI(?s) && isBlank(?blank) && !isLiteral(?blank))
+            FILTER sameTerm(?blank, ?blank)
+            FILTER(isLiteral("a"@en) && !sameTerm("a"@en, "a"@fr))
+            FILTER(!sameTerm("01"^^xsd:integer, 1) && "01"^^xsd:integer = 1)
+            FILTER(isNumeric("NaN"^^xsd:double) && isNumeric("-128"^^xsd:byte) &&
+                   isNumeric("18446744073709551615"^^xsd:unsignedLong) &&
+                   isNumeric("123456789012345678901234567890"^^xsd:positiveInteger))
+            FILTER(!isNumeric("-129"^^xsd:byte) && !isNumeric("128"^^xsd:byte) &&
+                   !isNumeric("18446744073709551616"^^xsd:unsignedLong) &&
+                   !isNumeric("1.0"^^xsd:integer) && !isNumeric("nan"^^xsd:double) &&
+                   !isNumeric("2") && !isNumeric(true))
+            BIND(isIRI(?missing) AS ?unboundTest)
+            BIND(sameTerm(?missing, ?missing) AS ?unboundEquality)
+            FILTER(!BOUND(?unboundTest) && !BOUND(?unboundEquality))
+        }
+        """,
+        "",
+    )?
+    assert ask(query, dataset)
+}
+
+test "SPARQL COUNT evaluates expressions, skips errors, and deduplicates successful terms" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT (COUNT(10 / ?x) AS ?valid) (COUNT(DISTINCT 10 / ?x) AS ?unique)
+               (COUNT(*) AS ?rows)
+        { VALUES ?x { 2 2 0 UNDEF 5 } }
+        HAVING (COUNT(10 / ?x) IN (3))
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?valid\t?unique\t?rows\n3\t2\t5\n"
+    let empty = parse("SELECT (COUNT(STR(?x)) AS ?n) { ?s <urn:p> ?x }", "")?
+    assert tsv(select(empty, dataset)) == "?n\n0\n"
+}
+
 test "SPARQL ASK respects pagination and trailing VALUES" {
     let dataset = semantic.trig.parse("<urn:a> <urn:p> 1, 2 .", "")?
     let found = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 2 }", "")?
@@ -895,7 +956,12 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (1 AS ?n) {} VALUES ?n { 2 }",
         "SELECT (1 AS ?n) ?n {}",
         "SELECT ?g (SUM(?v) + ?v AS ?n) { ?g ?p ?v } GROUP BY ?g",
-        "SELECT (COUNT(?o + 1) AS ?n) { ?s ?p ?o }",
+        "SELECT (COUNT(* + 1) AS ?n) { ?s ?p ?o }",
+        "SELECT (COUNT(SUM(?o)) AS ?n) { ?s ?p ?o }",
+        "SELECT * { FILTER (1 IN (1,)) }",
+        "SELECT * { FILTER (1 NOT (1)) }",
+        "SELECT * { FILTER sameTerm(1) }",
+        "SELECT (?g IN (?x) AS ?found) { VALUES (?g ?x) { (1 2) } } GROUP BY ?g",
         "SELECT (COUNT(*) AS ?n) {} GROUP BY",
         "SELECT ?x { VALUES ?x { 1 } } GROUP BY (2 AS ?x)",
         "SELECT ?x {} GROUP BY (1 AS ?x) (2 AS ?x)",

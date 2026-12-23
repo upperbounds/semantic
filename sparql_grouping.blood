@@ -12,7 +12,7 @@ priv enum AggregateKind {
 }
 
 priv enum AggregateInput {
-    Count(Option<u64>),
+    Count(Option<Expression>),
     Sum(Expression),
     Avg(Expression),
     Extreme { expression: Expression, preferred: Ordering },
@@ -55,12 +55,9 @@ priv fn concat_separator(mut p: Parser, text: str) -> str fails { semantic.turtl
     move separator
 }
 
-priv fn count_input(mut p: Parser, text: str) -> Option<u64> fails { semantic.turtle.ParseError } {
+priv fn count_input(mut p: Parser, text: str) -> Option<Expression> fails { semantic.turtle.ParseError } {
     if symbol(mut p, text, "*") { return .None }
-    if !is_variable(p, text) { fail semantic.turtle.error(p.reader, text, "COUNT expects '*' or a variable") }
-    let operand = variable(mut p, text)?
-    semantic.turtle.skip(mut p.reader, text)
-    .Some(operand.slot)
+    .Some(aggregate_expression(mut p, text)?)
 }
 
 priv fn aggregate_expression(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
@@ -91,9 +88,9 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
     if !symbol(mut p, text, ")") {
         fail semantic.turtle.error(p.reader, text, "expected ')' after aggregate argument")
     }
-    if input is .Count(argument) {
+    if input is .Count(.None) {
         for aggregate in p.aggregates {
-            if aggregate.distinct == distinct && aggregate.input is .Count(previous) && previous == argument {
+            if aggregate.distinct == distinct && aggregate.input is .Count(.None) {
                 return aggregate.slot
             }
         }
@@ -174,10 +171,15 @@ priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
         .Term(.Variable(slot)) | .Bound(slot) => { let _ = slots.insert(slot) },
         .Term(.Constant(_)) | .Exists { .. } => (),
         .Not(inner) | .Datatype(inner) | .Lang(inner) | .Str(inner) | .StrLen(inner) |
+        .TermTest { argument: inner, .. } |
         .NumericSign { operand: inner, .. } => expression_slots(mut slots, inner),
-        .Relational { left, right, .. } | .StringTest { left, right, .. } => {
+        .Relational { left, right, .. } | .StringTest { left, right, .. } | .SameTerm { left, right } => {
             expression_slots(mut slots, left)
             expression_slots(mut slots, right)
+        },
+        .Membership { left, choices, .. } => {
+            expression_slots(mut slots, left)
+            for choice in choices { expression_slots(mut slots, choice) }
         },
         .LangMatches { tag, range } => {
             expression_slots(mut slots, tag)
@@ -214,13 +216,14 @@ priv fn group_key(row: Vec<Option<semantic.rdf.Object>>, slots: Vec<u64>) -> Vec
     move key
 }
 
-priv fn group_count(input: Option<u64>, distinct: bool, members: Vec<u64>, rows: Vec<Vec<Option<semantic.rdf.Object>>>,
-visible_slots: Vec<u64>) -> u64 {
-    if input is .Some(slot) {
+priv fn group_count(input: Option<Expression>, distinct: bool, members: Vec<u64>, rows: Vec<Vec<Option<semantic.rdf.Object>>>,
+visible_slots: Vec<u64>, dataset: DatasetIndex, active: GraphIndex) -> u64 {
+    if input is .Some(expression) {
         let seen: Set<semantic.rdf.Object> = Set.new()
         let total: u64 = 0
         for index in members {
-            if rows[index][slot] is .Some(value) && (!distinct || seen.insert(value.clone())) {
+            if evaluate_expression(expression, rows[index], dataset, active) is .Some(value) &&
+                (!distinct || seen.insert(value.clone())) {
                 total += 1
             }
         }
@@ -321,7 +324,7 @@ priv fn group_rows(rows: Vec<Vec<Option<semantic.rdf.Object>>>, grouping: Groupi
         for aggregate in grouping.aggregates {
             row[aggregate.slot] = match aggregate.input {
                 .Count(input) => {
-                    let total = group_count(input, aggregate.distinct, members[i], rows, grouping.visible_slots)
+                    let total = group_count(input, aggregate.distinct, members[i], rows, grouping.visible_slots, dataset, active)
                     .Some(.Value(numeric_literal(std.text.show(total), 1)))
                 },
                 .Sum(expression) => group_sum_or_avg(expression, aggregate.distinct, false, members[i], rows, dataset, active),

@@ -41,6 +41,8 @@
     {"id": "divide-numbers-cast", "numeric_values": ["result"]}
   ],
   "expr-builtin": [
+    "dawg-isBlank-1", "dawg-isLiteral-1", "dawg-isURI-1", "dawg-isIRI-1", "sameTerm-simple",
+    "sameTerm-eq", "sameTerm-not-eq",
     "dawg-datatype-1", "dawg-datatype-3", "dawg-str-1", "dawg-str-2", "dawg-str-3", "dawg-str-4",
     "dawg-lang-1", "dawg-lang-2", "dawg-lang-3", "dawg-langMatches-1", "dawg-langMatches-2",
     "dawg-langMatches-3", "dawg-langMatches-4", "dawg-langMatches-basic"
@@ -97,6 +99,7 @@
   ],
   "sparql11/grouping": ["group01", "group03", "group04", "group05", "group06"],
   "sparql11/functions": [
+    "in01", "in02", "notin01", "notin02", "isnumeric01",
     "if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty",
     "concat01", "concat02", "concat-empty", "concat-single", "contains01", "starts01", "ends01",
     "length01", "length01-non-bmp", "replace01", "replace02", "replace03", "replace-case-insensitive"

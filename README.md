@@ -103,6 +103,7 @@ The query engine supports:
 - `EXISTS` and `NOT EXISTS` tests correlated with the current solution and graph
 - `MINUS` to subtract compatible solutions that share at least one bound variable
 - `BOUND`, `DATATYPE`, `LANG`, `LANGMATCHES`, `STR`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
+- `IN`, `NOT IN`, `sameTerm`, `isIRI` (also `isURI`), `isBlank`, `isLiteral`, and `isNumeric`
 - `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, and `STRLEN` for strings and language-tagged literals
 - `REGEX` and `REPLACE` for pattern matching and substitution
 - Numeric `+`, `-`, `*`, and `/`, including unary signs
@@ -144,6 +145,8 @@ Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` ex
 
 `COALESCE(?label, "(unlabeled)")` returns the first argument that evaluates successfully. `IF(?price > 10, "high", "low")` evaluates only the selected branch. An error in the `IF` condition propagates; `COALESCE` returns an error when no argument succeeds.
 
+`?status IN ("open", "pending")` tests membership using `=`. A match takes precedence over errors from other list entries. `sameTerm` compares exact RDF terms, so `"01"^^xsd:integer` and `1` are different terms even though they compare equal with `=`. `isNumeric` checks both the numeric datatype and the validity of the literal's value, including ranges for derived integer types.
+
 Use `FILTER LANGMATCHES(LANG(?label), "en")` to match `en` and its regional variants, and `STR(?label)` to extract the literal's text. Use `FILTER NOT EXISTS { ?person ex:email ?email }` to find people without an email. A path such as `?person ex:knows+ ?contact` follows one or more edges in the active graph and returns each reachable endpoint once per starting node.
 
 Use `CONCAT(?first, " ", ?last)` to build a full name, or `FILTER CONTAINS(?label, "cat")` to match text. The string tests are case-sensitive. `STRLEN` counts Unicode code points, and `CONCAT` keeps a language tag when all arguments share that tag.
@@ -171,7 +174,7 @@ HAVING (COUNT(DISTINCT ?resource) > 1)
 ORDER BY DESC(?total) ?class
 ```
 
-`COUNT(*)` counts rows, while `COUNT(?variable)` counts only rows where that variable is bound. `DISTINCT` inside `COUNT` deduplicates terms or full solution mappings before counting. Without `GROUP BY`, a count over no matches returns zero; with explicit groups, no matches produce no rows.
+`COUNT(*)` counts rows, while `COUNT(expression)` counts successful results and skips unbound values and expression errors. `DISTINCT` inside `COUNT` deduplicates the resulting RDF terms or, for `COUNT(DISTINCT *)`, full solution mappings. Without `GROUP BY`, a count over no matches returns zero; with explicit groups, no matches produce no rows.
 
 Use `GROUP BY (DATATYPE(?value) AS ?type)` to group by datatype. A key alias is available to later keys, aggregate arguments, `HAVING`, and `SELECT`. If a key expression fails, the row joins the group with that key unbound. An expression without `AS` still groups rows, but introduces no output variable.
 

@@ -3,6 +3,9 @@ namespace semantic.sparql
 priv enum Expression {
     Term(semantic.matching.Slot),
     Bound(u64),
+    TermTest { kind: TermTest, argument: Expression },
+    SameTerm { left: Expression, right: Expression },
+    Membership { left: Expression, choices: Vec<Expression>, negated: bool },
     Datatype(Expression),
     Lang(Expression),
     Str(Expression),
@@ -39,6 +42,14 @@ priv enum StringTestOp {
     Ends,
 }
 
+@derive(Copy)
+priv enum TermTest {
+    Iri,
+    Blank,
+    Literal,
+    Numeric,
+}
+
 priv const XSD: str = "http://www.w3.org/2001/XMLSchema#"
 
 priv fn symbol(mut p: Parser, text: str, token: str) -> bool {
@@ -70,15 +81,23 @@ priv fn string_test(p: Parser, text: str) -> Option<(StringTestOp, str)> {
     .None
 }
 
-priv fn parse_string_test(mut p: Parser, text: str, depth: u64, op: StringTestOp, name: str)
--> Expression fails { semantic.turtle.ParseError } {
-    let _ = take_keyword(mut p, text, name)
+priv fn binary_arguments(mut p: Parser, text: str, depth: u64, name: str)
+-> (Expression, Expression) fails { semantic.turtle.ParseError } {
     if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after $name") }
     let left = expression_or(mut p, text, depth)?
     if !symbol(mut p, text, ",") { fail semantic.turtle.error(p.reader, text, "expected ',' after first $name argument") }
     let right = expression_or(mut p, text, depth)?
     if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after second $name argument") }
-    .StringTest { op, left: move left, right: move right }
+    (move left, move right)
+}
+
+priv fn term_test(p: Parser, text: str) -> Option<(TermTest, str)> {
+    if semantic.turtle.query_keyword(p.reader, text, "ISIRI") { return .Some((.Iri, "ISIRI")) }
+    if semantic.turtle.query_keyword(p.reader, text, "ISURI") { return .Some((.Iri, "ISURI")) }
+    if semantic.turtle.query_keyword(p.reader, text, "ISBLANK") { return .Some((.Blank, "ISBLANK")) }
+    if semantic.turtle.query_keyword(p.reader, text, "ISLITERAL") { return .Some((.Literal, "ISLITERAL")) }
+    if semantic.turtle.query_keyword(p.reader, text, "ISNUMERIC") { return .Some((.Numeric, "ISNUMERIC")) }
+    .None
 }
 
 priv fn parse_if(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
@@ -120,7 +139,19 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     if take_keyword(mut p, text, "CONCAT") { return .Concat(expression_list(mut p, text, depth + 1, "CONCAT")?) }
     if take_keyword(mut p, text, "REGEX") { return parse_regex_call(mut p, text, depth + 1, false)? }
     if take_keyword(mut p, text, "REPLACE") { return parse_regex_call(mut p, text, depth + 1, true)? }
-    if string_test(p, text) is .Some((op, name)) { return parse_string_test(mut p, text, depth + 1, op, name)? }
+    if string_test(p, text) is .Some((op, name)) {
+        let _ = take_keyword(mut p, text, name)
+        let (left, right) = binary_arguments(mut p, text, depth + 1, name)?
+        return .StringTest { op, left: move left, right: move right }
+    }
+    if term_test(p, text) is .Some((kind, name)) {
+        let _ = take_keyword(mut p, text, name)
+        return .TermTest { kind, argument: single_argument(mut p, text, depth)? }
+    }
+    if take_keyword(mut p, text, "SAMETERM") {
+        let (left, right) = binary_arguments(mut p, text, depth + 1, "SAMETERM")?
+        return .SameTerm { left: move left, right: move right }
+    }
     if take_keyword(mut p, text, "LANGMATCHES") {
         if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after LANGMATCHES") }
         let tag = expression_or(mut p, text, depth + 1)?
@@ -237,6 +268,12 @@ priv fn expression_relation(mut p: Parser, text: str, depth: u64) -> Expression 
     if relation(mut p, text) is .Some(op) {
         return .Relational { left: move left, op, right: expression_sum(mut p, text, depth)? }
     }
+    let negated = take_keyword(mut p, text, "NOT")
+    if take_keyword(mut p, text, "IN") {
+        let choices = expression_list(mut p, text, depth + 1, "IN")?
+        return .Membership { left: move left, choices: move choices, negated }
+    }
+    if negated { fail semantic.turtle.error(p.reader, text, "expected IN after NOT") }
     move left
 }
 
@@ -273,6 +310,8 @@ priv fn builtin_call(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "REGEX") ||
         semantic.turtle.query_keyword(p.reader, text, "REPLACE") ||
         string_test(p, text).is_some() ||
+        term_test(p, text).is_some() ||
+        semantic.turtle.query_keyword(p.reader, text, "SAMETERM") ||
         semantic.turtle.query_keyword(p.reader, text, "COALESCE") ||
         semantic.turtle.query_keyword(p.reader, text, "EXISTS") ||
         semantic.turtle.query_keyword(p.reader, text, "NOT") ||
@@ -342,6 +381,37 @@ priv fn number_kind(datatype: str) -> u8 {
         "http://www.w3.org/2001/XMLSchema#float" => 3,
         "http://www.w3.org/2001/XMLSchema#double" => 4,
         _ => 0,
+    }
+}
+
+priv fn integer_within(value: Decimal, limit: str) -> bool {
+    // Decimal keeps the place value separately when trailing zeroes are removed.
+    let width = limit.len().to_i64()
+    value.magnitude < width || (value.magnitude == width && std.text.cmp(value.digits, limit) != .Greater)
+}
+
+priv fn is_numeric_term(value: semantic.rdf.Object) -> bool {
+    let .Value(literal) = value else { return false }
+    let .Datatype(datatype) = literal.kind else { return false }
+    let kind = number_kind(datatype)
+    if kind == 1 || kind == 2 { return decimal(literal.lexical, kind == 1).is_some() }
+    if kind != 0 { return float_number(literal.lexical, kind).is_some() }
+    if !datatype.starts_with(XSD) { return false }
+    let .Some(number) = decimal(literal.lexical, true) else { return false }
+    match datatype[XSD.len()..datatype.len()] {
+        "nonPositiveInteger" => number.negative || number.digits.is_empty(),
+        "negativeInteger" => number.negative,
+        "nonNegativeInteger" => !number.negative,
+        "positiveInteger" => !number.negative && !number.digits.is_empty(),
+        "long" => integer_within(number, if number.negative { "9223372036854775808" } else { "9223372036854775807" }),
+        "int" => integer_within(number, if number.negative { "2147483648" } else { "2147483647" }),
+        "short" => integer_within(number, if number.negative { "32768" } else { "32767" }),
+        "byte" => integer_within(number, if number.negative { "128" } else { "127" }),
+        "unsignedLong" => !number.negative && integer_within(number, "18446744073709551615"),
+        "unsignedInt" => !number.negative && integer_within(number, "4294967295"),
+        "unsignedShort" => !number.negative && integer_within(number, "65535"),
+        "unsignedByte" => !number.negative && integer_within(number, "255"),
+        _ => false,
     }
 }
 
@@ -443,6 +513,28 @@ priv fn compare_literals(op: Relation, left: semantic.rdf.Literal, right: semant
     .None
 }
 
+priv fn compare_terms(op: Relation, left: semantic.rdf.Object, right: semantic.rdf.Object) -> Option<bool> {
+    if left is .Value(a) && right is .Value(b) { return compare_literals(op, a, b) }
+    equality(op, left == right)
+}
+
+priv fn evaluate_membership(left: Expression, choices: Vec<Expression>, negated: bool,
+bindings: Vec<Option<semantic.rdf.Object>>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+    if choices.is_empty() { return .Some(bool_term(negated)) }
+    let .Some(value) = evaluate_expression(left, bindings, dataset, active) else { return .None }
+    let had_error = false
+    for choice in choices {
+        if evaluate_expression(choice, bindings, dataset, active) is .Some(candidate) {
+            if compare_terms(.Equal, value, candidate) is .Some(equal) {
+                if equal { return .Some(bool_term(!negated)) }
+                continue
+            }
+        }
+        had_error = true
+    }
+    if had_error { .None } else { .Some(bool_term(negated)) }
+}
+
 priv fn truth(value: Option<semantic.rdf.Object>) -> Option<bool> {
     if value is .Some(.Value(literal)) && literal.kind is .Datatype(datatype) {
         if datatype == "${XSD}boolean" { return .Some(boolean(literal.lexical) == .Some(true)) }
@@ -519,6 +611,22 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
     match expression {
         .Term(slot) => semantic.matching.bound(slot, bindings),
         .Bound(slot) => .Some(bool_term(bindings[slot].is_some())),
+        .TermTest { kind, argument } => {
+            let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
+            let matches = match kind {
+                .Iri => value is .Resource(.Iri(_)),
+                .Blank => value is .Resource(.Blank(_)),
+                .Literal => value is .Value(_),
+                .Numeric => is_numeric_term(value),
+            }
+            .Some(bool_term(matches))
+        },
+        .SameTerm { left, right } => {
+            let .Some(a) = evaluate_expression(left, bindings, dataset, active) else { return .None }
+            let .Some(b) = evaluate_expression(right, bindings, dataset, active) else { return .None }
+            .Some(bool_term(a == b))
+        },
+        .Membership { left, choices, negated } => evaluate_membership(left, choices, negated, bindings, dataset, active),
         .Datatype(argument) => {
             let .Some(.Value(literal)) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
             let datatype = match literal.kind {
@@ -601,11 +709,7 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
         .Relational { left, op, right } => {
             let .Some(a) = evaluate_expression(left, bindings, dataset, active) else { return .None }
             let .Some(b) = evaluate_expression(right, bindings, dataset, active) else { return .None }
-            let answer = if a is .Value(x) && b is .Value(y) {
-                compare_literals(op, x, y)
-            } else {
-                equality(op, a == b)
-            }
+            let answer = compare_terms(op, a, b)
             if answer is .Some(value) { .Some(bool_term(value)) } else { .None }
         },
     }
