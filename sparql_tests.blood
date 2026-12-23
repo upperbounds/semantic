@@ -536,14 +536,70 @@ test "SPARQL IF and COALESCE work in grouped expressions and HAVING" {
     assert tsv(select(query, dataset)) == "?key\t?score\n0\t0\n1\t1\n"
 }
 
+test "SPARQL label functions preserve RDF lexical forms and match language ranges at subtag boundaries" {
+    let dataset = semantic.trig.parse(
+        "<urn:a> <urn:label> 'label'@en-GB . <urn:b> <urn:label> 'other'@eng . <urn:c> <urn:label> 'plain' .",
+        "",
+    )?
+    let query = parse(
+        "SELECT ?s (STR(?v) AS ?label) (LANG(?v) AS ?tag) { ?s <urn:label> ?v FILTER LANGMATCHES(LANG(?v), 'EN') }",
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?s\t?label\t?tag\n<urn:a>\t\"label\"\t\"en-gb\"\n"
+}
+
+test "SPARQL ASK respects pagination and trailing VALUES" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> 1, 2 .", "")?
+    let found = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 2 }", "")?
+    let skipped = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 }", "")?
+    let limited = parse("ASK {} LIMIT 0", "")?
+    assert found.is_ask && ask(found, dataset)
+    assert !ask(skipped, dataset) && !ask(limited, dataset)
+}
+
+test "SPARQL EXISTS correlates paths inside the active graph without exporting variables" {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        :a :p :outside .
+        :g { :a :p :b . :b :p :c . :c :p :a . :d :p :d . }
+        """,
+        "",
+    )?
+    let query = parse(
+        """
+        PREFIX : <urn:ex:>
+        SELECT * {
+            GRAPH :g {
+                VALUES ?s { :a :d }
+                FILTER EXISTS { ?s :p+ ?local FILTER(?local = :c) }
+                FILTER NOT EXISTS { ?s :p+ :outside }
+            }
+        }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?s\n<urn:ex:a>\n"
+}
+
+test "SPARQL paths distinguish a constant zero-length endpoint from a joined variable" {
+    let dataset = semantic.trig.parse("", "")?
+    let constant = parse("ASK { <urn:absent> <urn:p>* <urn:absent> }", "")?
+    let variable = parse("ASK { VALUES ?x { <urn:absent> } ?x <urn:p>* ?x }", "")?
+    assert ask(constant, dataset) && !ask(variable, dataset)
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
-        "ASK { ?s ?p ?o }",
+        "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }",
         "SELECT ?s { ?s ?p ?o FILTER (REGEX(?o, 'x')) }",
         "SELECT * { GRAPH <urn:g> { _:x ?p ?o } _:x ?p ?o }",
         "SELECT * FROM <urn:remote> WHERE { ?s ?p ?o }",
         "SELECT * { SERVICE <urn:remote> { ?s ?p ?o } }",
-        "SELECT * { ?s <urn:p>/<urn:q> ?o }",
+        "SELECT * { ?s <urn:p>/ ?o }",
+        "SELECT * { ?s !(<urn:p>|) ?o }",
+        "SELECT * { ?s ?p ?o FILTER NOT { ?s ?p ?x } }",
+        "ASK ?s { ?s ?p ?o }",
         "SELECT * { ?s ?p ?o UNION { ?x ?p ?o } }",
         "SELECT * { { ?s ?p ?o } UNION ?x ?p ?o }",
         "SELECT * { { _:x ?p ?o } UNION { _:x ?p ?o } }",

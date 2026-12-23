@@ -8,6 +8,8 @@ pub struct Result {
 priv struct GraphIndex {
     triples: Vec<[semantic.rdf.Object; 3]>,
     predicates: Map<str, Vec<u64>>,
+    outgoing: Map<semantic.rdf.Object, Vec<u64>>,
+    incoming: Map<semantic.rdf.Object, Vec<u64>>,
 }
 
 priv struct DatasetIndex {
@@ -21,25 +23,32 @@ priv struct Solutions {
     offset: u64,
 }
 
-priv fn index_graph(triples: Vec<semantic.rdf.Triple>) -> GraphIndex {
+priv fn index_graph(triples: Vec<semantic.rdf.Triple>, has_paths: bool) -> GraphIndex {
     let seen: Set<semantic.rdf.Triple> = Set.new()
-    let graph = GraphIndex { triples: [], predicates: Map.new() }
+    let graph = GraphIndex { triples: [], predicates: Map.new(), outgoing: Map.new(), incoming: Map.new() }
     for triple in triples {
         if seen.insert(triple.clone()) {
             let index = graph.predicates.ensure_str(triple.predicate, [])
-            graph.predicates.push_at(index, graph.triples.len())
+            let edge = graph.triples.len()
+            graph.predicates.push_at(index, edge)
+            if has_paths {
+                let subject = graph.outgoing.ensure(.Resource(triple.subject.clone()), [])
+                let object = graph.incoming.ensure(triple.object.clone(), [])
+                graph.outgoing.push_at(subject, edge)
+                graph.incoming.push_at(object, edge)
+            }
             graph.triples.push([.Resource(triple.subject.clone()), .Resource(.Iri(triple.predicate.clone())), triple.object.clone()])
         }
     }
     move graph
 }
 
-priv fn index_dataset(dataset: semantic.rdf.Dataset) -> DatasetIndex {
+priv fn index_dataset(dataset: semantic.rdf.Dataset, has_paths: bool) -> DatasetIndex {
     let named: Map<semantic.rdf.Node, GraphIndex> = Map.new()
     let names = dataset.named_graphs.keys_view()
     let graphs = dataset.named_graphs.values_view()
-    for i in 0..names.len() { named.insert(names[i].clone(), index_graph(graphs[i])) }
-    DatasetIndex { default_graph: index_graph(dataset.default_graph), named_graphs: move named }
+    for i in 0..names.len() { named.insert(names[i].clone(), index_graph(graphs[i], has_paths)) }
+    DatasetIndex { default_graph: index_graph(dataset.default_graph, has_paths), named_graphs: move named }
 }
 
 priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<semantic.rdf.Object>>) {
@@ -94,12 +103,12 @@ priv fn merge(left: Vec<Option<semantic.rdf.Object>>, right: Vec<Option<semantic
 }
 
 priv fn join(left: Vec<Vec<Option<semantic.rdf.Object>>>, right: Vec<Vec<Option<semantic.rdf.Object>>>,
-conditions: Vec<Expression>, optional: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+conditions: Vec<Expression>, optional: bool, dataset: DatasetIndex, active: GraphIndex) -> Vec<Vec<Option<semantic.rdf.Object>>> {
     let rows: Vec<Vec<Option<semantic.rdf.Object>>> = []
     for a in left {
         let matched = false
         for b in right {
-            if merge(a, b) is .Some(solution) && passes(conditions, solution) {
+            if merge(a, b) is .Some(solution) && passes(conditions, solution, dataset, active) {
                 rows.push(move solution)
                 matched = true
             }
@@ -152,59 +161,74 @@ apply_filters: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
             },
             .Group(nested) => {
                 let right = evaluate_group(dataset, active, nested, empty, true)
-                rows = join(rows, right, [], false)
+                rows = join(rows, right, [], false, dataset, active)
             },
+            .Path { subject, path, object } => rows = match_paths(rows, active, path, subject, object, empty),
             .Union(branches) => {
                 let right: Vec<Vec<Option<semantic.rdf.Object>>> = []
                 for branch in branches {
                     right.append_move(evaluate_group(dataset, active, branch, empty, true))
                 }
-                rows = join(rows, right, [], false)
+                rows = join(rows, right, [], false, dataset, active)
             },
             .Values(table) => rows = join_values(rows, table),
             .Bind { expression, target } => {
                 for row in mut rows {
-                    let value = evaluate_expression(expression, row)
-                    row[target] = move value
+                    if row[target].is_none() {
+                        let value = evaluate_expression(expression, row, dataset, active)
+                        row[target] = move value
+                    }
                 }
             },
-            .Named { name, group: nested } => rows = join(rows, named_rows(dataset, name, nested, empty), [], false),
+            .Named { name, group: nested } =>
+                rows = join(rows, named_rows(dataset, name, nested, empty), [], false, dataset, active),
             .Optional(nested) => {
                 // Only filters directly inside OPTIONAL become left-join conditions.
                 // Subgroups on the right still evaluate independently.
                 let right = evaluate_group(dataset, active, nested, empty, false)
-                rows = join(rows, right, nested.filters, true)
+                rows = join(rows, right, nested.filters, true, dataset, active)
             },
         }
         at += 1
     }
     if apply_filters && !group.filters.is_empty() {
-        rows.retain { row => passes(group.filters, row) }
+        rows.retain { row => passes(group.filters, row, dataset, active) }
     }
     move rows
 }
 
-/// Evaluates a supported query without mutating the input dataset.
+priv fn query_rows(query: Query, index: DatasetIndex) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+    let empty: Vec<Option<semantic.rdf.Object>> = []
+    for i in 0..query.slots { empty.push(.None) }
+    let rows = evaluate_group(index, index.default_graph, query.group, empty, true)
+    if query.grouping is .Some(grouping) {
+        apply_assignments(mut rows, grouping.key_assignments, index)
+        rows = group_rows(rows, grouping, empty, query.having, index)
+    } else if !query.having.is_empty() {
+        rows.retain { row => passes(query.having, row, index, index.default_graph) }
+    }
+    if query.trailing_values is .Some(table) { rows = join_values(rows, table) }
+    apply_assignments(mut rows, query.projections, index)
+    move rows
+}
+
+/// Tests whether an ASK query has a solution after its modifiers.
+pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool {
+    if query.modifiers.limit == 0 { return false }
+    query_rows(query, index_dataset(dataset, query.has_paths)).len() > query.modifiers.offset
+}
+
+/// Evaluates a SELECT query without mutating the input dataset.
 pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result {
     let columns: Vec<str> = []
     for column in query.columns { columns.push(column.name.clone()) }
     if query.modifiers.limit == 0 { return Result { columns: move columns, rows: [] } }
 
-    let index = index_dataset(dataset)
     let solutions = Solutions { rows: [], seen: Set.new(), offset: query.modifiers.offset }
-    let empty: Vec<Option<semantic.rdf.Object>> = []
-    for i in 0..query.slots { empty.push(.None) }
-    let rows = evaluate_group(index, index.default_graph, query.group, empty, true)
-    if query.grouping is .Some(grouping) {
-        apply_assignments(mut rows, grouping.key_assignments)
-        rows = group_rows(rows, grouping, empty, query.having)
-    } else if !query.having.is_empty() {
-        rows.retain { row => passes(query.having, row) }
-    }
-    if query.trailing_values is .Some(table) { rows = join_values(rows, table) }
-    apply_assignments(mut rows, query.projections)
+    let index = index_dataset(dataset, query.has_paths)
+    let rows = query_rows(query, index)
     let order = query.modifiers.order
-    let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order) }
+    let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index) }
     for i in 0..rows.len() {
         let row = if order.is_empty() { i } else { sorted[i] }
         project(mut solutions, query, rows[row])

@@ -1,6 +1,6 @@
 namespace semantic
 
-priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n       semantic infer [--explain] [--base IRI] FILE.n3\n       semantic query DATASET QUERY.rq\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\nInfer writes newly derived facts as N3, or a derivation report with --explain.\nQuery writes TSV and supports SELECT with GRAPH, UNION, OPTIONAL, VALUES, FILTER, BIND, GROUP BY, COUNT, SUM, AVG, MIN, MAX, HAVING, ORDER BY, LIMIT, and OFFSET.\n"
+priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n       semantic infer [--explain] [--base IRI] FILE.n3\n       semantic query DATASET QUERY.rq\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\nInfer writes newly derived facts as N3, or a derivation report with --explain.\nQuery writes TSV for SELECT or true/false for ASK; both support local graph patterns, EXISTS, and property paths.\n"
 
 priv fn file_base(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let absolute = std.sys.Fs.resolve(path)?
@@ -208,8 +208,13 @@ priv fn query_file(data_path: str, query_path: str) -> u8 needs { std.sys.Fs, st
         let text = std.sys.Fs.read_text(query_path)?
         let query = semantic.sparql.parse(text, file_base(query_path)?)?
         let .Some(dataset) = read_dataset(data_path, .None) else { return 1 }
-        let result = semantic.sparql.select(query, dataset)
-        std.sys.Stdio.write_out(semantic.sparql.tsv(result))?
+        if query.is_ask {
+            let answer = semantic.sparql.ask(query, dataset)
+            std.sys.Stdio.write_out(if answer { "true\n" } else { "false\n" })?
+        } else {
+            let result = semantic.sparql.select(query, dataset)
+            std.sys.Stdio.write_out(semantic.sparql.tsv(result))?
+        }
         0
     } catch {
         semantic.turtle.ParseError { line, column, message } => {

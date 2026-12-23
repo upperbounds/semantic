@@ -2,6 +2,7 @@ namespace semantic.sparql
 
 priv enum Step {
     Triple([semantic.matching.Slot; 3]),
+    Path { subject: semantic.matching.Slot, path: Path, object: semantic.matching.Slot },
     Group(Group),
     Union(Vec<Group>),
     Values(Values),
@@ -32,6 +33,8 @@ priv struct Modifiers {
 }
 
 pub struct Query {
+    pub is_ask: bool,
+    has_paths: bool,
     columns: Vec<Column>,
     group: Group,
     slots: u64,
@@ -60,6 +63,8 @@ priv struct Parser {
     next_group: u64,
     aggregates: Vec<Aggregate>,
     allow_aggregate: bool,
+    exists_depth: u64,
+    has_paths: bool,
 }
 
 priv const TYPE: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
@@ -181,12 +186,17 @@ priv fn pattern_term(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64,
     iri_or_variable(mut p, text)?
 }
 
-priv fn verb(mut p: Parser, text: str) -> semantic.matching.Slot fails { semantic.turtle.ParseError } {
-    if semantic.turtle.keyword(p.reader, text, "a") {
-        p.reader.at += 1
-        return iri(TYPE)
-    }
-    iri_or_variable(mut p, text)?
+priv enum Verb {
+    Predicate(semantic.matching.Slot),
+    Path(Path),
+}
+
+priv fn verb(mut p: Parser, text: str) -> Verb fails { semantic.turtle.ParseError } {
+    if is_variable(p, text) { return .Predicate(.Variable(visible_slot(mut p, text)?)) }
+    let path = path_alternative(mut p, text, 0)?
+    if path is .Link(id) { return .Predicate(iri(id)) }
+    p.has_paths = true
+    .Path(move path)
 }
 
 priv fn unsupported(p: Parser, text: str) -> Option<str> {
@@ -218,13 +228,15 @@ subject: semantic.matching.Slot, depth: u64) fails { semantic.turtle.ParseError 
     while true {
         let predicate = verb(mut p, text)?
         semantic.turtle.skip(mut p.reader, text)
-        let after_verb = semantic.turtle.peek(p.reader, text)
-        if after_verb == '/' || after_verb == '|' || after_verb == '^' || after_verb == '*' || after_verb == '!' {
-            fail semantic.turtle.error(p.reader, text, "SPARQL property paths are not supported")
-        }
         while true {
             let object = pattern_term(mut p, text, mut steps, group, depth)?
-            add_triple(mut p, mut steps, subject, predicate, move object)
+            match predicate {
+                .Predicate(slot) => add_triple(mut p, mut steps, subject, slot, move object),
+                .Path(path) => {
+                    steps.push(.Path { subject: subject.clone(), path: path.clone(), object: move object })
+                    p.steps += 1
+                },
+            }
             semantic.turtle.skip(mut p.reader, text)
             if !semantic.turtle.consume(mut p.reader, text, ',') { break }
             semantic.turtle.skip(mut p.reader, text)
@@ -383,12 +395,12 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
     Modifiers { order: move order, offset: offset ?? 0, limit: limit ?? std.u64.MAX }
 }
 
-/// Reads SELECT queries with graph patterns, basic filters, grouping, ordering, and pagination.
+/// Reads SELECT and ASK queries over the local dataset.
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
     let p = Parser {
         reader: semantic.turtle.Reader.new(base, text)?, variables: Map.new(), blanks: Map.new(),
         visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
-        aggregates: [], allow_aggregate: false,
+        aggregates: [], allow_aggregate: false, exists_depth: 0, has_paths: false,
     }
     semantic.turtle.skip(mut p.reader, text)
     while semantic.turtle.query_keyword(p.reader, text, "PREFIX") ||
@@ -397,15 +409,16 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
             fail semantic.turtle.error(p.reader, text, "invalid SPARQL prefix or base declaration")
         }
     }
-    if !take_keyword(mut p, text, "SELECT") {
-        fail semantic.turtle.error(p.reader, text, "only SPARQL SELECT queries are supported")
+    let is_ask = take_keyword(mut p, text, "ASK")
+    if !is_ask && !take_keyword(mut p, text, "SELECT") {
+        fail semantic.turtle.error(p.reader, text, "only SPARQL SELECT and ASK queries are supported")
     }
-    let distinct = take_keyword(mut p, text, "DISTINCT")
-    let wildcard = semantic.turtle.consume(mut p.reader, text, '*')
+    let distinct = !is_ask && take_keyword(mut p, text, "DISTINCT")
+    let wildcard = !is_ask && semantic.turtle.consume(mut p.reader, text, '*')
     let columns: Vec<Column> = []
     let projections: Vec<Assignment> = []
     semantic.turtle.skip(mut p.reader, text)
-    if !wildcard {
+    if !is_ask && !wildcard {
         while true {
             if is_variable(p, text) {
                 columns.push(variable(mut p, text)?)
@@ -468,7 +481,7 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
         }
     }
     Query {
-        columns: move columns, group: move group, slots: p.slots, distinct,
+        is_ask, has_paths: p.has_paths, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
         projections: move projections, trailing_values: move trailing_values,
     }

@@ -338,15 +338,21 @@ pub fn read_variable(mut p: Reader, text: str) -> str fails { ParseError } {
     text[start..p.at].clone()
 }
 
+/// Whether the UTF-8 character at `at` can start a SPARQL variable name.
+pub fn query_variable_start(text: str, at: u64) -> bool {
+    if at >= text.len() { return false }
+    let c = std.text.decode_char(text, at).c
+    name_base(c) || digit(c) || c == 95
+}
+
 /// Reads the SPARQL VARNAME production (either '?' or '$').
 pub fn read_query_variable(mut p: Reader, text: str) -> str fails { ParseError } {
     if !consume(mut p, text, '?') { expect(mut p, text, '$', "expected a query variable")? }
     let start = p.at
-    if start == text.len() { fail error(p, text, "expected a query variable name") }
-    let first = std.text.decode_char(text, p.at)
-    if !name_base(first.c) && !digit(first.c) && first.c != 95 {
+    if !query_variable_start(text, start) {
         fail error(p, text, "expected a query variable name")
     }
+    let first = std.text.decode_char(text, start)
     p.at += first.len
     while p.at < text.len() {
         let d = std.text.decode_char(text, p.at)

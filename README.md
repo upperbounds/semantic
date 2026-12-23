@@ -88,15 +88,18 @@ Named graphs can be written as TriG, JSON-LD, or N-Quads. Conversion to Turtle, 
 The query engine supports:
 
 - `SELECT` with variables, computed columns `(expression AS ?alias)`, or `*`
+- `ASK` for a boolean answer, printed as `true` or `false`
 - `DISTINCT`
 - `PREFIX` and `BASE` declarations
 - Basic graph patterns and joins
 - Named `GRAPH` groups and graph-name variables
+- Property paths: sequences (`/`), alternatives (`|`), inverses (`^`), negated property sets (`!`), and repetition (`?`, `*`, `+`)
 - `UNION` for alternative graph patterns
 - `VALUES` for inline or trailing tables, including `UNDEF` cells
 - `BIND(expression AS ?variable)` using the same expressions as `FILTER`
 - `OPTIONAL` groups and group-scoped `FILTER` expressions
-- `BOUND`, `DATATYPE`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
+- `EXISTS` and `NOT EXISTS` tests correlated with the current solution and graph
+- `BOUND`, `DATATYPE`, `LANG`, `LANGMATCHES`, `STR`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
 - Numeric `+`, `-`, `*`, and `/`, including unary signs
 - `GROUP BY` variable and computed keys, `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` projections, and group filters with `HAVING`
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
@@ -123,6 +126,8 @@ Sort keys can use variables that aren't projected. `DISTINCT` is applied before 
 Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` expressions can reuse an earlier alias in the same clause. A failed expression leaves its column blank and keeps the row. Aliases are assigned after `HAVING` and trailing `VALUES`, so `ORDER BY` can use them. Grouped expressions can combine aggregates, grouping keys, earlier aliases, and variables from trailing `VALUES`. `DATATYPE(?value)` returns a literal's datatype IRI, including `rdf:langString` for a language-tagged string.
 
 `COALESCE(?label, "(unlabeled)")` returns the first argument that evaluates successfully. `IF(?price > 10, "high", "low")` evaluates only the selected branch. An error in the `IF` condition propagates; `COALESCE` returns an error when no argument succeeds.
+
+Use `FILTER LANGMATCHES(LANG(?label), "en")` to match `en` and its regional variants, and `STR(?label)` to extract the literal's text. Use `FILTER NOT EXISTS { ?person ex:email ?email }` to find people without an email. A path such as `?person ex:knows+ ?contact` follows one or more edges in the active graph and returns each reachable endpoint once per starting node.
 
 To match alternatives, use `{ ?person ex:email ?contact } UNION { ?person ex:username ?contact }`. Filters inside a branch apply only to that branch. If two branches produce the same row, both rows are returned unless you use `DISTINCT`.
 
@@ -153,7 +158,7 @@ Use `GROUP BY (DATATYPE(?value) AS ?type)` to group by datatype. A key alias is 
 
 `HAVING` can use `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can reference grouping variables, aggregate aliases, and trailing `VALUES` variables. Other aggregates are unsupported.
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `MINUS`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `MINUS`, `SERVICE`, `FROM`, subqueries, `CONSTRUCT`, and `DESCRIBE` are unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 

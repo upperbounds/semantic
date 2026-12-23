@@ -40,7 +40,12 @@
     {"id": "multiply-numbers-cast", "numeric_values": ["result"]},
     {"id": "divide-numbers-cast", "numeric_values": ["result"]}
   ],
-  "expr-builtin": ["dawg-datatype-1", "dawg-datatype-3"],
+  "expr-builtin": [
+    "dawg-datatype-1", "dawg-datatype-3", "dawg-str-1", "dawg-str-2", "dawg-str-3", "dawg-str-4",
+    "dawg-lang-1", "dawg-lang-2", "dawg-lang-3", "dawg-langMatches-1", "dawg-langMatches-2",
+    "dawg-langMatches-3", "dawg-langMatches-4", "dawg-langMatches-basic"
+  ],
+  "ask": ["ask-1", "ask-4", "ask-7", "ask-8"],
   "sort": [
     "dawg-sort-1", "dawg-sort-2", "dawg-sort-3", "dawg-sort-4", "dawg-sort-5",
     "dawg-sort-6", "dawg-sort-7", "dawg-sort-8", "dawg-sort-9", "dawg-sort-10",
@@ -72,7 +77,17 @@
     {"id": "agg-avg-distinct", "numeric_values": ["avg"]}
   ],
   "sparql11/grouping": ["group01", "group05", "group06"],
-  "sparql11/functions": ["if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty"],
+  "sparql11/functions": ["if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty"],
+  "sparql11/exists": ["exists01", "exists02", "exists03", "exists04", "exists05", "exists-graph-variable"],
+  "sparql11/negation": ["exists-01", "exists-02"],
+  "sparql11/property-path": [
+    "pp01", "pp02", "pp03", "pp06", "pp07", "pp08", "pp09", "pp10", "pp11", "pp12",
+    {"id": "pp14", "ordered": true}, {"id": "pp16", "ordered": true},
+    "pp21", "pp23", "pp25", "pp28a", "pp30", "pp31", "pp32", "pp33", "pp34", "pp35",
+    "pp36", {"id": "pp37", "ordered": true}, "values_and_path",
+    "nps_inverse", "nps_direct_and_inverse", "nps_a_inverse", "nps_a",
+    "zero_or_more_set_start", "zero_or_more_set_end", "zero_or_one_set_start", "zero_or_one_set_end"
+  ],
   "sparql11/project-expression": [
     "projexp01", "projexp02", "projexp03", {"id": "projexp04", "ordered": true},
     "projexp05", "projexp06", "projexp07"

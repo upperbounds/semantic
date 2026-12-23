@@ -33,6 +33,8 @@ PROJECT = Path(__file__).resolve().parent.parent
 
 
 def from_result(result):
+    if result.type == "ASK":
+        return result.askAnswer
     return [str(name) for name in result.vars], [
         {str(name): value for name, value in row.items() if value is not None}
         for row in result.bindings
@@ -170,20 +172,29 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, o
     result_url = str(manifest.value(case, MF.result))
     expected, indexed = expected_result(suite / result_url.removeprefix(base), result_url)
     ordered = ordered or indexed
-    actual = result_graph(parse_tsv(result.stdout), ordered, numeric_values)
-    want = result_graph(expected, ordered, numeric_values)
-    if not isomorphic(actual, want):
-        return "failed", "TSV did not match W3C expected bindings"
-    if compare_rdflib:
-        try:
-            peer = from_result(dataset.query(query))
-        except AttributeError as error:
-            return "peer difference", f"RDFLib could not evaluate the query: {error}"
-        if any(not isinstance(value, (rdf.URIRef, rdf.BNode, rdf.Literal))
-               for row in peer[1] for value in row.values()):
-            return "peer difference", "RDFLib returned a non-RDF binding value"
-        if not isomorphic(actual, result_graph(peer, ordered, numeric_values)):
-            return "peer difference", "RDFLib differed from the W3C result"
+    if isinstance(expected, bool):
+        if result.stdout != ("true\n" if expected else "false\n"):
+            return "failed", "ASK did not match the W3C expected boolean"
+        actual = expected
+    else:
+        actual = result_graph(parse_tsv(result.stdout), ordered, numeric_values)
+        if not isomorphic(actual, result_graph(expected, ordered, numeric_values)):
+            return "failed", "TSV did not match W3C expected bindings"
+    if not compare_rdflib:
+        return "passed", None
+    # RDFLib raises plain Exception for some unsupported paths.
+    try:
+        peer = from_result(dataset.query(query))
+    except Exception as error:
+        return "peer difference", f"RDFLib could not evaluate the query: {error}"
+    if isinstance(actual, bool):
+        if peer != actual:
+            return "peer difference", "RDFLib differed from the W3C ASK result"
+    elif isinstance(peer, bool) or any(not isinstance(value, (rdf.URIRef, rdf.BNode, rdf.Literal))
+                                      for row in peer[1] for value in row.values()):
+        return "peer difference", "RDFLib did not return RDF bindings"
+    elif not isomorphic(actual, result_graph(peer, ordered, numeric_values)):
+        return "peer difference", "RDFLib differed from the W3C result"
     return "passed", None
 
 
