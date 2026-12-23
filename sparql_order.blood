@@ -8,6 +8,7 @@ priv enum OrderValue {
     Float { number: f64, single_precision: bool },
     Text(str),
     Boolean(bool),
+    Temporal { kind: TemporalKind, value: TemporalValue },
     OtherLiteral,
 }
 
@@ -15,6 +16,9 @@ priv fn order_literal(literal: semantic.rdf.Literal) -> OrderValue {
     if literal.kind is .Datatype(datatype) {
         if datatype == semantic.rdf.STRING { return .Text(literal.lexical.clone()) }
         if datatype == "${XSD}boolean" && boolean(literal.lexical) is .Some(value) { return .Boolean(value) }
+        if temporal_kind(datatype) is .Some(kind) && temporal_value(literal.lexical, kind) is .Some(value) {
+            return .Temporal { kind, value: move value }
+        }
         let kind = number_kind(datatype)
         if kind == 1 || kind == 2 {
             if decimal(literal.lexical, kind == 1) is .Some(number) {
@@ -51,7 +55,10 @@ priv fn order_rank(value: OrderValue) -> u8 {
         .ExactNumber { .. } | .Float { .. } => 3,
         .Text(_) => 4,
         .Boolean(_) => 5,
-        .OtherLiteral => 6,
+        .Temporal { kind: .DateTime, .. } => 6,
+        .Temporal { kind: .Date, .. } => 7,
+        .Temporal { kind: .Time, .. } => 8,
+        .OtherLiteral => 9,
     }
 }
 
@@ -68,6 +75,9 @@ priv fn compare_ascending(left: OrderValue, right: OrderValue) -> Ordering {
     if left is .Text(a) && right is .Text(b) { return std.text.cmp(a, b) }
     if left is .Boolean(a) && right is .Boolean(b) {
         return if a == b { .Equal } else if a { .Greater } else { .Less }
+    }
+    if left is .Temporal { kind: a, value: x } && right is .Temporal { kind: b, value: y } && a == b {
+        return compare_temporal(x, y)
     }
     if left is .ExactNumber { number: a, approximate: x } {
         if right is .ExactNumber { number: b, .. } { return compare_decimal(a, b) }

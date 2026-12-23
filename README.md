@@ -106,6 +106,7 @@ The query engine supports:
 - `MINUS` to subtract compatible solutions that share at least one bound variable
 - `BOUND`, `DATATYPE`, `LANG`, `LANGMATCHES`, `STR`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
 - `IN`, `NOT IN`, `sameTerm`, `isIRI` (also `isURI`), `isBlank`, `isLiteral`, and `isNumeric`
+- XSD casts to `string`, `boolean`, `integer`, `decimal`, `float`, `double`, and `dateTime`
 - `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, and `STRLEN` for strings and language-tagged literals
 - `REGEX` and `REPLACE` for pattern matching and substitution
 - Numeric `+`, `-`, `*`, and `/`, including unary signs
@@ -161,6 +162,10 @@ Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` ex
 
 `?status IN ("open", "pending")` tests membership using `=`. A match takes precedence over errors from other list entries. `sameTerm` compares exact RDF terms, so `"01"^^xsd:integer` and `1` are different terms even though they compare equal with `=`. `isNumeric` checks both the numeric datatype and the validity of the literal's value, including ranges for derived integer types.
 
+With the `xsd:` prefix declared, use `BIND(xsd:integer(?text) AS ?number)` to convert imported text. Invalid lexical forms and incompatible types raise expression errors, so `COALESCE(xsd:integer(?text), 0)` can supply a fallback. Casting a numeric value to `xsd:integer` truncates toward zero. Casting the string `"2.5"` to `xsd:integer` raises an error; cast it to `xsd:decimal` first to truncate it.
+
+`xsd:dateTime("2024-03-01T00:00:00+02:00")` creates a date-time literal. Comparisons and `ORDER BY` honor timezone offsets for `xsd:dateTime`, `xsd:date`, and `xsd:time` values of the same datatype. The implicit timezone is UTC, and fractional seconds are compared without rounding. Calendar years use XML Schema 1.0 numbering and support up to 16 year digits.
+
 Use `FILTER LANGMATCHES(LANG(?label), "en")` to match `en` and its regional variants, and `STR(?label)` to extract the literal's text. Use `FILTER NOT EXISTS { ?person ex:email ?email }` to find people without an email. A path such as `?person ex:knows+ ?contact` follows one or more edges in the active graph and returns each reachable endpoint once per starting node.
 
 Use `CONCAT(?first, " ", ?last)` to build a full name, or `FILTER CONTAINS(?label, "cat")` to match text. The string tests are case-sensitive. `STRLEN` counts Unicode code points, and `CONCAT` keeps a language tag when all arguments share that tag.
@@ -204,7 +209,7 @@ Use `GROUP BY (DATATYPE(?value) AS ?type)` to group by datatype. A key alias is 
 
 `HAVING` can use aggregates and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can use grouping variables, aggregates, aggregate aliases, and trailing `VALUES` variables.
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `SERVICE` is unsupported. Supply the dataset as a local file.
+Value comparisons support strings, booleans, temporal literals as described above, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. `SERVICE` is unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 

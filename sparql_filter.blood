@@ -3,6 +3,7 @@ namespace semantic.sparql
 priv enum Expression {
     Term(semantic.matching.Slot),
     Bound(u64),
+    Cast { kind: CastKind, argument: Expression },
     TermTest { kind: TermTest, argument: Expression },
     SameTerm { left: Expression, right: Expression },
     Membership { left: Expression, choices: Vec<Expression>, negated: bool },
@@ -182,6 +183,10 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
             semantic.turtle.ParseError { .. } =>
                 fail semantic.turtle.error(p.reader, text, "unsupported expression operand"),
         }
+        semantic.turtle.skip(mut p.reader, text)
+        if semantic.turtle.peek(p.reader, text) == '(' && cast_kind(id) is .Some(kind) {
+            return .Cast { kind, argument: single_argument(mut p, text, depth)? }
+        }
         iri(id)
     }
     semantic.turtle.skip(mut p.reader, text)
@@ -315,7 +320,7 @@ priv fn builtin_call(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "COALESCE") ||
         semantic.turtle.query_keyword(p.reader, text, "EXISTS") ||
         semantic.turtle.query_keyword(p.reader, text, "NOT") ||
-        semantic.turtle.query_keyword(p.reader, text, "IF")
+        semantic.turtle.query_keyword(p.reader, text, "IF") || cast_call(p, text)
 }
 
 priv fn parse_filter(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
@@ -491,6 +496,11 @@ priv fn equality(op: Relation, equal: bool) -> Option<bool> {
 
 priv fn compare_literals(op: Relation, left: semantic.rdf.Literal, right: semantic.rdf.Literal) -> Option<bool> {
     if left.kind is .Datatype(a) && right.kind is .Datatype(b) {
+        if a == b && temporal_kind(a) is .Some(kind) {
+            let .Some(x) = temporal_value(left.lexical, kind) else { return .None }
+            let .Some(y) = temporal_value(right.lexical, kind) else { return .None }
+            return .Some(applies(op, compare_temporal(x, y)))
+        }
         let left_kind = number_kind(a)
         let right_kind = number_kind(b)
         if left_kind != 0 || right_kind != 0 {
@@ -611,6 +621,10 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
     match expression {
         .Term(slot) => semantic.matching.bound(slot, bindings),
         .Bound(slot) => .Some(bool_term(bindings[slot].is_some())),
+        .Cast { kind, argument } => {
+            let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
+            cast_term(value, kind)
+        },
         .TermTest { kind, argument } => {
             let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
             let matches = match kind {

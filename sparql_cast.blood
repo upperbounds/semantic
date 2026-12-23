@@ -1,0 +1,168 @@
+namespace semantic.sparql
+
+@derive(Copy, Eq)
+priv enum CastKind {
+    String,
+    Boolean,
+    Number(u8),
+    DateTime,
+}
+
+priv fn cast_kind(iri: str) -> Option<CastKind> {
+    if iri == semantic.rdf.STRING { return .Some(.String) }
+    if iri == "${XSD}boolean" { return .Some(.Boolean) }
+    if iri == "${XSD}dateTime" { return .Some(.DateTime) }
+    let numeric = number_kind(iri)
+    if numeric != 0 { .Some(.Number(numeric)) } else { .None }
+}
+
+priv fn cast_call(p: Parser, text: str) -> bool {
+    let reader = semantic.turtle.Reader.nested(p.reader)
+    let iri = semantic.turtle.read_iri(mut reader, text) catch { semantic.turtle.ParseError { .. } => return false }
+    semantic.turtle.skip(mut reader, text)
+    semantic.turtle.peek(reader, text) == '(' && cast_kind(iri).is_some()
+}
+
+priv fn cast_from_text(text: str, target: CastKind) -> Option<semantic.rdf.Object> {
+    match target {
+        .String => .Some(string_term(text)),
+        .Boolean => {
+            let .Some(value) = boolean(text) else { return .None }
+            .Some(bool_term(value))
+        },
+        .Number(kind) => {
+            if kind <= 2 {
+                let .Some(number) = decimal(text, kind == 1) else { return .None }
+                return .Some(.Value(cast_exact(number, kind)))
+            }
+            let .Some(number) = float_number(text, kind) else { return .None }
+            .Some(.Value(float_literal(number, kind)))
+        },
+        .DateTime => {
+            let .Some(parts) = temporal_parts(text, .DateTime) else { return .None }
+            .Some(.Value(semantic.rdf.Literal { lexical: temporal_text(parts, .DateTime), kind: .Datatype("${XSD}dateTime") }))
+        },
+    }
+}
+
+priv fn cast_exact(number: Decimal, kind: u8) -> semantic.rdf.Literal {
+    if kind == 1 { return numeric_literal(decimal_integer(number), 1) }
+    numeric_literal(decimal_text(number, true), 2)
+}
+
+priv fn decimal_integer(number: Decimal) -> str {
+    if number.digits.is_empty() || number.magnitude <= 0 { return "0" }
+    let size = number.magnitude.to_u64()
+    let end = std.num.min(size, number.digits.len())
+    let sign = if number.negative { "-" } else { "" }
+    let zeros = std.text.repeat("0", size - end)
+    "$sign${number.digits[0..end]}$zeros"
+}
+
+priv fn decimal_text(number: Decimal, fractional: bool) -> str {
+    if number.digits.is_empty() { return if fractional { "0.0" } else { "0" } }
+    if number.magnitude >= number.digits.len().to_i64() {
+        let whole = decimal_integer(number)
+        return if fractional { "$whole.0" } else { move whole }
+    }
+    let sign = if number.negative { "-" } else { "" }
+    if number.magnitude <= 0 {
+        let zeros = std.text.repeat("0", (-number.magnitude).to_u64())
+        return "${sign}0.$zeros${number.digits}"
+    }
+    let split = number.magnitude.to_u64()
+    "$sign${number.digits[0..split]}.${number.digits[split..number.digits.len()]}"
+}
+
+priv fn float_to_exact(value: f64, kind: u8) -> semantic.rdf.Literal {
+    // Decompose the IEEE value so truncating a large float never goes through a machine integer or rounded text.
+    let bits = std.f64.to_bits(value)
+    let encoded_exponent = ((bits >> 52) & 2047).to_i64()
+    let fraction = bits & 4503599627370495
+    let significand = if encoded_exponent == 0 { fraction } else { fraction + 4503599627370496 }
+    if significand == 0 { return numeric_literal(if kind == 1 { "0" } else { "0.0" }, kind) }
+    let exponent = if encoded_exponent == 0 { -1074 } else { encoded_exponent - 1075 }
+    let magnitude = std.bigint.BigInt.from_u64(significand)
+    let coefficient = if exponent >= 0 {
+        magnitude.shl(exponent.to_u64())
+    } else if kind == 1 {
+        magnitude.shr((-exponent).to_u64())
+    } else {
+        magnitude.mul(std.bigint.BigInt.from_u64(5).pow((-exponent).to_u32()))
+    }
+    let signed = if (bits >> 63) != 0 { coefficient.neg() } else { move coefficient }
+    exact_literal(signed, if kind == 2 { std.num.min(0, exponent) } else { 0 }, kind)
+}
+
+priv fn float_text(value: f64, kind: u8) -> str {
+    let lexical = float_literal(value, kind).lexical
+    if std.f64.is_nan(value) || std.f64.is_infinite(value) { return move lexical }
+    if value == 0.0 { return if lexical.starts_with("-") { "-0" } else { "0" } }
+
+    let split = lexical.find("e") catch { NotFound { .. } => lexical.len() }
+    let .Some(number) = decimal(lexical[0..split], false) else { return move lexical }
+    if split < lexical.len() {
+        let exponent = std.num.parse_i64(lexical[split + 1..lexical.len()]) catch {
+            std.Malformed { .. } => return move lexical,
+            std.Overflow { .. } => return move lexical,
+        }
+        number.magnitude += exponent
+    }
+    if number.magnitude >= -5 && number.magnitude <= 6 { return decimal_text(number, false) }
+    let sign = if number.negative { "-" } else { "" }
+    let first = number.digits[0..1]
+    let rest = if number.digits.len() == 1 { "0" } else { number.digits[1..number.digits.len()].clone() }
+    "$sign$first.${rest}E${number.magnitude - 1}"
+}
+
+priv fn cast_numeric(literal: semantic.rdf.Literal, source: u8, target: CastKind) -> Option<semantic.rdf.Object> {
+    if source <= 2 {
+        let .Some(number) = decimal(literal.lexical, source == 1) else { return .None }
+        return match target {
+            .Boolean => .Some(bool_term(!number.digits.is_empty())),
+            .String => .Some(string_term(decimal_text(number, false))),
+            .Number(kind) => {
+                if kind <= 2 { return .Some(.Value(cast_exact(number, kind))) }
+                if number.digits.is_empty() { return .Some(.Value(float_literal(0.0, kind))) }
+                let .Some(value) = promoted_float(literal.lexical, source, kind) else { return .None }
+                .Some(.Value(float_literal(value, kind)))
+            },
+            .DateTime => .None,
+        }
+    }
+    let .Some(value) = float_number(literal.lexical, source) else { return .None }
+    match target {
+        .String => .Some(string_term(float_text(value, source))),
+        .Boolean => .Some(bool_term(value != 0.0 && !std.f64.is_nan(value))),
+        .Number(kind) => {
+            if kind >= 3 { return .Some(.Value(float_literal(float_precision(value, kind == 3), kind))) }
+            if std.f64.is_nan(value) || std.f64.is_infinite(value) { return .None }
+            .Some(.Value(float_to_exact(value, kind)))
+        },
+        .DateTime => .None,
+    }
+}
+
+priv fn cast_term(value: semantic.rdf.Object, target: CastKind) -> Option<semantic.rdf.Object> {
+    if target == .String && value is .Resource(.Iri(iri)) { return .Some(string_term(iri)) }
+    let .Value(literal) = value else { return .None }
+    let .Datatype(datatype) = literal.kind else { return .None }
+    if datatype == semantic.rdf.STRING { return cast_from_text(literal.lexical, target) }
+    if datatype == "${XSD}boolean" {
+        let .Some(flag) = boolean(literal.lexical) else { return .None }
+        if target == .String { return .Some(string_term(if flag { "true" } else { "false" })) }
+        return cast_from_text(if flag { "1" } else { "0" }, target)
+    }
+    if temporal_kind(datatype) is .Some(kind) {
+        let .Some(parts) = temporal_parts(literal.lexical, kind) else { return .None }
+        if target == .String { return .Some(string_term(temporal_text(parts, kind))) }
+        if target == .DateTime && kind != .Time {
+            return .Some(.Value(semantic.rdf.Literal { lexical: temporal_text(parts, .DateTime), kind: .Datatype("${XSD}dateTime") }))
+        }
+        return .None
+    }
+    let kind = number_kind(datatype)
+    if kind != 0 { return cast_numeric(literal, kind, target) }
+    if is_numeric_term(value) { return cast_numeric(literal, 1, target) }
+    .None
+}

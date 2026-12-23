@@ -30,7 +30,7 @@
   "bound": ["dawg-bound-query-001"],
   "expr-equals": [
     "eq-1", "eq-2", "eq-3", "eq-4", "eq-5", "eq-2-1", "eq-2-2", "eq-graph-1",
-    "eq-graph-2", "eq-graph-3", "eq-graph-4", "eq-graph-5", "eq-float", "eq-bool"
+    "eq-graph-2", "eq-graph-3", "eq-graph-4", "eq-graph-5", "eq-float", "eq-bool", "eq-dateTime"
   ],
   "expr-ops": [
     "unplus-1", "unminus-1", "plus-1", "minus-1", "mul-1", "unplus-2",
@@ -38,7 +38,8 @@
     {"id": "add-numbers-cast", "numeric_values": ["result"]},
     {"id": "subtract-numbers-cast", "numeric_values": ["result"]},
     {"id": "multiply-numbers-cast", "numeric_values": ["result"]},
-    {"id": "divide-numbers-cast", "numeric_values": ["result"]}
+    {"id": "divide-numbers-cast", "numeric_values": ["result"]},
+    "dateTime-le-2", "dateTime-ge-2", "dateTime-lt-2", "dateTime-gt-2"
   ],
   "expr-builtin": [
     "dawg-isBlank-1", "dawg-isLiteral-1", "dawg-isURI-1", "dawg-isIRI-1", "sameTerm-simple",
@@ -48,6 +49,7 @@
     "dawg-langMatches-3", "dawg-langMatches-4", "dawg-langMatches-basic"
   ],
   "ask": ["ask-1", "ask-4", "ask-7", "ask-8"],
+  "cast": ["cast-str", "cast-flt", "cast-dbl", "cast-dec", "cast-int", "cast-dT", "cast-bool"],
   "reduced": ["reduced-1", "reduced-2"],
   "dataset": [
     "dawg-dataset-01", "dawg-dataset-02", "dawg-dataset-03", "dawg-dataset-04",

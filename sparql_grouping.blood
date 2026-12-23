@@ -171,7 +171,7 @@ priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
         .Term(.Variable(slot)) | .Bound(slot) => { let _ = slots.insert(slot) },
         .Term(.Constant(_)) | .Exists { .. } => (),
         .Not(inner) | .Datatype(inner) | .Lang(inner) | .Str(inner) | .StrLen(inner) |
-        .TermTest { argument: inner, .. } |
+        .TermTest { argument: inner, .. } | .Cast { argument: inner, .. } |
         .NumericSign { operand: inner, .. } => expression_slots(mut slots, inner),
         .Relational { left, right, .. } | .StringTest { left, right, .. } | .SameTerm { left, right } => {
             expression_slots(mut slots, left)

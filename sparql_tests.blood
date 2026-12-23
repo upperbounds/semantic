@@ -1078,6 +1078,84 @@ test "SPARQL reports a missing dataset graph even when a query would skip matche
     assert missing == "urn:missing"
 }
 
+test "SPARQL casts validate source types and convert numeric values without narrowing integers" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX types: <http://www.w3.org/2001/XMLSchema#>
+        ASK {
+            FILTER types:boolean(" 1 ")
+            FILTER(!types:boolean(0) && !types:boolean("NaN"^^types:double) && types:boolean(-2.125))
+            FILTER(types:integer(-2.125) = -2 && types:integer(-2.125e0) = -2 &&
+                   types:integer(-0.5e0) = 0 && types:integer("9007199254740993") = 9007199254740993)
+            FILTER(types:integer(types:double("1000000000000000128")) = 1000000000000000128)
+            FILTER(types:decimal(types:double("0.125")) = 0.125 && types:decimal(true) = 1.0)
+            FILTER(types:double(types:float("16777217")) = 16777216e0)
+            FILTER(<http://www.w3.org/2001/XMLSchema#integer>("42") = 42)
+            FILTER(types:string(<urn:iri>) = "urn:iri" && types:string("01"^^types:integer) = "1")
+            FILTER(types:string("1.2300"^^types:decimal) = "1.23" && types:string(1e7) = "1.0E7")
+            FILTER(types:string(types:double("-0.0"^^types:decimal)) = "0")
+            FILTER(COALESCE(types:integer("1.0"), types:decimal("1e0"), types:integer("INF"^^types:double), 7) = 7)
+            FILTER(COALESCE(types:integer("1"@en), types:float(<urn:iri>), types:boolean("TRUE"), true))
+            FILTER(COALESCE(types:integer("128"^^types:byte), 9) = 9)
+        }
+        """,
+        "",
+    )?
+    assert ask(query, dataset)?
+}
+
+test "SPARQL temporal comparisons honor offsets, calendar boundaries, and exact fractions" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        ASK {
+            BIND(xsd:dateTime("2024-02-29T24:00:00.000+02:00") AS ?instant)
+            FILTER(?instant = xsd:dateTime("2024-02-29T22:00:00Z"))
+            FILTER(?instant = "2024-02-29T22:00:00"^^xsd:dateTime)
+            FILTER(!sameTerm(?instant, "2024-02-29T22:00:00Z"^^xsd:dateTime))
+            FILTER(xsd:string(?instant) = "2024-03-01T00:00:00+02:00")
+            FILTER(xsd:string(xsd:dateTime("2024-02-29+00:00"^^xsd:date)) = "2024-02-29T00:00:00Z")
+            FILTER("2024-03-01T00:00:00.00000000000000001Z"^^xsd:dateTime >
+                   "2024-03-01T00:00:00.000000000000000009Z"^^xsd:dateTime)
+            FILTER("2024-03-01+14:00"^^xsd:date < "2024-02-29-12:00"^^xsd:date)
+            FILTER("12:00:00+01:00"^^xsd:time = "11:00:00Z"^^xsd:time)
+            FILTER(COALESCE(xsd:dateTime("2023-02-29T00:00:00Z"),
+                            xsd:dateTime("1900-02-29T00:00:00Z"),
+                            xsd:dateTime("2024-02-29T24:00:00.1Z"),
+                            xsd:dateTime("2024-02-29T00:00:00+14:01"),
+                            xsd:dateTime(42), true))
+            BIND("bad"^^xsd:dateTime = "bad"^^xsd:dateTime AS ?invalid)
+            FILTER(!BOUND(?invalid))
+        }
+        """,
+        "",
+    )?
+    assert ask(query, dataset)?
+}
+
+test "SPARQL casts work in grouped expressions and dateTime sort keys" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        SELECT ?name (SUM(xsd:integer(?value)) AS ?sum)
+        {
+            VALUES (?name ?value ?stamp) {
+                ("first" "2" "2024-12-31T23:00:00+03:00")
+                ("first" "3" "2024-12-31T23:00:00+03:00")
+                ("second" "7" "2024-12-31T22:00:00Z")
+            }
+        }
+        GROUP BY ?name ?stamp
+        ORDER BY xsd:dateTime(?stamp)
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)?) == "?name\t?sum\n\"first\"\t5\n\"second\"\t7\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "DESCRIBE WHERE { ?s ?p ?o }",
@@ -1134,6 +1212,9 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT * { FILTER (1 IN (1,)) }",
         "SELECT * { FILTER (1 NOT (1)) }",
         "SELECT * { FILTER sameTerm(1) }",
+        "SELECT (<http://www.w3.org/2001/XMLSchema#integer>() AS ?x) {}",
+        "SELECT (<http://www.w3.org/2001/XMLSchema#double>(1, 2) AS ?x) {}",
+        "SELECT (<urn:unknown>(1) AS ?x) {}",
         "SELECT (?g IN (?x) AS ?found) { VALUES (?g ?x) { (1 2) } } GROUP BY ?g",
         "SELECT (COUNT(*) AS ?n) {} GROUP BY",
         "SELECT ?x { VALUES ?x { 1 } } GROUP BY (2 AS ?x)",
