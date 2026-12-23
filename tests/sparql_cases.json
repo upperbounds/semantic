@@ -55,11 +55,14 @@
     "agg-multiple-having", "agg-count-distinct",
     "agg-count-rows-distinct", "agg-empty-group-count-1", "agg-empty-group-count-2", "agg-sum-01",
     {"id": "agg-sum-02", "double_values": ["sum"]},
-    {"id": "agg-sum-distinct", "double_values": ["sum"]}
+    {"id": "agg-sum-distinct", "double_values": ["sum"]},
+    "agg-min-01", "agg-min-02", "agg-min-distinct", "agg-max-01", "agg-max-02", "agg-max-distinct",
+    "agg-empty-group-max-1", "agg-empty-group-max-2"
   ],
   "sparql11/grouping": ["group01", "group05", "group06"],
   "sparql11/syntax-query": [
-    "test_10", "test_11", "test_43", "test_44", "test_48", "test_55", "test_56", "test_57", "test_58", "test_59",
+    "test_10", "test_11", "test_12", "test_13", "test_14", "test_15",
+    "test_43", "test_44", "test_48", "test_55", "test_56", "test_57", "test_58", "test_59",
     "test_60", "test_61a", "test_62a", "test_group_by_values_scope_01", "test_group_by_values_scope_03"
   ]
 }

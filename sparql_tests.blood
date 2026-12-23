@@ -353,6 +353,42 @@ test "SPARQL SUM over empty input yields an integer zero in the implicit group" 
     assert tsv(select(query, dataset)) == "?sum\t?distinct\n0\t0\n"
 }
 
+test "SPARQL MIN and MAX use RDF term order and preserve the winning term" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?g (MIN(DISTINCT ?v) AS ?low) (MAX(?v) AS ?high) {
+            VALUES (?g ?v) {
+                (1 +02) (1 +02) (1 2.1) (1 3.0E0)
+                (2 <urn:z>) (2 <urn:a>) (2 'last')
+                (3 1) (3 UNDEF)
+            }
+        }
+        GROUP BY ?g ORDER BY ?g
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?g\t?low\t?high\n1\t+02\t3.0E0\n2\t<urn:a>\t\"last\"\n3\t\t\n"
+}
+
+test "SPARQL HAVING can compare extrema of expressions and reject empty groups" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?g (MAX(?v) AS ?high) {
+            VALUES (?g ?v) { (1 2) (1 3) (2 1) (2 4) }
+        }
+        GROUP BY ?g HAVING (MIN(DISTINCT ?v * 2) = 4) (MAX(?v) = 3 && !BOUND(?high))
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?g\t?high\n1\t3\n"
+    let empty = parse("SELECT (MIN(?v) AS ?low) (MAX(?v) AS ?high) { ?s ?p ?v }", "")?
+    assert tsv(select(empty, dataset)) == "?low\t?high\n\t\n"
+    let rejected = parse("SELECT (MAX(?v) AS ?high) { ?s ?p ?v } HAVING (MIN(?v) > 0)", "")?
+    assert tsv(select(rejected, dataset)) == "?high\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -390,6 +426,8 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (SUM(*) AS ?n) {}",
         "SELECT (SUM(COUNT(?n)) AS ?sum) {}",
         "SELECT (COUNT(*) AS ?n) {} HAVING (SUM(SUM(?n)) > 0)",
+        "SELECT (MIN(*) AS ?n) {}",
+        "SELECT (MAX(MIN(?n)) AS ?n) {}",
         "SELECT ?s { ?s ?p ?o } ORDER BY",
         "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
         "SELECT ?s { ?s ?p ?o } ORDER BY (?o / 1)",

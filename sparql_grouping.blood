@@ -1,14 +1,17 @@
 namespace semantic.sparql
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv enum AggregateKind {
     Count,
     Sum,
+    Min,
+    Max,
 }
 
 priv enum AggregateInput {
     Count(Option<u64>),
     Sum(Expression),
+    Extreme { expression: Expression, preferred: Ordering },
 }
 
 priv struct Aggregate {
@@ -33,6 +36,8 @@ priv struct Grouping {
 priv fn take_aggregate(mut p: Parser, text: str) -> Option<AggregateKind> {
     if take_keyword(mut p, text, "COUNT") { return .Some(.Count) }
     if take_keyword(mut p, text, "SUM") { return .Some(.Sum) }
+    if take_keyword(mut p, text, "MIN") { return .Some(.Min) }
+    if take_keyword(mut p, text, "MAX") { return .Some(.Max) }
     .None
 }
 
@@ -44,7 +49,7 @@ priv fn count_input(mut p: Parser, text: str) -> Option<u64> fails { semantic.tu
     .Some(operand.slot)
 }
 
-priv fn sum_input(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
+priv fn aggregate_expression(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
     let allow_aggregate = p.allow_aggregate
     p.allow_aggregate = false
     let argument = expression_or(mut p, text, 0)?
@@ -57,7 +62,11 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
     let distinct = take_keyword(mut p, text, "DISTINCT")
     let input: AggregateInput = match kind {
         .Count => .Count(count_input(mut p, text)?),
-        .Sum => .Sum(sum_input(mut p, text)?),
+        .Sum => .Sum(aggregate_expression(mut p, text)?),
+        .Min | .Max => .Extreme {
+            expression: aggregate_expression(mut p, text)?,
+            preferred: if kind == .Min { .Less } else { .Greater },
+        },
     }
     if !symbol(mut p, text, ")") {
         fail semantic.turtle.error(p.reader, text, "expected ')' after aggregate argument")
@@ -77,7 +86,7 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
 
 priv fn parse_aggregate_alias(mut p: Parser, text: str) -> (Column, AggregateAlias) fails { semantic.turtle.ParseError } {
     let .Some(kind) = take_aggregate(mut p, text) else {
-        fail semantic.turtle.error(p.reader, text, "SELECT expressions support COUNT or SUM with an AS alias")
+        fail semantic.turtle.error(p.reader, text, "SELECT expressions support COUNT, SUM, MIN, or MAX with an AS alias")
     }
     let source = parse_aggregate_slot(mut p, text, kind)?
     if !take_keyword(mut p, text, "AS") {
@@ -114,14 +123,16 @@ priv fn having_condition(p: Parser, text: str) -> bool {
     semantic.turtle.peek(p.reader, text) == '(' ||
         semantic.turtle.query_keyword(p.reader, text, "BOUND") ||
         semantic.turtle.query_keyword(p.reader, text, "COUNT") ||
-        semantic.turtle.query_keyword(p.reader, text, "SUM")
+        semantic.turtle.query_keyword(p.reader, text, "SUM") ||
+        semantic.turtle.query_keyword(p.reader, text, "MIN") ||
+        semantic.turtle.query_keyword(p.reader, text, "MAX")
 }
 
 priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semantic.turtle.ParseError } {
     let conditions: Vec<Expression> = []
     if !take_keyword(mut p, text, "HAVING") { return move conditions }
     if !having_condition(p, text) {
-        fail semantic.turtle.error(p.reader, text, "HAVING expects a parenthesized expression, BOUND(...), COUNT(...), or SUM(...)")
+        fail semantic.turtle.error(p.reader, text, "HAVING expects a parenthesized expression, BOUND, or an aggregate call")
     }
     p.allow_aggregate = true
     while having_condition(p, text) { conditions.push(expression_primary(mut p, text, 0)?) }
@@ -230,6 +241,23 @@ priv fn group_sum(expression: Expression, distinct: bool, members: Vec<u64>, row
     .Some(.Value(move total))
 }
 
+priv fn group_extreme(expression: Expression, preferred: Ordering, distinct: bool, members: Vec<u64>,
+rows: Vec<Vec<Option<semantic.rdf.Object>>>) -> Option<semantic.rdf.Object> {
+    let best: Option<semantic.rdf.Object> = .None
+    let best_key: OrderValue = .Unbound
+    let seen: Set<semantic.rdf.Object> = Set.new()
+    for index in members {
+        let .Some(value) = evaluate_expression(expression, rows[index]) else { return .None }
+        if distinct && !seen.insert(value.clone()) { continue }
+        let key = order_term(value)
+        if best.is_none() || compare_ascending(key, best_key) == preferred {
+            best = .Some(value.clone())
+            best_key = move key
+        }
+    }
+    move best
+}
+
 priv fn group_rows(rows: Vec<Vec<Option<semantic.rdf.Object>>>, grouping: Grouping,
 empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>) -> Vec<Vec<Option<semantic.rdf.Object>>> {
     let groups: Map<Vec<Option<semantic.rdf.Object>>, Vec<u64>> = Map.new()
@@ -253,6 +281,8 @@ empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>) -> Vec<Vec<Opt
                     .Some(.Value(numeric_literal(std.text.show(total), 1)))
                 },
                 .Sum(expression) => group_sum(expression, aggregate.distinct, members[i], rows),
+                .Extreme { expression, preferred } =>
+                    group_extreme(expression, preferred, aggregate.distinct, members[i], rows),
             }
         }
         // HAVING uses an implicit SAMPLE for variables that are not grouping keys.

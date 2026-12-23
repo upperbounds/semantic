@@ -30,13 +30,16 @@ priv fn order_literal(literal: semantic.rdf.Literal) -> OrderValue {
     .OtherLiteral
 }
 
-priv fn order_value(value: Option<semantic.rdf.Object>) -> OrderValue {
+priv fn order_term(value: semantic.rdf.Object) -> OrderValue {
     match value {
-        .None => .Unbound,
-        .Some(.Resource(.Blank(_))) => .Blank,
-        .Some(.Resource(.Iri(id))) => .Iri(id.clone()),
-        .Some(.Value(literal)) => order_literal(literal),
+        .Resource(.Blank(_)) => .Blank,
+        .Resource(.Iri(id)) => .Iri(id.clone()),
+        .Value(literal) => order_literal(literal),
     }
+}
+
+priv fn order_value(value: Option<semantic.rdf.Object>) -> OrderValue {
+    if value is .Some(term) { order_term(term) } else { .Unbound }
 }
 
 priv fn order_rank(value: OrderValue) -> u8 {
