@@ -272,6 +272,47 @@ test "SPARQL COUNT ignores existential slots for DISTINCT and joins trailing VAL
     assert tsv(select(query, dataset)) == "?item\t?rank\t?all\t?distinctRows\n1\t3\t2\t1\n1\t5\t2\t1\n"
 }
 
+test "SPARQL HAVING sees counts and group keys before trailing VALUES and SELECT aliases" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?g (COUNT(*) AS ?total) ?label {
+            VALUES (?g ?item) { (1 7) (1 7) (2 8) (2 UNDEF) }
+        }
+        GROUP BY ?g
+        HAVING BOUND(?g) (COUNT(DISTINCT ?item) = 1)
+            (COUNT(*) * COUNT(?item) = 4) (!BOUND(?total) && !BOUND(?label))
+        ORDER BY DESC(?total) ?label
+        VALUES (?g ?label) { (1 'a') (1 'b') (2 'c') }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?g\t?total\t?label\n1\t2\t\"a\"\n1\t2\t\"b\"\n"
+}
+
+test "SPARQL a COUNT used only in HAVING creates an implicit group on empty input" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        "SELECT ?label { ?s ?p ?o } HAVING (COUNT(*) = 0) VALUES ?label { 'empty' }", "",
+    )?
+    assert tsv(select(query, dataset)) == "?label\n\"empty\"\n"
+}
+
+test "SPARQL HAVING drops expression errors and does not expose sampled values to trailing VALUES" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?g ?value {
+            VALUES (?g ?value) { (1 UNDEF) (1 3) (2 'text') }
+        }
+        GROUP BY ?g HAVING (?value > 1)
+        VALUES ?value { 9 }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?g\t?value\n1\t9\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -302,6 +343,10 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (COUNT(*) AS ?n) {} GROUP BY",
         "SELECT * { ?s ?p ?o } GROUP BY ?s",
         "SELECT ?s (COUNT(*) AS ?n) { ?s ?p ?o } GROUP BY ?s ORDER BY ?o",
+        "SELECT (COUNT(*) AS ?n) {} HAVING",
+        "SELECT (COUNT(*) AS ?n) {} HAVING (COUNT() > 0)",
+        "SELECT (COUNT(*) AS ?n) {} HAVING (SUM(?n) > 0)",
+        "SELECT (COUNT(*) AS ?n) { FILTER(COUNT(*) > 0) }",
         "SELECT ?s { ?s ?p ?o } ORDER BY",
         "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
         "SELECT ?s { ?s ?p ?o } ORDER BY (?o / 1)",
