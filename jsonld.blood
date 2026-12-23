@@ -158,20 +158,20 @@ priv fn list(mut parser: Parser, values: Vec<semantic.rdf.Object>) -> semantic.r
 }
 
 priv fn read_list(mut parser: Parser, context: semantic.jsonld_context.Context, value: std.json.Value,
-datatype: Option<str>, language: Option<str>) -> semantic.rdf.Object fails { Error } {
+property: str) -> semantic.rdf.Object fails { Error } {
     let members: Vec<semantic.rdf.Object> = []
     if value is .List { items } {
         for item in items.view_of() {
             if item.is_array() {
-                members.push(read_list(mut parser, context, item, datatype, language)?)
+                members.push(read_list(mut parser, context, item, property)?)
             } else {
-                for member in read_values(mut parser, context, item, datatype, language)? {
+                for member in read_values(mut parser, context, item, property)? {
                     members.push(member.clone())
                 }
             }
         }
     } else {
-        members = read_values(mut parser, context, value, datatype, language)?
+        members = read_values(mut parser, context, value, property)?
     }
     list(mut parser, members)
 }
@@ -189,7 +189,6 @@ priv fn value_object(context: semantic.jsonld_context.Context, fields: Map<str, 
     }
     let datatype: Option<str> = if field(fields, values, "@type") is .Some(kind) {
         let name = semantic.jsonld_context.string(kind, "@type")?
-        reject_type_scope(context, name)?
         let .Some(expanded) = semantic.jsonld_context.expand(context, name, .Term) else {
             fail Error { message: "undefined JSON-LD datatype '$name'" }
         }
@@ -222,15 +221,53 @@ types: std.json.Value) fails { Error } {
 priv fn emit_type(mut parser: Parser, context: semantic.jsonld_context.Context, subject: semantic.rdf.Node,
 value: std.json.Value) fails { Error } {
     let label = semantic.jsonld_context.string(value, "@type")?
-    reject_type_scope(context, label)?
     let object = node(mut parser, context, label, true)?
     emit(mut parser, subject, "${RDF}type", .Resource(move object))
 }
 
-priv fn reject_type_scope(context: semantic.jsonld_context.Context, label: str) fails { Error } {
-    if context.terms.get_view_str(label) is .Some(definition) && definition.scoped_context.is_some() {
-        fail Error { message: "type-scoped JSON-LD contexts are not supported" }
+priv fn apply_type_contexts(parser: Parser, original: semantic.jsonld_context.Context, keys: [str], values: [std.json.Value])
+-> Option<semantic.jsonld_context.Context> fails { Error } {
+    let type_entries: Vec<u64> = []
+    for i in 0..keys.len {
+        if (semantic.jsonld_context.expand(original, keys[i], .Term) ?? "") == "@type" {
+            type_entries.push(i)
+        }
     }
+    type_entries.sort_by_key { i => keys[i].clone() }
+    let labels: Vec<str> = []
+    for i in type_entries {
+        let group: Vec<str> = []
+        let value = values[i]
+        if value is .List { items } {
+            for item in items.view_of() { group.push(semantic.jsonld_context.string(item, "@type")?) }
+        } else {
+            group.push(semantic.jsonld_context.string(value, "@type")?)
+        }
+        group.sort()
+        for label in group {
+            if original.terms.get_view_str(label) is .Some(term) && term.scoped_context.is_some() {
+                labels.push(label.clone())
+            }
+        }
+    }
+    if labels.is_empty() { return .None }
+    let context = original.clone()
+    for label in labels {
+        if original.terms.get_view_str(label) is .Some(term) && term.scoped_context is .Some(local) {
+            semantic.jsonld_context.apply_scoped(mut context, label, local, parser.document_base, false)?
+        }
+    }
+    .Some(move context)
+}
+
+priv fn apply_property_context(parser: Parser, incoming: semantic.jsonld_context.Context,
+base: semantic.jsonld_context.Context, property: str) -> Option<semantic.jsonld_context.Context> fails { Error } {
+    if incoming.terms.get_view_str(property) is .Some(term) && term.scoped_context is .Some(local) {
+        let scoped = base.clone()
+        semantic.jsonld_context.apply_scoped(mut scoped, property, local, parser.document_base, true)?
+        return .Some(move scoped)
+    }
+    .None
 }
 
 priv fn visit(mut parser: Parser, context: semantic.jsonld_context.Context, value: std.json.Value, position: NodePosition)
@@ -242,25 +279,60 @@ fails { Error } {
             for item in items.view_of() { visit(mut parser, context, item, item_position)? }
         },
         .Object { keys, values } => {
-            let _ = read_object(mut parser, context, value, keys.view_of(), values.view_of(), position, .None, context.language)?
+            let _ = read_object(mut parser, context, value, keys.view_of(), values.view_of(), position, "")?
         },
         _ => if position == .Included { fail Error { message: "@included must contain only node objects" } },
     }
 }
 
 priv fn read_object(mut parser: Parser, inherited: semantic.jsonld_context.Context, value: std.json.Value,
-keys: [str], values: [std.json.Value], position: NodePosition,
-coercion: Option<str>, language: Option<str>) -> Vec<semantic.rdf.Object> fails { Error } {
+keys: [str], values: [std.json.Value], position: NodePosition, property: str) -> Vec<semantic.rdf.Object> fails { Error } {
+    if inherited.previous is .Some(previous) && !keeps_context(inherited, keys) {
+        return read_local_object(mut parser, inherited, previous, value, keys, values, position, property)?
+    }
+    read_local_object(mut parser, inherited, inherited, value, keys, values, position, property)?
+}
+
+// Value objects and identifier-only references still use the non-propagating context.
+priv fn keeps_context(context: semantic.jsonld_context.Context, keys: [str]) -> bool {
+    for key in keys {
+        let expanded = semantic.jsonld_context.expand(context, key, .Term) ?? ""
+        if expanded == "@value" || (keys.len == 1 && expanded == "@id") { return true }
+    }
+    false
+}
+
+priv fn read_local_object(mut parser: Parser, incoming: semantic.jsonld_context.Context,
+base: semantic.jsonld_context.Context, value: std.json.Value, keys: [str], values: [std.json.Value],
+position: NodePosition, property: str) -> Vec<semantic.rdf.Object> fails { Error } {
+    if apply_property_context(parser, incoming, base, property)? is .Some(scoped) {
+        return read_with_local_context(mut parser, scoped, value, keys, values, position, property)?
+    }
+    read_with_local_context(mut parser, base, value, keys, values, position, property)?
+}
+
+priv fn read_with_local_context(mut parser: Parser, inherited: semantic.jsonld_context.Context,
+value: std.json.Value, keys: [str], values: [std.json.Value], position: NodePosition,
+property: str) -> Vec<semantic.rdf.Object> fails { Error } {
     if value.get_view("@context") is .Some(local) {
         let context = inherited.clone()
         semantic.jsonld_context.apply(mut context, local, parser.document_base)?
-        return read_members(mut parser, context, keys, values, position, coercion, language)?
+        return read_with_types(mut parser, context, keys, values, position, property)?
     }
-    read_members(mut parser, inherited, keys, values, position, coercion, language)?
+    read_with_types(mut parser, inherited, keys, values, position, property)?
 }
 
-priv fn read_members(mut parser: Parser, context: semantic.jsonld_context.Context, keys: [str], values: [std.json.Value],
-position: NodePosition, coercion: Option<str>, language: Option<str>) -> Vec<semantic.rdf.Object> fails { Error } {
+priv fn read_with_types(mut parser: Parser, original: semantic.jsonld_context.Context, keys: [str],
+values: [std.json.Value], position: NodePosition, property: str) -> Vec<semantic.rdf.Object> fails { Error } {
+    if apply_type_contexts(parser, original, keys, values)? is .Some(scoped) {
+        return read_members(mut parser, scoped, original, keys, values, position, property)?
+    }
+    read_members(mut parser, original, original, keys, values, position, property)?
+}
+
+priv fn read_members(mut parser: Parser, context: semantic.jsonld_context.Context,
+type_context: semantic.jsonld_context.Context, keys: [str], values: [std.json.Value],
+position: NodePosition, property: str) -> Vec<semantic.rdf.Object> fails { Error } {
     let fields: Map<str, u64> = Map.new()
     let seen: Set<str> = Set.new()
     for i in 0..keys.len {
@@ -281,7 +353,7 @@ position: NodePosition, coercion: Option<str>, language: Option<str>) -> Vec<sem
     }
     if field(fields, values, "@value") is .Some(literal) {
         if position == .Included { fail Error { message: "@included must contain only node objects" } }
-        let result = value_object(context, fields, values, literal)?
+        let result = value_object(type_context, fields, values, literal)?
         return if position == .Property { move result } else { [] }
     }
     if fields.contains_str("@language") {
@@ -294,7 +366,7 @@ position: NodePosition, coercion: Option<str>, language: Option<str>) -> Vec<sem
             fail Error { message: "unexpected member on a JSON-LD list object" }
         }
         if position != .Property { return [] }
-        return [read_list(mut parser, context, items, coercion, language)?]
+        return [read_list(mut parser, context, items, property)?]
     }
     if field(fields, values, "@set") is .Some(items) {
         if fields.len() > (if fields.contains_str("@index") { 2 } else { 1 }) {
@@ -304,7 +376,7 @@ position: NodePosition, coercion: Option<str>, language: Option<str>) -> Vec<sem
             visit(mut parser, context, items, position)?
             return []
         }
-        return read_values(mut parser, context, items, coercion, language)?
+        return read_values(mut parser, context, items, property)?
     }
     if position == .Root && fields.len() == 1 && field(fields, values, "@graph") is .Some(contents) {
         visit(mut parser, context, contents, .Graph)?
@@ -325,7 +397,7 @@ position: NodePosition, coercion: Option<str>, language: Option<str>) -> Vec<sem
         visit(mut parser, context, contents, .Included)?
     }
     if field(fields, values, "@type") is .Some(types) {
-        emit_types(mut parser, context, subject, types)?
+        emit_types(mut parser, type_context, subject, types)?
     }
     // Visit the original members: different terms may expand to the same predicate.
     for i in 0..keys.len {
@@ -340,35 +412,22 @@ position: NodePosition, coercion: Option<str>, language: Option<str>) -> Vec<sem
 
 priv fn emit_property(mut parser: Parser, context: semantic.jsonld_context.Context, subject: semantic.rdf.Node,
 key: str, predicate: str, value: std.json.Value) fails { Error } {
-    let container: semantic.jsonld_context.Container = .Plain
-    if context.terms.get_view_str(key) is .Some(term) {
-        container = term.container
-        if term.scoped_context is .Some(local) {
-            let scoped = context.clone()
-            semantic.jsonld_context.apply_scoped(mut scoped, key, local, parser.document_base)?
-            emit_property_value(mut parser, scoped, subject, key, predicate, value, container)?
-            return
-        }
-    }
-    emit_property_value(mut parser, context, subject, key, predicate, value, container)?
-}
-
-priv fn emit_property_value(mut parser: Parser, context: semantic.jsonld_context.Context, subject: semantic.rdf.Node,
-key: str, predicate: str, value: std.json.Value, container: semantic.jsonld_context.Container) fails { Error } {
+    let container: semantic.jsonld_context.Container = if context.terms.get_view_str(key) is .Some(term) { term.container } else { .Plain }
     if container == .Language && value is .Object { keys: tags, values: entries } {
-        emit_language_map(mut parser, context, subject, predicate, tags.view_of(), entries.view_of())?
+        if apply_property_context(parser, context, context, key)? is .Some(scoped) {
+            emit_language_map(mut parser, scoped, subject, predicate, tags.view_of(), entries.view_of())?
+        } else {
+            emit_language_map(mut parser, context, subject, predicate, tags.view_of(), entries.view_of())?
+        }
         return
     }
-    let definition = context.terms.lookup_str(key)
-    let datatype: Option<str> = if definition is .Some(term) { term.coercion.clone() } else { .None }
-    let language = effective_language(context, definition)
-    if container == .List && !is_list_object(context, value) {
+    if container == .List && !is_list_object(parser, context, value, key)? {
         if !value.is_null() {
-            let head = read_list(mut parser, context, value, datatype, language)?
+            let head = read_list(mut parser, context, value, key)?
             emit(mut parser, subject, predicate, move head)
         }
     } else {
-        let objects = read_values(mut parser, context, value, datatype, language)?
+        let objects = read_values(mut parser, context, value, key)?
         for object in objects { emit(mut parser, subject, predicate, object.clone()) }
     }
 }
@@ -405,42 +464,58 @@ priv fn effective_language(context: semantic.jsonld_context.Context, definition:
     context.language.clone()
 }
 
-priv fn is_list_object(context: semantic.jsonld_context.Context, value: std.json.Value) -> bool {
-    if value is .Object { keys, values: _ } {
-        for key in keys.view_of() {
-            if semantic.jsonld_context.expand(context, key, .Term) is .Some(name) && name == "@list" {
-                return true
-            }
-        }
+priv fn is_list_object(parser: Parser, context: semantic.jsonld_context.Context, value: std.json.Value,
+property: str) -> bool fails { Error } {
+    let .Object { keys, values: _ } = value else { return false }
+    if apply_property_context(parser, context, context, property)? is .Some(scoped) {
+        return contains_list(scoped, keys.view_of())
+    }
+    contains_list(context, keys.view_of())
+}
+
+priv fn contains_list(context: semantic.jsonld_context.Context, keys: [str]) -> bool {
+    for key in keys {
+        if (semantic.jsonld_context.expand(context, key, .Term) ?? "") == "@list" { return true }
     }
     false
 }
 
 priv fn read_values(mut parser: Parser, context: semantic.jsonld_context.Context, value: std.json.Value,
-datatype: Option<str>, language: Option<str>) -> Vec<semantic.rdf.Object> fails { Error } {
+property: str) -> Vec<semantic.rdf.Object> fails { Error } {
     match value {
         .List { items } => {
             let objects: Vec<semantic.rdf.Object> = []
             for item in items.view_of() {
-                for object in read_values(mut parser, context, item, datatype, language)? {
+                for object in read_values(mut parser, context, item, property)? {
                     objects.push(object.clone())
                 }
             }
             move objects
         },
         .Object { keys, values } =>
-            read_object(mut parser, context, value, keys.view_of(), values.view_of(), .Property, datatype, language)?,
+            read_object(mut parser, context, value, keys.view_of(), values.view_of(), .Property, property)?,
         _ => {
-            let coercion = datatype ?? ""
-            if coercion == "@id" || coercion == "@vocab" {
-                if value.as_str() is .Some(id) {
-                    return [.Resource(node(mut parser, context, id, coercion == "@vocab")?)]
-                }
-                return scalar(value, .None, language)?
+            if apply_property_context(parser, context, context, property)? is .Some(scoped) {
+                return read_scalar(mut parser, scoped, value, property)?
             }
-            scalar(value, datatype, language)?
+            read_scalar(mut parser, context, value, property)?
         },
     }
+}
+
+priv fn read_scalar(mut parser: Parser, context: semantic.jsonld_context.Context, value: std.json.Value,
+property: str) -> Vec<semantic.rdf.Object> fails { Error } {
+    let definition = context.terms.lookup_str(property)
+    let datatype: Option<str> = if definition is .Some(term) { term.coercion.clone() } else { .None }
+    let language = effective_language(context, definition)
+    let coercion = datatype ?? ""
+    if coercion == "@id" || coercion == "@vocab" {
+        if value.as_str() is .Some(id) {
+            return [.Resource(node(mut parser, context, id, coercion == "@vocab")?)]
+        }
+        return scalar(value, .None, language)?
+    }
+    scalar(value, datatype, language)?
 }
 
 /// Reads expanded JSON-LD and a subset of JSON-LD 1.1 with inline contexts.

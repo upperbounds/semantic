@@ -53,6 +53,18 @@ test "JSON-LD property-scoped contexts stay within each property's values" {
     assert semantic.compare.isomorphic(parse(serialize(actual), "")?, expected)
 }
 
+test "JSON-LD applies sorted type contexts and restores the outer context for child nodes" {
+    let input = "{\"@context\":{\"@base\":\"https://example.test/source\",\"@vocab\":\"urn:ex:\",\"A\":{\"@context\":{\"name\":\"urn:name:a\",\"B\":\"urn:wrong\"}},\"B\":{\"@context\":{\"name\":\"urn:name:b\",\"@base\":\"https://example.test/typed\"}}},\"@id\":\"#outer\",\"@type\":[\"B\",\"A\"],\"name\":\"parent\",\"child\":{\"@id\":\"#child\",\"name\":\"child\"},\"reference\":{\"@id\":\"#reference\"}}"
+    let expected = semantic.trig.parse("<https://example.test/typed#outer> a <urn:ex:A>, <urn:ex:B> ; <urn:name:b> \"parent\" ; <urn:ex:child> <https://example.test/source#child> ; <urn:ex:reference> <https://example.test/typed#reference> . <https://example.test/source#child> <urn:ex:name> \"child\" .", "")?
+    assert semantic.compare.isomorphic(parse(input, "")?, expected)
+}
+
+test "JSON-LD propagates a type context to child nodes when requested" {
+    let input = "{\"@context\":{\"@vocab\":\"urn:ex:\",\"Type\":{\"@context\":{\"@propagate\":true,\"label\":\"urn:label\"}}},\"@id\":\"urn:outer\",\"@type\":\"Type\",\"child\":{\"@id\":\"urn:child\",\"label\":\"Child\"}}"
+    let expected = semantic.trig.parse("<urn:outer> a <urn:ex:Type> ; <urn:ex:child> <urn:child> . <urn:child> <urn:label> \"Child\" .", "")?
+    assert semantic.compare.isomorphic(parse(input, "")?, expected)
+}
+
 test "JSON-LD reports remote contexts, unsupported features and cyclic terms" {
     for input in [
         "{\"@context\":\"https://example.test/context.jsonld\"}",
