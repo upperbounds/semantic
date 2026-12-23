@@ -107,7 +107,7 @@ def numeric_lexical(lexical, datatype):
     return lexical
 
 
-def result_graph(result, ordered=False, numeric_values=()):
+def result_graph(result, ordered=False, numeric_values=(), lax=False):
     # A separate node per row keeps multiplicity. Isomorphism allows a single
     # consistent blank-node renaming across all bindings without sorting rows.
     columns, rows = result
@@ -115,11 +115,10 @@ def result_graph(result, ordered=False, numeric_values=()):
     root = rdf.URIRef("urn:result:root")
     for name in columns:
         graph.add((root, rdf.URIRef("urn:result:column"), rdf.Literal(name)))
-    for position, row in enumerate(rows):
-        node = rdf.BNode()
-        graph.add((root, rdf.URIRef("urn:result:row"), node))
-        if ordered:
-            graph.add((node, rdf.URIRef("urn:result:position"), rdf.Literal(position)))
+    seen = set()
+    position = 0
+    for row in rows:
+        bindings = []
         for name, value in row.items():
             if isinstance(value, rdf.Literal):
                 tag = value.language.lower() if value.language else None
@@ -129,6 +128,19 @@ def result_graph(result, ordered=False, numeric_values=()):
                     # Computed numerics can use different lexical forms for the same value.
                     lexical = numeric_lexical(lexical, datatype)
                 value = rdf.Literal(lexical, lang=tag, datatype=datatype, normalize=False)
+            bindings.append((name, value))
+        if lax:
+            # Compare distinct bindings after normalizing RDF 1.0 plain strings and xsd:string.
+            key = frozenset(bindings)
+            if key in seen:
+                continue
+            seen.add(key)
+        node = rdf.BNode()
+        graph.add((root, rdf.URIRef("urn:result:row"), node))
+        if ordered:
+            graph.add((node, rdf.URIRef("urn:result:position"), rdf.Literal(position)))
+            position += 1
+        for name, value in bindings:
             graph.add((node, rdf.URIRef("urn:result:binding:" + quote(name, safe="")), value))
     return graph
 
@@ -182,6 +194,7 @@ def check_case(
     else:
         expected, indexed = expected_result(result_path, result_url)
     ordered = ordered or indexed
+    lax = manifest.value(case, MF.resultCardinality) == MF.LaxCardinality
     if graph_result:
         actual = rdf.Graph().parse(data=result.stdout, format="turtle")
         if not isomorphic(actual, expected):
@@ -191,8 +204,8 @@ def check_case(
             return "failed", "ASK did not match the W3C expected boolean"
         actual = expected
     else:
-        actual = result_graph(parse_tsv(result.stdout), ordered, numeric_values)
-        if not isomorphic(actual, result_graph(expected, ordered, numeric_values)):
+        actual = result_graph(parse_tsv(result.stdout), ordered, numeric_values, lax)
+        if not isomorphic(actual, result_graph(expected, ordered, numeric_values, lax)):
             return "failed", "TSV did not match W3C expected bindings"
     if not compare_rdflib:
         return "passed", None
@@ -210,7 +223,7 @@ def check_case(
     elif isinstance(peer, bool) or any(not isinstance(value, (rdf.URIRef, rdf.BNode, rdf.Literal))
                                       for row in peer[1] for value in row.values()):
         return "peer difference", "RDFLib did not return RDF bindings"
-    elif not isomorphic(actual, result_graph(peer, ordered, numeric_values)):
+    elif not isomorphic(actual, result_graph(peer, ordered, numeric_values, lax)):
         return "peer difference", "RDFLib differed from the W3C result"
     return "passed", None
 

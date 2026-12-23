@@ -428,7 +428,7 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     nested.steps = p.steps + 1
     nested.exists_depth = p.exists_depth
     nested.subquery_depth = p.subquery_depth + 1
-    let query = parse_query_body(mut nested, text, depth + 1, false, .None)?
+    let query = parse_query_body(mut nested, text, depth + 1, false, false)?
     semantic.turtle.Reader.resume(mut p.reader, nested.reader)
     if !symbol(mut p, text, "}") {
         fail semantic.turtle.error(p.reader, text, "expected '}' after the SELECT subquery")
@@ -444,7 +444,7 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     .Subquery { query: move query, targets: move targets }
 }
 
-/// Reads SELECT, ASK, and explicit-template CONSTRUCT queries over the local dataset.
+/// Reads SELECT, ASK, and CONSTRUCT queries over the local dataset.
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
     let p = Parser.new(semantic.turtle.Reader.new(base, text)?)
     semantic.turtle.skip(mut p.reader, text)
@@ -459,14 +459,18 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     if !is_ask && !is_construct && !take_keyword(mut p, text, "SELECT") {
         fail semantic.turtle.error(p.reader, text, "only SPARQL SELECT, ASK, and CONSTRUCT queries are supported")
     }
-    let template: Option<Template> = if is_construct { .Some(parse_template(mut p, text)?) } else { .None }
-    parse_query_body(mut p, text, 0, is_ask, move template)?
+    parse_query_body(mut p, text, 0, is_ask, is_construct)?
 }
 
-priv fn parse_query_body(mut p: Parser, text: str, depth: u64, is_ask: bool, move template: Option<Template>)
+priv fn parse_query_body(mut p: Parser, text: str, depth: u64, is_ask: bool, is_construct: bool)
 -> Query fails { semantic.turtle.ParseError } {
-    let is_select = !is_ask && template.is_none()
+    let is_select = !is_ask && !is_construct
+    let construct_pattern: (Option<Template>, Option<Group>) =
+        if is_construct { parse_construct(mut p, text)? } else { (.None, .None) }
+    let (template, shorthand_group) = move construct_pattern
     let distinct = is_select && take_keyword(mut p, text, "DISTINCT")
+    // REDUCED permits retaining every duplicate.
+    let _ = is_select && !distinct && take_keyword(mut p, text, "REDUCED")
     let wildcard = is_select && semantic.turtle.consume(mut p.reader, text, '*')
     let columns: Vec<Column> = []
     let projections: Vec<Assignment> = []
@@ -491,8 +495,12 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, is_ask: bool, mov
     if semantic.turtle.query_keyword(p.reader, text, "FROM") {
         fail semantic.turtle.error(p.reader, text, "SPARQL FROM is unsupported; supply the dataset as a file")
     }
-    let _ = take_keyword(mut p, text, "WHERE")
-    let group = graph_group(mut p, text, depth)?
+    let group = if shorthand_group is .Some(pattern) {
+        move pattern
+    } else {
+        let _ = take_keyword(mut p, text, "WHERE")
+        graph_group(mut p, text, depth)?
+    }
     semantic.turtle.skip(mut p.reader, text)
     let (keys, key_assignments) = group_keys(mut p, text)?
     let having = parse_having(mut p, text)?

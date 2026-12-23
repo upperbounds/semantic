@@ -5,9 +5,12 @@ priv struct Template {
     blanks: Vec<u64>,
 }
 
-priv fn parse_template(mut p: Parser, text: str) -> Template fails { semantic.turtle.ParseError } {
+priv fn parse_construct(mut p: Parser, text: str) -> (Option<Template>, Option<Group>) fails { semantic.turtle.ParseError } {
+    // Leave dataset clauses to the query parser's common diagnostic.
+    if semantic.turtle.query_keyword(p.reader, text, "FROM") { return (.None, .None) }
+    let shorthand = take_keyword(mut p, text, "WHERE")
     if !symbol(mut p, text, "{") {
-        fail semantic.turtle.error(p.reader, text, "CONSTRUCT requires an explicit template before WHERE")
+        fail semantic.turtle.error(p.reader, text, "expected a braced CONSTRUCT triple template")
     }
     p.in_template = true
     let group = next_group(mut p)
@@ -29,12 +32,17 @@ priv fn parse_template(mut p: Parser, text: str) -> Template fails { semantic.tu
     for slot in first_slot..p.slots {
         if !p.visible.contains(slot) { blanks.push(slot) }
     }
-    // Variables share slots with WHERE, but template blanks and scope do not.
+    p.in_template = false
+    let template: Option<Template> = .Some(Template { triples: move triples, blanks: move blanks })
+    if shorthand {
+        // The same triples match the input. Construct replaces the matched anonymous slots with fresh blanks.
+        return (move template, .Some(Group { steps: move steps, filters: [] }))
+    }
+    // An explicit template shares variable slots with WHERE, but has its own blank nodes and scope.
     p.blanks.clear()
     p.visible.clear()
     p.steps = 0
-    p.in_template = false
-    Template { triples: move triples, blanks: move blanks }
+    (move template, .None)
 }
 
 /// Reports whether a query produces a graph.

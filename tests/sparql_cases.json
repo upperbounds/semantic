@@ -48,6 +48,7 @@
     "dawg-langMatches-3", "dawg-langMatches-4", "dawg-langMatches-basic"
   ],
   "ask": ["ask-1", "ask-4", "ask-7", "ask-8"],
+  "reduced": ["reduced-1", "reduced-2"],
   "regex": [
     "dawg-regex-001", "dawg-regex-002", "regex-quantifier-optional", "regex-quantifier-zero-or-more",
     "regex-quantifier-one-or-more", "regex-quantifier-counted-exact", "regex-quantifier-counted-lower-bound",
@@ -75,7 +76,11 @@
     {"id": "values-construct-group-by", "graph_result": true},
     {"id": "values-construct-limit", "graph_result": true}
   ],
-  "sparql11/construct": [{"id": "constructlist", "graph_result": true}],
+  "sparql11/construct": [
+    {"id": "constructlist", "graph_result": true},
+    {"id": "constructwhere01", "graph_result": true}, {"id": "constructwhere02", "graph_result": true},
+    {"id": "constructwhere03", "graph_result": true}, "constructwhere05", "constructwhere06"
+  ],
   "sparql11/subquery": [
     "subquery01", "subquery02", "subquery03", "subquery04", "subquery05", "subquery06", "subquery07",
     "subquery08", "subquery09", "subquery10", "subquery11", "subquery13",

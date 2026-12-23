@@ -913,10 +913,50 @@ test "SPARQL MINUS right-hand variables can be bound later in the outer group" {
     assert tsv(select(query, dataset)) == "?x\t?y\n1\t3\n"
 }
 
+test "SPARQL CONSTRUCT WHERE uses the same triples for matching and templating" {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        _:input :p 1, 2 ; :kind :Example .
+        :g { _:named :p 3 ; :kind :Example . }
+        """,
+        "",
+    )?
+    let query = parse(
+        """
+        PREFIX : <urn:ex:>
+        CONSTRUCT WHERE { _:b :p ?o ; :kind :Example . }
+        ORDER BY DESC(?o) OFFSET 1 LIMIT 1
+        """,
+        "",
+    )?
+    let triples = construct(query, dataset)
+    assert triples.len() == 2
+    assert triples[0].subject is .Blank(_)
+    assert triples[0].subject != dataset.default_graph[0].subject
+    assert triples[0].subject == triples[1].subject
+    assert triples[0].predicate == "urn:ex:p" && triples[0].object == .Value(numeric_literal("1", 1))
+    assert triples[1].predicate == "urn:ex:kind" && triples[1].object == .Resource(.Iri("urn:ex:Example"))
+}
+
+test "SPARQL REDUCED accepts duplicates through projection, subqueries, and pagination" {
+    let dataset = semantic.trig.parse("", "")?
+    let reduced = parse("SELECT REDUCED ?x { VALUES ?x { 1 1 2 } } ORDER BY ?x OFFSET 1 LIMIT 1", "")?
+    let distinct = parse("SELECT DISTINCT ?x { VALUES ?x { 1 1 2 } } ORDER BY ?x OFFSET 1 LIMIT 1", "")?
+    let nested = parse("SELECT * { SELECT REDUCED * { VALUES ?x { 1 1 } } }", "")?
+    assert tsv(select(reduced, dataset)) == "?x\n1\n"
+    assert tsv(select(distinct, dataset)) == "?x\n2\n"
+    assert tsv(select(nested, dataset)) == "?x\n1\n1\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "DESCRIBE ?s WHERE { ?s ?p ?o }",
-        "CONSTRUCT WHERE { ?s ?p ?o }",
+        "CONSTRUCT WHERE { ?s <urn:p>/<urn:q> ?o }",
+        "CONSTRUCT WHERE { ?s ?p ?o OPTIONAL { ?o ?q ?r } }",
+        "CONSTRUCT FROM <urn:g> WHERE { ?s ?p ?o }",
+        "SELECT DISTINCT REDUCED * {}",
+        "SELECT REDUCED DISTINCT ?x {}",
         "SELECT * { SELECT ?s { ?s ?p ?o }",
         "SELECT * { SELECT ?s { ?s ?p ?o } ?s ?p ?o }",
         "SELECT * { ?s ?p ?o . SELECT ?s {} }",
