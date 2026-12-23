@@ -1,61 +1,93 @@
 namespace semantic.sparql
 
 @derive(Copy)
-priv struct Count {
-    input: Option<u64>,
+priv enum AggregateKind {
+    Count,
+    Sum,
+}
+
+priv enum AggregateInput {
+    Count(Option<u64>),
+    Sum(Expression),
+}
+
+priv struct Aggregate {
+    input: AggregateInput,
     slot: u64,
     distinct: bool,
 }
 
 @derive(Copy)
-priv struct CountAlias {
+priv struct AggregateAlias {
     source: u64,
     target: u64,
 }
 
 priv struct Grouping {
     keys: Vec<u64>,
-    counts: Vec<Count>,
+    aggregates: Vec<Aggregate>,
     visible_slots: Vec<u64>,
     sample_slots: Vec<u64>,
 }
 
-priv fn parse_count_slot(mut p: Parser, text: str) -> u64 fails { semantic.turtle.ParseError } {
-    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after COUNT") }
+priv fn take_aggregate(mut p: Parser, text: str) -> Option<AggregateKind> {
+    if take_keyword(mut p, text, "COUNT") { return .Some(.Count) }
+    if take_keyword(mut p, text, "SUM") { return .Some(.Sum) }
+    .None
+}
+
+priv fn count_input(mut p: Parser, text: str) -> Option<u64> fails { semantic.turtle.ParseError } {
+    if symbol(mut p, text, "*") { return .None }
+    if !is_variable(p, text) { fail semantic.turtle.error(p.reader, text, "COUNT expects '*' or a variable") }
+    let operand = variable(mut p, text)?
+    semantic.turtle.skip(mut p.reader, text)
+    .Some(operand.slot)
+}
+
+priv fn sum_input(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
+    let allow_aggregate = p.allow_aggregate
+    p.allow_aggregate = false
+    let argument = expression_or(mut p, text, 0)?
+    p.allow_aggregate = allow_aggregate
+    move argument
+}
+
+priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u64 fails { semantic.turtle.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after aggregate name") }
     let distinct = take_keyword(mut p, text, "DISTINCT")
-    let input: Option<u64> = if symbol(mut p, text, "*") {
-        .None
-    } else {
-        if !is_variable(p, text) { fail semantic.turtle.error(p.reader, text, "COUNT expects '*' or a variable") }
-        let operand = variable(mut p, text)?
-        semantic.turtle.skip(mut p.reader, text)
-        .Some(operand.slot)
+    let input: AggregateInput = match kind {
+        .Count => .Count(count_input(mut p, text)?),
+        .Sum => .Sum(sum_input(mut p, text)?),
     }
     if !symbol(mut p, text, ")") {
-        fail semantic.turtle.error(p.reader, text, "expected ')' after COUNT argument")
+        fail semantic.turtle.error(p.reader, text, "expected ')' after aggregate argument")
     }
-    for count in p.counts {
-        if count.input == input && count.distinct == distinct { return count.slot }
+    if input is .Count(argument) {
+        for aggregate in p.aggregates {
+            if aggregate.distinct == distinct && aggregate.input is .Count(previous) && previous == argument {
+                return aggregate.slot
+            }
+        }
     }
     let slot = p.slots
     p.slots += 1
-    p.counts.push(Count { input, slot, distinct })
+    p.aggregates.push(Aggregate { input: move input, slot, distinct })
     slot
 }
 
-priv fn parse_count_alias(mut p: Parser, text: str) -> (Column, CountAlias) fails { semantic.turtle.ParseError } {
-    if !take_keyword(mut p, text, "COUNT") {
-        fail semantic.turtle.error(p.reader, text, "SELECT expressions support (COUNT(...) AS ?variable)")
+priv fn parse_aggregate_alias(mut p: Parser, text: str) -> (Column, AggregateAlias) fails { semantic.turtle.ParseError } {
+    let .Some(kind) = take_aggregate(mut p, text) else {
+        fail semantic.turtle.error(p.reader, text, "SELECT expressions support COUNT or SUM with an AS alias")
     }
-    let source = parse_count_slot(mut p, text)?
+    let source = parse_aggregate_slot(mut p, text, kind)?
     if !take_keyword(mut p, text, "AS") {
-        fail semantic.turtle.error(p.reader, text, "expected AS after COUNT")
+        fail semantic.turtle.error(p.reader, text, "expected AS after aggregate")
     }
     let alias = variable(mut p, text)?
     semantic.turtle.skip(mut p.reader, text)
-    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after COUNT alias") }
+    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after aggregate alias") }
     let target = alias.slot
-    (move alias, CountAlias { source, target })
+    (move alias, AggregateAlias { source, target })
 }
 
 priv fn group_keys(mut p: Parser, text: str) -> Vec<u64> fails { semantic.turtle.ParseError } {
@@ -81,22 +113,23 @@ priv fn group_keys(mut p: Parser, text: str) -> Vec<u64> fails { semantic.turtle
 priv fn having_condition(p: Parser, text: str) -> bool {
     semantic.turtle.peek(p.reader, text) == '(' ||
         semantic.turtle.query_keyword(p.reader, text, "BOUND") ||
-        semantic.turtle.query_keyword(p.reader, text, "COUNT")
+        semantic.turtle.query_keyword(p.reader, text, "COUNT") ||
+        semantic.turtle.query_keyword(p.reader, text, "SUM")
 }
 
 priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semantic.turtle.ParseError } {
     let conditions: Vec<Expression> = []
     if !take_keyword(mut p, text, "HAVING") { return move conditions }
     if !having_condition(p, text) {
-        fail semantic.turtle.error(p.reader, text, "HAVING expects a parenthesized expression, BOUND(...), or COUNT(...)")
+        fail semantic.turtle.error(p.reader, text, "HAVING expects a parenthesized expression, BOUND(...), COUNT(...), or SUM(...)")
     }
-    p.allow_count = true
+    p.allow_aggregate = true
     while having_condition(p, text) { conditions.push(expression_primary(mut p, text, 0)?) }
-    p.allow_count = false
+    p.allow_aggregate = false
     move conditions
 }
 
-priv fn validate_grouped_select(p: Parser, text: str, keys: Vec<u64>, count_aliases: Vec<CountAlias>, columns: Vec<Column>,
+priv fn validate_grouped_select(p: Parser, text: str, keys: Vec<u64>, aggregate_aliases: Vec<AggregateAlias>, columns: Vec<Column>,
 order: Vec<SortKey>, trailing_values: Option<Values>) fails { semantic.turtle.ParseError } {
     let available: Set<u64> = Set.new()
     for key in keys { let _ = available.insert(key) }
@@ -104,16 +137,16 @@ order: Vec<SortKey>, trailing_values: Option<Values>) fails { semantic.turtle.Pa
         for slot in table.columns { let _ = available.insert(slot) }
     }
     let aliases: Set<u64> = Set.new()
-    for alias in count_aliases {
+    for alias in aggregate_aliases {
         if p.visible.contains(alias.target) || available.contains(alias.target) || !aliases.insert(alias.target) {
-            fail semantic.turtle.error(p.reader, text, "COUNT alias is already in scope")
+            fail semantic.turtle.error(p.reader, text, "aggregate alias is already in scope")
         }
     }
     let projected_aliases: Set<u64> = Set.new()
     for column in columns {
         if aliases.contains(column.slot) {
             if !projected_aliases.insert(column.slot) {
-                fail semantic.turtle.error(p.reader, text, "COUNT alias ?${column.name} is projected more than once")
+                fail semantic.turtle.error(p.reader, text, "aggregate alias ?${column.name} is projected more than once")
             }
         } else if !available.contains(column.slot) {
             fail semantic.turtle.error(p.reader, text, "cannot project ungrouped variable ?${column.name}")
@@ -125,7 +158,7 @@ order: Vec<SortKey>, trailing_values: Option<Values>) fails { semantic.turtle.Pa
         expression_slots(mut slots, key.expression)
         for slot in slots.items_view() {
             if !available.contains(slot) {
-                fail semantic.turtle.error(p.reader, text, "grouped ORDER BY requires group keys, COUNT aliases, or trailing VALUES variables")
+                fail semantic.turtle.error(p.reader, text, "grouped ORDER BY requires group keys, aggregate aliases, or trailing VALUES variables")
             }
         }
     }
@@ -164,22 +197,37 @@ priv fn group_key(row: Vec<Option<semantic.rdf.Object>>, slots: Vec<u64>) -> Vec
     move key
 }
 
-priv fn group_count(count: Count, members: Vec<u64>, rows: Vec<Vec<Option<semantic.rdf.Object>>>,
+priv fn group_count(input: Option<u64>, distinct: bool, members: Vec<u64>, rows: Vec<Vec<Option<semantic.rdf.Object>>>,
 visible_slots: Vec<u64>) -> u64 {
-    if count.input is .Some(slot) {
+    if input is .Some(slot) {
         let seen: Set<semantic.rdf.Object> = Set.new()
         let total: u64 = 0
         for index in members {
-            if rows[index][slot] is .Some(value) && (!count.distinct || seen.insert(value.clone())) {
+            if rows[index][slot] is .Some(value) && (!distinct || seen.insert(value.clone())) {
                 total += 1
             }
         }
         return total
     }
-    if !count.distinct { return members.len() }
+    if !distinct { return members.len() }
     let seen: Set<Vec<Option<semantic.rdf.Object>>> = Set.new()
     for index in members { let _ = seen.insert(group_key(rows[index], visible_slots)) }
     seen.len()
+}
+
+priv fn group_sum(expression: Expression, distinct: bool, members: Vec<u64>, rows: Vec<Vec<Option<semantic.rdf.Object>>>)
+-> Option<semantic.rdf.Object> {
+    let seen: Set<semantic.rdf.Literal> = Set.new()
+    let total = numeric_literal("0", 1)
+    for offset in 0..members.len() {
+        // SUM adds the first value to the sum of the rest of the group.
+        let index = members[members.len() - 1 - offset]
+        let .Some(.Value(value)) = evaluate_expression(expression, rows[index]) else { return .None }
+        if distinct && !seen.insert(value.clone()) { continue }
+        let .Some(next) = arithmetic(.Add, value, total) else { return .None }
+        total = move next
+    }
+    .Some(.Value(move total))
 }
 
 priv fn group_rows(rows: Vec<Vec<Option<semantic.rdf.Object>>>, grouping: Grouping,
@@ -198,9 +246,14 @@ empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>) -> Vec<Vec<Opt
     for i in 0..keys.len() {
         let row = empty.clone()
         for j in 0..grouping.keys.len() { row[grouping.keys[j]] = keys[i][j].clone() }
-        for count in grouping.counts {
-            let total = group_count(count, members[i], rows, grouping.visible_slots)
-            row[count.slot] = .Some(.Value(numeric_literal(std.text.show(total), 1)))
+        for aggregate in grouping.aggregates {
+            row[aggregate.slot] = match aggregate.input {
+                .Count(input) => {
+                    let total = group_count(input, aggregate.distinct, members[i], rows, grouping.visible_slots)
+                    .Some(.Value(numeric_literal(std.text.show(total), 1)))
+                },
+                .Sum(expression) => group_sum(expression, aggregate.distinct, members[i], rows),
+            }
         }
         // HAVING uses an implicit SAMPLE for variables that are not grouping keys.
         for slot in grouping.sample_slots {

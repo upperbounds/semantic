@@ -44,8 +44,8 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
         if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after BOUND variable") }
         return .Bound(index)
     }
-    if p.allow_count && take_keyword(mut p, text, "COUNT") {
-        return .Term(.Variable(parse_count_slot(mut p, text)?))
+    if p.allow_aggregate && take_aggregate(mut p, text) is .Some(kind) {
+        return .Term(.Variable(parse_aggregate_slot(mut p, text, kind)?))
     }
     let operand: semantic.matching.Slot = if is_variable(p, text) {
         .Variable(variable(mut p, text)?.slot)

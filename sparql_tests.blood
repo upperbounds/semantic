@@ -313,6 +313,46 @@ test "SPARQL HAVING drops expression errors and does not expose sampled values t
     assert tsv(select(query, dataset)) == "?g\t?value\n1\t9\n"
 }
 
+test "SPARQL SUM and SUM DISTINCT combine exact numbers and work in HAVING" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?g (SUM(?n) AS ?total) (SUM(DISTINCT ?n * ?factor) AS ?weighted) (COUNT(*) AS ?rows) {
+            VALUES (?g ?n ?factor) { (1 9007199254740993 1) (1 9007199254740993 1) (1 0.1 2) (1 0.2 1) (2 0 1) }
+        }
+        GROUP BY ?g HAVING (SUM(DISTINCT ?n * ?factor) > 0 && !BOUND(?total))
+        ORDER BY DESC(?total)
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) ==
+        "?g\t?total\t?weighted\t?rows\n1\t18014398509481986.3\t9007199254740993.2\t4\n"
+}
+
+test "SPARQL SUM promotes numeric types and leaves erroneous groups unbound" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        SELECT ?g (SUM(?n) AS ?sum) (COUNT(?n) AS ?count) {
+            VALUES (?g ?n) { (1 2) (1 'bad') (2 2) (2 UNDEF) (3 1) (3 "0.5"^^xsd:float) (4 1) (4 2.5e0) }
+        }
+        GROUP BY ?g ORDER BY ?g
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) ==
+        "?g\t?sum\t?count\n1\t\t2\n2\t\t1\n3\t\"1.5\"^^<http://www.w3.org/2001/XMLSchema#float>\t2\n4\t3.5e0\t2\n"
+}
+
+test "SPARQL SUM over empty input yields an integer zero in the implicit group" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        "SELECT (SUM(?n) AS ?sum) (SUM(DISTINCT ?n) AS ?distinct) { ?s ?p ?n } HAVING (SUM(?n) = 0)", "",
+    )?
+    assert tsv(select(query, dataset)) == "?sum\t?distinct\n0\t0\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -345,8 +385,11 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT ?s (COUNT(*) AS ?n) { ?s ?p ?o } GROUP BY ?s ORDER BY ?o",
         "SELECT (COUNT(*) AS ?n) {} HAVING",
         "SELECT (COUNT(*) AS ?n) {} HAVING (COUNT() > 0)",
-        "SELECT (COUNT(*) AS ?n) {} HAVING (SUM(?n) > 0)",
+        "SELECT (COUNT(*) AS ?n) {} HAVING (AVG(?n) > 0)",
         "SELECT (COUNT(*) AS ?n) { FILTER(COUNT(*) > 0) }",
+        "SELECT (SUM(*) AS ?n) {}",
+        "SELECT (SUM(COUNT(?n)) AS ?sum) {}",
+        "SELECT (COUNT(*) AS ?n) {} HAVING (SUM(SUM(?n)) > 0)",
         "SELECT ?s { ?s ?p ?o } ORDER BY",
         "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
         "SELECT ?s { ?s ?p ?o } ORDER BY (?o / 1)",

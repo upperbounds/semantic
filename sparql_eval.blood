@@ -201,9 +201,9 @@ pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result {
         rows.retain { row => passes(query.having, row) }
     }
     if query.trailing_values is .Some(table) { rows = join_values(rows, table) }
-    if !query.count_aliases.is_empty() {
+    if !query.aggregate_aliases.is_empty() {
         for row in mut rows {
-            for alias in query.count_aliases { row[alias.target] = row[alias.source].clone() }
+            for alias in query.aggregate_aliases { row[alias.target] = row[alias.source].clone() }
         }
     }
     let order = query.modifiers.order

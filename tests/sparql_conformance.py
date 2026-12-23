@@ -84,7 +84,7 @@ def parse_tsv(text):
     return columns, solutions
 
 
-def result_graph(result, ordered=False):
+def result_graph(result, ordered=False, double_values=()):
     # A separate node per row keeps multiplicity. Isomorphism allows a single
     # consistent blank-node renaming across all bindings without sorting rows.
     columns, rows = result
@@ -101,7 +101,11 @@ def result_graph(result, ordered=False):
             if isinstance(value, rdf.Literal):
                 tag = value.language.lower() if value.language else None
                 datatype = None if value.datatype == rdf.XSD.string else value.datatype
-                value = rdf.Literal(str(value), lang=tag, datatype=datatype, normalize=False)
+                lexical = str(value)
+                if name in double_values and datatype == rdf.XSD.double:
+                    # Computed doubles can use different lexical forms for the same value.
+                    lexical = repr(float(lexical))
+                value = rdf.Literal(lexical, lang=tag, datatype=datatype, normalize=False)
             graph.add((node, rdf.URIRef("urn:result:binding:" + quote(name, safe="")), value))
     return graph
 
@@ -119,7 +123,7 @@ def write_dataset(path, dataset):
                 out.write("}\n")
 
 
-def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False):
+def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False, double_values=()):
     action = manifest.value(case, MF.action)
     positive_syntax = (case, rdf.RDF.type, MF.PositiveSyntaxTest11) in manifest
     negative_syntax = (case, rdf.RDF.type, MF.NegativeSyntaxTest11) in manifest
@@ -147,8 +151,8 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, o
     result_url = str(manifest.value(case, MF.result))
     expected, indexed = expected_result(suite / result_url.removeprefix(base), result_url)
     ordered = ordered or indexed
-    actual = result_graph(parse_tsv(result.stdout), ordered)
-    want = result_graph(expected, ordered)
+    actual = result_graph(parse_tsv(result.stdout), ordered, double_values)
+    want = result_graph(expected, ordered, double_values)
     if not isomorphic(actual, want):
         return "failed", "TSV did not match W3C expected bindings"
     if compare_rdflib:
@@ -156,7 +160,7 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, o
             peer = from_result(dataset.query(query))
         except AttributeError as error:
             return "peer difference", f"RDFLib could not evaluate the query: {error}"
-        if not isomorphic(actual, result_graph(peer, ordered)):
+        if not isomorphic(actual, result_graph(peer, ordered, double_values)):
             return "peer difference", "RDFLib differed from the W3C result"
     return "passed", None
 
@@ -183,12 +187,13 @@ def main():
                 manifest = rdf.Graph().parse(suite / "manifest.ttl", publicID=base + "manifest.ttl")
                 cases = {str(case).rsplit("#", 1)[-1]: case for case in manifest.subjects(MF.action)}
                 for fixture in ids:
-                    case_id = fixture["id"] if isinstance(fixture, dict) else fixture
-                    ordered = isinstance(fixture, dict) and fixture.get("ordered", False)
+                    options = fixture if isinstance(fixture, dict) else {"id": fixture}
+                    case_id = options["id"]
                     if case_id not in cases:
                         raise ValueError(f"no case {case_id} in {folder}")
                     status, detail = check_case(
-                        binary, manifest, cases[case_id], suite, base, workspace, args.compare_rdflib, ordered,
+                        binary, manifest, cases[case_id], suite, base, workspace, args.compare_rdflib,
+                        ordered=options.get("ordered", False), double_values=options.get("double_values", ()),
                     )
                     counts[status] += 1
                     if detail:
