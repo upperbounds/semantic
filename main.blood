@@ -1,6 +1,6 @@
 namespace semantic
 
-priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n       semantic infer [--explain] [--base IRI] FILE.n3\n       semantic query DATASET QUERY.rq\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\nInfer writes newly derived facts as N3, or a derivation report with --explain.\nQuery writes TSV for SELECT or true/false for ASK; both support local graph patterns, EXISTS, and property paths.\n"
+priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n       semantic infer [--explain] [--base IRI] FILE.n3\n       semantic query DATASET QUERY.rq\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\nInfer writes newly derived facts as N3, or a derivation report with --explain.\nQuery writes TSV for SELECT, true/false for ASK, and Turtle for CONSTRUCT.\n"
 
 priv fn file_base(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let absolute = std.sys.Fs.resolve(path)?
@@ -211,6 +211,9 @@ priv fn query_file(data_path: str, query_path: str) -> u8 needs { std.sys.Fs, st
         if query.is_ask {
             let answer = semantic.sparql.ask(query, dataset)
             std.sys.Stdio.write_out(if answer { "true\n" } else { "false\n" })?
+        } else if semantic.sparql.is_construct(query) {
+            let graph = semantic.sparql.construct(query, dataset)
+            std.sys.Stdio.write_out(semantic.turtle.serialize(graph))?
         } else {
             let result = semantic.sparql.select(query, dataset)
             std.sys.Stdio.write_out(semantic.sparql.tsv(result))?

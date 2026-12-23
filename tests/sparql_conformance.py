@@ -35,6 +35,8 @@ PROJECT = Path(__file__).resolve().parent.parent
 def from_result(result):
     if result.type == "ASK":
         return result.askAnswer
+    if result.type == "CONSTRUCT":
+        return result.graph
     return [str(name) for name in result.vars], [
         {str(name): value for name, value in row.items() if value is not None}
         for row in result.bindings
@@ -144,7 +146,9 @@ def write_dataset(path, dataset):
                 out.write("}\n")
 
 
-def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False, numeric_values=()):
+def check_case(
+    binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False, numeric_values=(), graph_result=False,
+):
     action = manifest.value(case, MF.action)
     positive_syntax = (case, rdf.RDF.type, MF.PositiveSyntaxTest11) in manifest
     negative_syntax = (case, rdf.RDF.type, MF.NegativeSyntaxTest11) in manifest
@@ -170,9 +174,19 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, o
     if positive_syntax:
         return "passed", None
     result_url = str(manifest.value(case, MF.result))
-    expected, indexed = expected_result(suite / result_url.removeprefix(base), result_url)
+    result_path = suite / result_url.removeprefix(base)
+    graph_result = graph_result or manifest.value(case, QT.queryForm) == QT.QueryConstruct
+    if graph_result:
+        expected = rdf.Graph().parse(result_path, publicID=result_url)
+        indexed = False
+    else:
+        expected, indexed = expected_result(result_path, result_url)
     ordered = ordered or indexed
-    if isinstance(expected, bool):
+    if graph_result:
+        actual = rdf.Graph().parse(data=result.stdout, format="turtle")
+        if not isomorphic(actual, expected):
+            return "failed", "CONSTRUCT graph did not match the W3C expected graph"
+    elif isinstance(expected, bool):
         if result.stdout != ("true\n" if expected else "false\n"):
             return "failed", "ASK did not match the W3C expected boolean"
         actual = expected
@@ -187,7 +201,10 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, o
         peer = from_result(dataset.query(query))
     except Exception as error:
         return "peer difference", f"RDFLib could not evaluate the query: {error}"
-    if isinstance(actual, bool):
+    if graph_result:
+        if not isinstance(peer, rdf.Graph) or not isomorphic(actual, peer):
+            return "peer difference", "RDFLib differed from the W3C CONSTRUCT graph"
+    elif isinstance(actual, bool):
         if peer != actual:
             return "peer difference", "RDFLib differed from the W3C ASK result"
     elif isinstance(peer, bool) or any(not isinstance(value, (rdf.URIRef, rdf.BNode, rdf.Literal))
@@ -227,6 +244,7 @@ def main():
                     status, detail = check_case(
                         binary, manifest, cases[case_id], suite, base, workspace, args.compare_rdflib,
                         ordered=options.get("ordered", False), numeric_values=options.get("numeric_values", ()),
+                        graph_result=options.get("graph_result", False),
                     )
                     counts[status] += 1
                     if detail:

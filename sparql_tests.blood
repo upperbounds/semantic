@@ -589,9 +589,54 @@ test "SPARQL paths distinguish a constant zero-length endpoint from a joined var
     assert ask(constant, dataset) && !ask(variable, dataset)
 }
 
+test "SPARQL CONSTRUCT emits distinct valid triples after selecting solutions" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        CONSTRUCT { ?s ?p ?o } WHERE {
+            VALUES (?id ?s ?p ?o) {
+                (1 <urn:skip> <urn:p> "limited out")
+                (2 <urn:a> <urn:p> "value")
+                (3 <urn:a> <urn:p> "value")
+                (4 7 <urn:p> "invalid subject")
+                (5 <urn:a> "invalid predicate" "ignored")
+                (6 <urn:a> <urn:p> UNDEF)
+                (7 <urn:skip> <urn:p> "beyond limit")
+            }
+        } ORDER BY ?id OFFSET 1 LIMIT 5
+        """,
+        "",
+    )?
+    assert is_construct(query)
+    assert semantic.turtle.serialize(construct(query, dataset)) == "<urn:a> <urn:p> \"value\" .\n"
+}
+
+test "SPARQL CONSTRUCT gives template blanks a fresh scope for each solution" {
+    let dataset = semantic.rdf.Dataset {
+        default_graph: [
+            semantic.rdf.Triple { subject: .Blank("construct0"), predicate: "urn:p", object: .Resource(.Iri("urn:a")) },
+            semantic.rdf.Triple { subject: .Blank("construct0"), predicate: "urn:p", object: .Resource(.Iri("urn:b")) },
+        ],
+        named_graphs: Map.new(),
+    }
+    let query = parse(
+        """
+        CONSTRUCT { _:b <urn:about> ?s ; <urn:self> _:b . }
+        WHERE { ?s <urn:p> ?o } ORDER BY ?o
+        """,
+        "",
+    )?
+    assert semantic.turtle.serialize(construct(query, dataset)) ==
+        "_:construct1 <urn:about> _:construct0 .\n_:construct1 <urn:self> _:construct1 .\n_:construct2 <urn:about> _:construct0 .\n_:construct2 <urn:self> _:construct2 .\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
-        "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }",
+        "DESCRIBE ?s WHERE { ?s ?p ?o }",
+        "CONSTRUCT WHERE { ?s ?p ?o }",
+        "CONSTRUCT { ?s (<urn:p>) ?o } WHERE { ?s ?p ?o }",
+        "CONSTRUCT { ?s <urn:p>/<urn:q> ?o } WHERE { ?s ?p ?o }",
+        "CONSTRUCT { GRAPH <urn:g> { ?s ?p ?o } } WHERE { ?s ?p ?o }",
         "SELECT ?s { ?s ?p ?o FILTER (REGEX(?o, 'x')) }",
         "SELECT * { GRAPH <urn:g> { _:x ?p ?o } _:x ?p ?o }",
         "SELECT * FROM <urn:remote> WHERE { ?s ?p ?o }",

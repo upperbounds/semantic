@@ -34,6 +34,7 @@ priv struct Modifiers {
 
 pub struct Query {
     pub is_ask: bool,
+    template: Option<Template>,
     has_paths: bool,
     columns: Vec<Column>,
     group: Group,
@@ -65,6 +66,7 @@ priv struct Parser {
     allow_aggregate: bool,
     exists_depth: u64,
     has_paths: bool,
+    in_template: bool,
 }
 
 priv const TYPE: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
@@ -193,6 +195,7 @@ priv enum Verb {
 
 priv fn verb(mut p: Parser, text: str) -> Verb fails { semantic.turtle.ParseError } {
     if is_variable(p, text) { return .Predicate(.Variable(visible_slot(mut p, text)?)) }
+    if p.in_template { return .Predicate(iri(path_iri(mut p, text)?)) }
     let path = path_alternative(mut p, text, 0)?
     if path is .Link(id) { return .Predicate(iri(id)) }
     p.has_paths = true
@@ -395,12 +398,12 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
     Modifiers { order: move order, offset: offset ?? 0, limit: limit ?? std.u64.MAX }
 }
 
-/// Reads SELECT and ASK queries over the local dataset.
+/// Reads SELECT, ASK, and explicit-template CONSTRUCT queries over the local dataset.
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
     let p = Parser {
         reader: semantic.turtle.Reader.new(base, text)?, variables: Map.new(), blanks: Map.new(),
         visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
-        aggregates: [], allow_aggregate: false, exists_depth: 0, has_paths: false,
+        aggregates: [], allow_aggregate: false, exists_depth: 0, has_paths: false, in_template: false,
     }
     semantic.turtle.skip(mut p.reader, text)
     while semantic.turtle.query_keyword(p.reader, text, "PREFIX") ||
@@ -410,15 +413,18 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
         }
     }
     let is_ask = take_keyword(mut p, text, "ASK")
-    if !is_ask && !take_keyword(mut p, text, "SELECT") {
-        fail semantic.turtle.error(p.reader, text, "only SPARQL SELECT and ASK queries are supported")
+    let is_construct = !is_ask && take_keyword(mut p, text, "CONSTRUCT")
+    let is_select = !is_ask && !is_construct
+    if is_select && !take_keyword(mut p, text, "SELECT") {
+        fail semantic.turtle.error(p.reader, text, "only SPARQL SELECT, ASK, and CONSTRUCT queries are supported")
     }
-    let distinct = !is_ask && take_keyword(mut p, text, "DISTINCT")
-    let wildcard = !is_ask && semantic.turtle.consume(mut p.reader, text, '*')
+    let template: Option<Template> = if is_construct { .Some(parse_template(mut p, text)?) } else { .None }
+    let distinct = is_select && take_keyword(mut p, text, "DISTINCT")
+    let wildcard = is_select && semantic.turtle.consume(mut p.reader, text, '*')
     let columns: Vec<Column> = []
     let projections: Vec<Assignment> = []
     semantic.turtle.skip(mut p.reader, text)
-    if !is_ask && !wildcard {
+    if is_select && !wildcard {
         while true {
             if is_variable(p, text) {
                 columns.push(variable(mut p, text)?)
@@ -481,7 +487,7 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
         }
     }
     Query {
-        is_ask, has_paths: p.has_paths, columns: move columns, group: move group, slots: p.slots, distinct,
+        is_ask, template: move template, has_paths: p.has_paths, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
         projections: move projections, trailing_values: move trailing_values,
     }

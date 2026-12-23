@@ -1,0 +1,106 @@
+namespace semantic.sparql
+
+priv struct Template {
+    triples: Vec<[semantic.matching.Slot; 3]>,
+    blanks: Vec<u64>,
+}
+
+priv fn parse_template(mut p: Parser, text: str) -> Template fails { semantic.turtle.ParseError } {
+    if !symbol(mut p, text, "{") {
+        fail semantic.turtle.error(p.reader, text, "CONSTRUCT requires an explicit template before WHERE")
+    }
+    p.in_template = true
+    let group = next_group(mut p)
+    let first_slot = p.slots
+    let steps: Vec<Step> = []
+    while !symbol(mut p, text, "}") {
+        triples(mut p, text, mut steps, group)?
+        if symbol(mut p, text, "}") { break }
+        if !symbol(mut p, text, ".") {
+            fail semantic.turtle.error(p.reader, text, "expected '.' between CONSTRUCT triples or '}' after the template")
+        }
+    }
+    if steps.len() > 256 { fail semantic.turtle.error(p.reader, text, "CONSTRUCT template exceeds 256 triples") }
+    let triples: Vec<[semantic.matching.Slot; 3]> = []
+    for step in steps {
+        if step is .Triple(slots) { triples.push(slots.clone()) }
+    }
+    let blanks: Vec<u64> = []
+    for slot in first_slot..p.slots {
+        if !p.visible.contains(slot) { blanks.push(slot) }
+    }
+    // Variables share slots with WHERE, but template blanks and scope do not.
+    p.blanks.clear()
+    p.visible.clear()
+    p.steps = 0
+    p.in_template = false
+    Template { triples: move triples, blanks: move blanks }
+}
+
+/// Reports whether a query produces a graph.
+pub fn is_construct(query: Query) -> bool { query.template.is_some() }
+
+priv fn reserve_blank(mut reserved: Set<str>, node: semantic.rdf.Node) {
+    if node is .Blank(label) { let _ = reserved.insert(label.clone()) }
+}
+
+priv fn reserve_graph_blanks(mut reserved: Set<str>, triples: Vec<semantic.rdf.Triple>) {
+    for triple in triples {
+        reserve_blank(mut reserved, triple.subject)
+        if triple.object is .Resource(node) { reserve_blank(mut reserved, node) }
+    }
+}
+
+priv fn fresh_template_blank(mut next_blank: u64, reserved: Set<str>) -> semantic.rdf.Object {
+    let label = "construct$next_blank"
+    next_blank += 1
+    while reserved.contains(label) {
+        label = "construct$next_blank"
+        next_blank += 1
+    }
+    .Resource(.Blank(move label))
+}
+
+priv fn instantiate(slots: [semantic.matching.Slot; 3], bindings: Vec<Option<semantic.rdf.Object>>)
+-> Option<semantic.rdf.Triple> {
+    let .Some(.Resource(subject)) = semantic.matching.bound(slots[0], bindings) else { return .None }
+    let .Some(.Resource(.Iri(predicate))) = semantic.matching.bound(slots[1], bindings) else { return .None }
+    let .Some(object) = semantic.matching.bound(slots[2], bindings) else { return .None }
+    .Some(semantic.rdf.Triple { subject: subject.clone(), predicate: predicate.clone(), object: object.clone() })
+}
+
+/// Instantiates the CONSTRUCT template over the query solutions, yielding an RDF graph.
+pub fn construct(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> {
+    let .Some(template) = query.template else { return [] }
+    if query.modifiers.limit == 0 || template.triples.is_empty() { return [] }
+    let index = index_dataset(dataset, query.has_paths)
+    let rows = query_rows(query, index)
+    let start = std.num.min(query.modifiers.offset, rows.len())
+    let end = start + std.num.min(query.modifiers.limit, rows.len() - start)
+    if start == end { return [] }
+    let order = query.modifiers.order
+    let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index) }
+
+    let reserved: Set<str> = Set.new()
+    if !template.blanks.is_empty() {
+        reserve_graph_blanks(mut reserved, dataset.default_graph)
+        for name in dataset.named_graphs.keys_view() { reserve_blank(mut reserved, name) }
+        for graph in dataset.named_graphs.values_view() { reserve_graph_blanks(mut reserved, graph) }
+    }
+    let next_blank: u64 = 0
+    let seen: Set<semantic.rdf.Triple> = Set.new()
+    let triples: Vec<semantic.rdf.Triple> = []
+    for i in start..end {
+        let index = if order.is_empty() { i } else { sorted[i] }
+        let bindings = rows[index].clone()
+        for slot in template.blanks {
+            bindings[slot] = .Some(fresh_template_blank(mut next_blank, reserved))
+        }
+        for pattern in template.triples {
+            if instantiate(pattern, bindings) is .Some(triple) && seen.insert(triple.clone()) {
+                triples.push(move triple)
+            }
+        }
+    }
+    move triples
+}

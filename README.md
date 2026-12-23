@@ -89,6 +89,7 @@ The query engine supports:
 
 - `SELECT` with variables, computed columns `(expression AS ?alias)`, or `*`
 - `ASK` for a boolean answer, printed as `true` or `false`
+- `CONSTRUCT { ... } WHERE { ... }` to write a new RDF graph as Turtle
 - `DISTINCT`
 - `PREFIX` and `BASE` declarations
 - Basic graph patterns and joins
@@ -122,6 +123,16 @@ LIMIT 20
 ```
 
 Sort keys can use variables that aren't projected. `DISTINCT` is applied before pagination. Include an `ORDER BY` with enough keys to break ties when you need repeatable pages.
+
+To create a graph with selected or renamed predicates, use an explicit `CONSTRUCT` template:
+
+```sparql
+PREFIX ex: <https://example.com/>
+CONSTRUCT { ?person ex:contactName ?name }
+WHERE { ?person ex:name ?name }
+```
+
+`semantic query data.ttl contacts.rq > contacts.ttl` writes the result without changing the input. The template is applied after any sorting and pagination. Duplicate triples collapse into one, triples with unbound or invalid terms are skipped, and template blank nodes are fresh for each solution.
 
 Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` expressions can reuse an earlier alias in the same clause. A failed expression leaves its column blank and keeps the row. Aliases are assigned after `HAVING` and trailing `VALUES`, so `ORDER BY` can use them. Grouped expressions can combine aggregates, grouping keys, earlier aliases, and variables from trailing `VALUES`. `DATATYPE(?value)` returns a literal's datatype IRI, including `rdf:langString` for a language-tagged string.
 
@@ -158,7 +169,7 @@ Use `GROUP BY (DATATYPE(?value) AS ?type)` to group by datatype. A key alias is 
 
 `HAVING` can use `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can reference grouping variables, aggregate aliases, and trailing `VALUES` variables. Other aggregates are unsupported.
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `MINUS`, `SERVICE`, `FROM`, subqueries, `CONSTRUCT`, and `DESCRIBE` are unsupported. Supply the dataset as a local file.
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `MINUS`, `SERVICE`, `FROM`, subqueries, the `CONSTRUCT WHERE` shorthand, and `DESCRIBE` are unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 
