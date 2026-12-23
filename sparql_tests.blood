@@ -587,6 +587,75 @@ test "SPARQL grouped string expressions preserve matching tags and count Unicode
     assert tsv(select(query, dataset)) == "?tagged\t?plain\t?length\n\"é😀!\"@en\t\"é😀!\"\t3\n"
 }
 
+test "SPARQL REGEX supports XPath flags and Unicode classes" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        r#"
+        ASK {
+            FILTER REGEX("É😀"@fr, "^é.$", "i")
+            FILTER REGEX("a\nb\nc", "^b$", "m")
+            FILTER REGEX("a\rc", "a.c", "s")
+            FILTER(!REGEX("a\rc", "a.c"))
+            FILTER REGEX("a c", " a\n\t[ ] c ", "x")
+            FILTER REGEX("a#c", " a # c ", "x")
+            FILTER REGEX("a\nb", " a [\n] b ", "x")
+            FILTER REGEX("a.C", "a.c", "iq")
+            FILTER(!REGEX("abc", "a.c", "q"))
+            FILTER REGEX("example.com", "example\\.com")
+            FILTER REGEX("٣", "^\\d$")
+            FILTER REGEX("β", "^\\p{L}$")
+            FILTER(!REGEX("β", "^\\p{Lu}$", "i"))
+            FILTER REGEX("b", "^[a-z-[aeiou]]$")
+            FILTER(!REGEX("a", "^[a-z-[aeiou]]$"))
+            FILTER REGEX("_β", "^\\i\\c$")
+        }
+        "#,
+        "",
+    )?
+    assert ask(query, dataset)
+}
+
+test "SPARQL REPLACE expands captures in non-overlapping matches and keeps the input language" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        r#"
+        ASK {
+            BIND(REPLACE("ab a"@en, "(ab)|(a)", "[$0,$1,$2,$12,$9]") AS ?text)
+            FILTER(LANG(?text) = "en" && STR(?text) = "[ab,ab,,ab2,] [a,,a,2,]")
+            FILTER(REPLACE("banana", "ana", "*") = "b*na")
+            FILTER(REPLACE("ab", "(a|ab)", "$0!") = "a!b")
+            FILTER(REPLACE("a", "a", "\\$\\\\") = "$\\")
+            FILTER(REPLACE("a.a", ".", "$1", "q") = "a$1a")
+            FILTER(REPLACE("abc", "z", "x") = "abc")
+        }
+        "#,
+        "",
+    )?
+    assert ask(query, dataset)
+}
+
+test "SPARQL regex expression errors leave bindings unbound" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        r#"
+        ASK {
+            BIND(REGEX("a", "[") AS ?invalidPattern)
+            BIND(REGEX("a", "a", "g") AS ?invalidFlags)
+            BIND(REGEX("a", "a"@en) AS ?invalidType)
+            BIND(REGEX(<urn:test>, ".") AS ?iri)
+            BIND(REPLACE("a", "b*", "x") AS ?emptyMatch)
+            BIND(REPLACE("a", "z", "$") AS ?invalidDollar)
+            BIND(REPLACE("a", "a", "\\n") AS ?invalidEscape)
+            FILTER(!BOUND(?invalidPattern) && !BOUND(?invalidFlags) && !BOUND(?invalidType) && !BOUND(?iri) &&
+                   !BOUND(?emptyMatch) && !BOUND(?invalidDollar) && !BOUND(?invalidEscape))
+            FILTER REGEX("", "")
+        }
+        "#,
+        "",
+    )?
+    assert ask(query, dataset)
+}
+
 test "SPARQL ASK respects pagination and trailing VALUES" {
     let dataset = semantic.trig.parse("<urn:a> <urn:p> 1, 2 .", "")?
     let found = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 2 }", "")?
@@ -748,7 +817,6 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "CONSTRUCT { ?s (<urn:p>) ?o } WHERE { ?s ?p ?o }",
         "CONSTRUCT { ?s <urn:p>/<urn:q> ?o } WHERE { ?s ?p ?o }",
         "CONSTRUCT { GRAPH <urn:g> { ?s ?p ?o } } WHERE { ?s ?p ?o }",
-        "SELECT ?s { ?s ?p ?o FILTER (REGEX(?o, 'x')) }",
         "SELECT * { GRAPH <urn:g> { _:x ?p ?o } _:x ?p ?o }",
         "SELECT * FROM <urn:remote> WHERE { ?s ?p ?o }",
         "SELECT * { SERVICE <urn:remote> { ?s ?p ?o } }",
@@ -808,6 +876,8 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (CONTAINS('a') AS ?x) {}",
         "SELECT (STRSTARTS('a', 'b', 'c') AS ?x) {}",
         "SELECT (STRLEN() AS ?x) {}",
+        "SELECT * { FILTER REGEX('a') }",
+        "SELECT (REPLACE('a', 'a') AS ?x) {}",
         "SELECT (CONCAT(?x, 'a') AS ?s) { VALUES ?x { 'b' } } GROUP BY (1 AS ?key)",
         "SELECT (COALESCE(1 2) AS ?n) {}",
         "SELECT ?g (IF(true, COUNT(*), ?x) AS ?n) { VALUES (?g ?x) { (1 2) } } GROUP BY ?g",

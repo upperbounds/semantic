@@ -8,6 +8,7 @@ priv enum Expression {
     Str(Expression),
     StrLen(Expression),
     Concat(Vec<Expression>),
+    RegexCall { arguments: Vec<Expression>, replace: bool },
     StringTest { op: StringTestOp, left: Expression, right: Expression },
     LangMatches { tag: Expression, range: Expression },
     Coalesce(Vec<Expression>),
@@ -117,6 +118,8 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     if take_keyword(mut p, text, "STR") { return .Str(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "STRLEN") { return .StrLen(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "CONCAT") { return .Concat(expression_list(mut p, text, depth + 1, "CONCAT")?) }
+    if take_keyword(mut p, text, "REGEX") { return parse_regex_call(mut p, text, depth + 1, false)? }
+    if take_keyword(mut p, text, "REPLACE") { return parse_regex_call(mut p, text, depth + 1, true)? }
     if string_test(p, text) is .Some((op, name)) { return parse_string_test(mut p, text, depth + 1, op, name)? }
     if take_keyword(mut p, text, "LANGMATCHES") {
         if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after LANGMATCHES") }
@@ -266,6 +269,8 @@ priv fn builtin_call(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "STR") ||
         semantic.turtle.query_keyword(p.reader, text, "STRLEN") ||
         semantic.turtle.query_keyword(p.reader, text, "CONCAT") ||
+        semantic.turtle.query_keyword(p.reader, text, "REGEX") ||
+        semantic.turtle.query_keyword(p.reader, text, "REPLACE") ||
         string_test(p, text).is_some() ||
         semantic.turtle.query_keyword(p.reader, text, "COALESCE") ||
         semantic.turtle.query_keyword(p.reader, text, "EXISTS") ||
@@ -537,6 +542,7 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
             .Some(.Value(numeric_literal(std.text.show(length), 1)))
         },
         .Concat(arguments) => concatenate(arguments, bindings, dataset, active),
+        .RegexCall { arguments, replace } => evaluate_regex_call(arguments, replace, bindings, dataset, active),
         .StringTest { op, left, right } => {
             let .Some(a) = evaluate_string(left, bindings, dataset, active) else { return .None }
             let .Some(b) = evaluate_string(right, bindings, dataset, active) else { return .None }

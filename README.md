@@ -104,6 +104,7 @@ The query engine supports:
 - `MINUS` to subtract compatible solutions that share at least one bound variable
 - `BOUND`, `DATATYPE`, `LANG`, `LANGMATCHES`, `STR`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
 - `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, and `STRLEN` for strings and language-tagged literals
+- `REGEX` and `REPLACE` for pattern matching and substitution
 - Numeric `+`, `-`, `*`, and `/`, including unary signs
 - `GROUP BY` variable and computed keys, `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` projections, and group filters with `HAVING`
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
@@ -146,6 +147,10 @@ Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` ex
 Use `FILTER LANGMATCHES(LANG(?label), "en")` to match `en` and its regional variants, and `STR(?label)` to extract the literal's text. Use `FILTER NOT EXISTS { ?person ex:email ?email }` to find people without an email. A path such as `?person ex:knows+ ?contact` follows one or more edges in the active graph and returns each reachable endpoint once per starting node.
 
 Use `CONCAT(?first, " ", ?last)` to build a full name, or `FILTER CONTAINS(?label, "cat")` to match text. The string tests are case-sensitive. `STRLEN` counts Unicode code points, and `CONCAT` keeps a language tag when all arguments share that tag.
+
+Use `FILTER REGEX(?label, "^cat", "i")` for case-insensitive matching, or `REPLACE(?label, " +", "-")` to replace each run of spaces. Both accept `i` (case-insensitive), `m` (multiline anchors), `s` (dot matches line breaks), `x` (ignore whitespace outside character classes), and `q` (literal pattern and replacement).
+
+In replacements, `$0` inserts the whole match and `$1`, `$2`, and so on insert captured groups. `REPLACE` preserves an input language tag and rejects patterns that match the empty string. The regex implementation supports a subset of XPath syntax; pattern backreferences, Unicode block names, and Unicode property escapes inside case-insensitive character classes are unsupported.
 
 `?person a ex:Subscriber MINUS { ?person ex:status ex:Cancelled }` excludes cancelled subscribers. `MINUS` evaluates its right-hand group independently. It removes a solution only if the two sides share a bound variable and agree on every variable bound on both sides.
 

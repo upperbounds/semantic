@@ -1,0 +1,294 @@
+namespace semantic.sparql
+
+priv fn parse_regex_call(mut p: Parser, text: str, depth: u64, replace: bool) -> Expression fails { semantic.turtle.ParseError } {
+    let name = if replace { "REPLACE" } else { "REGEX" }
+    let required: u64 = if replace { 3 } else { 2 }
+    let arguments = expression_list(mut p, text, depth, name)?
+    if arguments.len() < required || arguments.len() > required + 1 {
+        fail semantic.turtle.error(p.reader, text, "$name expects $required arguments and optional flags")
+    }
+    .RegexCall { arguments: move arguments, replace }
+}
+
+@derive(Copy)
+priv struct RegexOptions {
+    insensitive: bool,
+    multiline: bool,
+    dot_all: bool,
+    free_spacing: bool,
+    quoted: bool,
+}
+
+priv fn regex_options(flags: str) -> Option<RegexOptions> {
+    let options = RegexOptions { insensitive: false, multiline: false, dot_all: false, free_spacing: false, quoted: false }
+    for i in 0..flags.len() {
+        match flags.byte(i) {
+            'i' => options.insensitive = true,
+            'm' => options.multiline = true,
+            's' => options.dot_all = true,
+            'x' => options.free_spacing = true,
+            'q' => options.quoted = true,
+            _ => return .None,
+        }
+    }
+    .Some(move options)
+}
+
+priv fn regex_space(byte: u8) -> bool {
+    byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r'
+}
+
+priv fn regex_char(mut out: str, text: str, mut at: u64) {
+    let end = at + std.text.decode_char(text, at).len
+    out.push(text[at..end])
+    at = end
+}
+
+priv fn strip_regex_spacing(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let class_depth: u64 = 0
+    while at < text.len() {
+        let byte = text.byte(at)
+        if class_depth == 0 && regex_space(byte) {
+            at += 1
+            continue
+        }
+        regex_char(mut out, text, mut at)
+        if byte == '\\' && at < text.len() {
+            regex_char(mut out, text, mut at)
+        } else if byte == '[' {
+            class_depth += 1
+        } else if byte == ']' && class_depth > 0 {
+            class_depth -= 1
+        }
+    }
+    move out
+}
+
+priv const XML_NAME_START: str = r":_A-Za-z\x{C0}-\x{D6}\x{D8}-\x{F6}\x{F8}-\x{2FF}\x{370}-\x{37D}\x{37F}-\x{1FFF}\x{200C}-\x{200D}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}\x{F900}-\x{FDCF}\x{FDF0}-\x{FFFD}\x{10000}-\x{EFFFF}"
+priv const XML_NAME_EXTRA: str = r"0-9.\-\x{B7}\x{300}-\x{36F}\x{203F}-\x{2040}"
+
+priv fn regex_escape(mut out: str, text: str, mut at: u64, options: RegexOptions, in_class: bool) -> bool {
+    at += 1
+    if at >= text.len() { return false }
+    let byte = text.byte(at)
+    at += 1
+    match byte {
+        's' => out.push(r"[ \t\r\n]"),
+        'S' => out.push(r"[^ \t\r\n]"),
+        'w' => out.push(r"[^\p{P}\p{Z}\p{C}]"),
+        'W' => out.push(r"[\p{P}\p{Z}\p{C}]"),
+        'i' | 'I' | 'c' | 'C' => {
+            out.push(if byte == 'I' || byte == 'C' { "[^" } else { "[" })
+            out.push(XML_NAME_START)
+            if byte == 'c' || byte == 'C' { out.push(XML_NAME_EXTRA) }
+            out.push("]")
+        },
+        'p' | 'P' => {
+            if options.insensitive && in_class { return false }
+            if at == text.len() || text.byte(at) != '{' { return false }
+            let end = text.find_from("}", at + 1) catch { NotFound { .. } => return false }
+            let name = text[at + 1..end]
+            if name.len() > 2 ||
+                !(" L Lu Ll Lt Lm Lo M Mn Mc Me N Nd Nl No P Pc Pd Ps Pe Pi Pf Po Z Zs Zl Zp S Sm Sc Sk So C Cc Cf Co Cn ".contains(" $name ")) {
+                return false
+            }
+            if options.insensitive { out.push("(?-i:") }
+            out.push(text[at - 2..end + 1])
+            if options.insensitive { out.push(")") }
+            at = end + 1
+        },
+        ' ' | '\t' | '\r' | '\n' => {
+            if !options.free_spacing { return false }
+            if byte == ' ' { out.push(r"\x20") } else { out.push(text[at - 1..at]) }
+        },
+        _ => {
+            if byte >= 128 || !r"nrtDd\|.-^?*+{}()[]$".contains(text[at - 1..at]) { return false }
+            out.push(text[at - 2..at])
+        },
+    }
+    true
+}
+
+priv fn regex_class(text: str, mut at: u64, options: RegexOptions, depth: u64) -> Option<str> {
+    if depth == 32 { return .None }
+    at += 1
+    let out = "["
+    if at < text.len() && text.byte(at) == '^' {
+        out.push("^")
+        at += 1
+    }
+    let start = at
+    while at < text.len() {
+        match text.byte(at) {
+            ']' => {
+                if at == start { return .None }
+                at += 1
+                out.push("]")
+                return .Some(move out)
+            },
+            '[' => return .None,
+            '-' if at + 1 < text.len() && text.byte(at + 1) == '[' => {
+                if at == start { return .None }
+                at += 1
+                let .Some(excluded) = regex_class(text, mut at, options, depth + 1) else { return .None }
+                if at == text.len() || text.byte(at) != ']' { return .None }
+                at += 1
+                return .Some("[$out]--$excluded]")
+            },
+            '-' if at + 1 < text.len() && text.byte(at + 1) == '-' => {
+                if at != start { return .None }
+                out.push(r"\x2d")
+                at += 1
+            },
+            '&' | '~' => {
+                // These are literal in XPath, even when repeated in a class.
+                out.push(if text.byte(at) == '&' { r"\x26" } else { r"\x7e" })
+                at += 1
+            },
+            '\\' => { if !regex_escape(mut out, text, mut at, options, true) { return .None } },
+            _ => regex_char(mut out, text, mut at),
+        }
+    }
+    .None
+}
+
+// Keep XPath quoting and free-spacing separate from the engine's inline flags.
+priv fn xpath_pattern(text: str, options: RegexOptions) -> Option<str> {
+    let out = ""
+    if options.insensitive { out.push("(?i)") }
+    if options.multiline && !options.quoted { out.push("(?m)") }
+    if options.dot_all && !options.quoted { out.push("(?s)") }
+    let at: u64 = 0
+    let quantifier: u8 = 0
+    while at < text.len() {
+        let byte = text.byte(at)
+        if options.quoted {
+            if byte < 128 && r"\.^$|?*+()[]{}".contains(text[at..at + 1]) { out.push("\\") }
+            regex_char(mut out, text, mut at)
+            continue
+        }
+        if byte == '*' || byte == '+' || byte == '?' || byte == '{' {
+            if quantifier == 2 || (quantifier == 1 && byte != '?') { return .None }
+            quantifier = if quantifier == 1 { 2 } else { 1 }
+        } else {
+            quantifier = if byte == '}' { 1 } else { 0 }
+        }
+        match byte {
+            '[' => {
+                let .Some(class) = regex_class(text, mut at, options, 0) else { return .None }
+                out.push(class)
+            },
+            '\\' => { if !regex_escape(mut out, text, mut at, options, false) { return .None } },
+            '.' if !options.dot_all => {
+                out.push(r"[^\r\n]")
+                at += 1
+            },
+            '(' if at + 1 < text.len() && text.byte(at + 1) == '?' => {
+                if at + 2 >= text.len() || text.byte(at + 2) != ':' { return .None }
+                out.push("(?:")
+                at += 3
+            },
+            ']' => return .None,
+            _ => regex_char(mut out, text, mut at),
+        }
+    }
+    .Some(move out)
+}
+
+priv enum Replacement {
+    Text(str),
+    Capture(str),
+}
+
+priv fn regex_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+priv fn replacement_parts(text: str, quoted: bool) -> Option<Vec<Replacement>> {
+    if quoted { return .Some([.Text(text.clone())]) }
+    let parts: Vec<Replacement> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let byte = text.byte(at)
+        if byte != '\\' && byte != '$' {
+            at += 1
+            continue
+        }
+        if start < at { parts.push(.Text(text[start..at].clone())) }
+        at += 1
+        if at == text.len() { return .None }
+        if byte == '\\' {
+            if text.byte(at) != '\\' && text.byte(at) != '$' { return .None }
+            parts.push(.Text(text[at..at + 1].clone()))
+            at += 1
+        } else {
+            let first = at
+            while at < text.len() && regex_digit(text.byte(at)) { at += 1 }
+            if first == at { return .None }
+            parts.push(.Capture(text[first..at].clone()))
+        }
+        start = at
+    }
+    if start < at { parts.push(.Text(text[start..at].clone())) }
+    .Some(move parts)
+}
+
+priv fn append_capture(mut out: str, digits: str, groups: regex.Captures, input: str) {
+    let group: u64 = 0
+    let at: u64 = 0
+    // A missing single-digit group is empty; excess trailing digits are literal.
+    let limit = std.num.max(groups.len() - 1, 9)
+    while at < digits.len() {
+        let next = group * 10 + (digits.byte(at) - '0').to_u64()
+        if next > limit { break }
+        group = next
+        at += 1
+    }
+    if groups.get(group) is .Some(span) { out.push(input[span.lo..span.hi]) }
+    out.push(digits[at..digits.len()])
+}
+
+priv fn replace_matches(input: semantic.rdf.Literal, pattern: regex.Pike, replacement: str, quoted: bool)
+-> Option<semantic.rdf.Object> {
+    let work = pattern.work()
+    if regex.find_first_bytes(pattern, mut work, "", 0).is_some() { return .None }
+    let .Some(parts) = replacement_parts(replacement, quoted) else { return .None }
+    let out = ""
+    let at: u64 = 0
+    while at < input.lexical.len() {
+        let .Some(groups) = regex.captures_bytes(pattern, mut work, input.lexical, at) else { break }
+        let .Some(span) = groups.get(0) else { return .None }
+        if span.lo == span.hi { return .None }
+        out.push(input.lexical[at..span.lo])
+        for part in parts {
+            match part {
+                .Text(text) => out.push(text),
+                .Capture(digits) => append_capture(mut out, digits, groups, input.lexical),
+            }
+        }
+        at = span.hi
+    }
+    out.push(input.lexical[at..input.lexical.len()])
+    .Some(.Value(semantic.rdf.Literal { lexical: move out, kind: input.kind.clone() }))
+}
+
+priv fn evaluate_regex_call(arguments: Vec<Expression>, replace: bool, bindings: Vec<Option<semantic.rdf.Object>>,
+dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+    let .Some(input) = evaluate_string(arguments[0], bindings, dataset, active) else { return .None }
+    let args: Vec<str> = []
+    for i in 1..arguments.len() {
+        let .Some(.Value(value)) = evaluate_expression(arguments[i], bindings, dataset, active) else { return .None }
+        if value.kind != .Datatype(semantic.rdf.STRING) { return .None }
+        args.push(value.lexical.clone())
+    }
+    let flag_index: u64 = if replace { 2 } else { 1 }
+    let options = if flag_index < args.len() { regex_options(args[flag_index]) } else { regex_options("") }
+    let .Some(options) = options else { return .None }
+    let pattern_text = if options.free_spacing && !options.quoted { strip_regex_spacing(args[0]) } else { args[0].clone() }
+    let .Some(translated) = xpath_pattern(pattern_text, options) else { return .None }
+    let pattern = regex.pike_unicode(translated) catch { regex.Refused { .. } => return .None }
+    if replace { return replace_matches(input, pattern, args[1], options.quoted) }
+    let work = pattern.work()
+    .Some(bool_term(regex.find_first_bytes(pattern, mut work, input.lexical, 0).is_some()))
+}

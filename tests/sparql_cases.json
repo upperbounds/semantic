@@ -46,6 +46,13 @@
     "dawg-langMatches-3", "dawg-langMatches-4", "dawg-langMatches-basic"
   ],
   "ask": ["ask-1", "ask-4", "ask-7", "ask-8"],
+  "regex": [
+    "dawg-regex-001", "dawg-regex-002", "regex-quantifier-optional", "regex-quantifier-zero-or-more",
+    "regex-quantifier-one-or-more", "regex-quantifier-counted-exact", "regex-quantifier-counted-lower-bound",
+    "regex-quantifier-counted-lower-upper-bounds", "regex-dot", "regex-dot-all", "regex-case-insensitive",
+    "regex-no-metacharacters", "regex-no-metacharacters-case-insensitive", "regex-start-end",
+    "regex-start-end-multiline", "regex-char-class-expression", "regex-negative-char-class-expression"
+  ],
   "construct": ["construct-1", "construct-2", "construct-3", "construct-4", "construct-5"],
   "sort": [
     "dawg-sort-1", "dawg-sort-2", "dawg-sort-3", "dawg-sort-4", "dawg-sort-5",
@@ -90,7 +97,7 @@
   "sparql11/functions": [
     "if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty",
     "concat01", "concat02", "concat-empty", "concat-single", "contains01", "starts01", "ends01",
-    "length01", "length01-non-bmp"
+    "length01", "length01-non-bmp", "replace01", "replace02", "replace03", "replace-case-insensitive"
   ],
   "sparql11/exists": ["exists01", "exists02", "exists03", "exists04", "exists05", "exists-graph-variable"],
   "sparql11/negation": [
