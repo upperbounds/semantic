@@ -949,9 +949,86 @@ test "SPARQL REDUCED accepts duplicates through projection, subqueries, and pagi
     assert tsv(select(nested, dataset)) == "?x\n1\n1\n"
 }
 
+test "SPARQL DESCRIBE follows blank-node cycles without following IRIs or incoming edges" {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        :root :edge _:a, :other .
+        _:a :edge _:b .
+        _:b :edge _:a .
+        :other :label "not followed" .
+        :incoming :edge :root .
+        :g { :root :label "named graph" . }
+        """,
+        "",
+    )?
+    let query = parse("BASE <urn:ex:/> PREFIX : <urn:ex:> DESCRIBE :root :root <missing>", "")?
+    let graph = describe(query, dataset)
+    assert is_describe(query)
+    assert graph.len() == 4
+    for triple in graph { assert triple.predicate == "urn:ex:edge" }
+    let turtle = semantic.turtle.serialize(graph)
+    assert turtle.contains("<urn:ex:root> <urn:ex:edge> <urn:ex:other> .")
+    assert !turtle.contains("<urn:ex:incoming>")
+}
+
+test "SPARQL DESCRIBE selects variable targets from named graphs and slices before traversal" {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        :a :label "first" .
+        :b :label "second" .
+        :fixed :label "fixed" .
+        :g { :a :rank 1 . :b :rank 2 . :c :rank 3 . }
+        """,
+        "",
+    )?
+    let query = parse(
+        "PREFIX : <urn:ex:> DESCRIBE :fixed ?s WHERE { GRAPH :g { ?s :rank ?rank } } ORDER BY ?rank OFFSET 1 LIMIT 1",
+        "",
+    )?
+    assert semantic.turtle.serialize(describe(query, dataset)) ==
+        "<urn:ex:fixed> <urn:ex:label> \"fixed\" .\n<urn:ex:b> <urn:ex:label> \"second\" .\n"
+    let skipped = parse("DESCRIBE <urn:ex:fixed> ?s WHERE { ?s <urn:ex:label> ?x } LIMIT 0", "")?
+    assert describe(skipped, dataset).len() == 1
+}
+
+test "SPARQL DESCRIBE star uses in-scope resource bindings, including blank nodes" {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        :root :label "included" .
+        :hidden :label "excluded" .
+        :source :pick [ :label "blank node" ] .
+        """,
+        "",
+    )?
+    let query = parse(
+        """
+        PREFIX : <urn:ex:>
+        DESCRIBE * {
+            { SELECT ?visible { VALUES (?visible ?hidden) { (:root :hidden) } } }
+            :source :pick ?blank .
+            BIND("literal" AS ?text)
+        }
+        """,
+        "",
+    )?
+    let graph = describe(query, dataset)
+    assert graph.len() == 2
+    let turtle = semantic.turtle.serialize(graph)
+    assert turtle.contains("\"included\"") && turtle.contains("\"blank node\"")
+    let trailing = parse("DESCRIBE ?x VALUES ?x { <urn:ex:root> UNDEF }", "")?
+    assert describe(trailing, dataset).len() == 1
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
-        "DESCRIBE ?s WHERE { ?s ?p ?o }",
+        "DESCRIBE WHERE { ?s ?p ?o }",
+        "DESCRIBE * ?s",
+        "DESCRIBE ?s WHERE",
+        "DESCRIBE _:a",
+        "DESCRIBE ?s FROM <urn:remote> WHERE { ?s ?p ?o }",
         "CONSTRUCT WHERE { ?s <urn:p>/<urn:q> ?o }",
         "CONSTRUCT WHERE { ?s ?p ?o OPTIONAL { ?o ?q ?r } }",
         "CONSTRUCT FROM <urn:g> WHERE { ?s ?p ?o }",

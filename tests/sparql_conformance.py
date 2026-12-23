@@ -162,8 +162,9 @@ def check_case(
     binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False, numeric_values=(), graph_result=False,
 ):
     action = manifest.value(case, MF.action)
-    positive_syntax = (case, rdf.RDF.type, MF.PositiveSyntaxTest11) in manifest
-    negative_syntax = (case, rdf.RDF.type, MF.NegativeSyntaxTest11) in manifest
+    types = set(manifest.objects(case, rdf.RDF.type))
+    positive_syntax = bool(types & {MF.PositiveSyntaxTest, MF.PositiveSyntaxTest11})
+    negative_syntax = bool(types & {MF.NegativeSyntaxTest, MF.NegativeSyntaxTest11})
     syntax = positive_syntax or negative_syntax
     query_url = str(action if syntax else manifest.value(action, QT.query))
     source = (suite / query_url.removeprefix(base)).read_text(encoding="utf-8")

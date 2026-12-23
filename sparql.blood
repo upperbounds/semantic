@@ -37,6 +37,7 @@ priv struct Modifiers {
 pub struct Query {
     pub is_ask: bool,
     template: Option<Template>,
+    description: Option<Vec<semantic.rdf.Node>>,
     has_paths: bool,
     columns: Vec<Column>,
     group: Group,
@@ -428,7 +429,7 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     nested.steps = p.steps + 1
     nested.exists_depth = p.exists_depth
     nested.subquery_depth = p.subquery_depth + 1
-    let query = parse_query_body(mut nested, text, depth + 1, false, false)?
+    let query = parse_query_body(mut nested, text, depth + 1, .Select)?
     semantic.turtle.Reader.resume(mut p.reader, nested.reader)
     if !symbol(mut p, text, "}") {
         fail semantic.turtle.error(p.reader, text, "expected '}' after the SELECT subquery")
@@ -444,7 +445,15 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     .Subquery { query: move query, targets: move targets }
 }
 
-/// Reads SELECT, ASK, and CONSTRUCT queries over the local dataset.
+@derive(Copy, Eq)
+priv enum QueryForm {
+    Select,
+    Ask,
+    Construct,
+    Describe,
+}
+
+/// Reads SPARQL queries over the local dataset.
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
     let p = Parser.new(semantic.turtle.Reader.new(base, text)?)
     semantic.turtle.skip(mut p.reader, text)
@@ -454,27 +463,39 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
             fail semantic.turtle.error(p.reader, text, "invalid SPARQL prefix or base declaration")
         }
     }
-    let is_ask = take_keyword(mut p, text, "ASK")
-    let is_construct = !is_ask && take_keyword(mut p, text, "CONSTRUCT")
-    if !is_ask && !is_construct && !take_keyword(mut p, text, "SELECT") {
-        fail semantic.turtle.error(p.reader, text, "only SPARQL SELECT, ASK, and CONSTRUCT queries are supported")
+    let form: QueryForm = if take_keyword(mut p, text, "SELECT") {
+        .Select
+    } else if take_keyword(mut p, text, "ASK") {
+        .Ask
+    } else if take_keyword(mut p, text, "CONSTRUCT") {
+        .Construct
+    } else if take_keyword(mut p, text, "DESCRIBE") {
+        .Describe
+    } else {
+        fail semantic.turtle.error(p.reader, text, "expected a SPARQL SELECT, ASK, CONSTRUCT, or DESCRIBE query")
     }
-    parse_query_body(mut p, text, 0, is_ask, is_construct)?
+    parse_query_body(mut p, text, 0, form)?
 }
 
-priv fn parse_query_body(mut p: Parser, text: str, depth: u64, is_ask: bool, is_construct: bool)
+priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
 -> Query fails { semantic.turtle.ParseError } {
-    let is_select = !is_ask && !is_construct
+    let is_select = form == .Select
+    let is_describe = form == .Describe
     let construct_pattern: (Option<Template>, Option<Group>) =
-        if is_construct { parse_construct(mut p, text)? } else { (.None, .None) }
+        if form == .Construct { parse_construct(mut p, text)? } else { (.None, .None) }
     let (template, shorthand_group) = move construct_pattern
     let distinct = is_select && take_keyword(mut p, text, "DISTINCT")
     // REDUCED permits retaining every duplicate.
     let _ = is_select && !distinct && take_keyword(mut p, text, "REDUCED")
-    let wildcard = is_select && semantic.turtle.consume(mut p.reader, text, '*')
+    let wildcard = (is_select || is_describe) && semantic.turtle.consume(mut p.reader, text, '*')
     let columns: Vec<Column> = []
     let projections: Vec<Assignment> = []
     semantic.turtle.skip(mut p.reader, text)
+    let description: Option<Vec<semantic.rdf.Node>> = if is_describe {
+        if wildcard { .Some([]) } else { .Some(describe_targets(mut p, text, mut columns)?) }
+    } else {
+        .None
+    }
     if is_select && !wildcard {
         while true {
             if is_variable(p, text) {
@@ -498,8 +519,12 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, is_ask: bool, is_
     let group = if shorthand_group is .Some(pattern) {
         move pattern
     } else {
-        let _ = take_keyword(mut p, text, "WHERE")
-        graph_group(mut p, text, depth)?
+        let has_where = take_keyword(mut p, text, "WHERE")
+        if is_describe && !has_where && semantic.turtle.peek(p.reader, text) != '{' {
+            Group { steps: [], filters: [] }
+        } else {
+            graph_group(mut p, text, depth)?
+        }
     }
     semantic.turtle.skip(mut p.reader, text)
     let (keys, key_assignments) = group_keys(mut p, text)?
@@ -523,8 +548,9 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, is_ask: bool, is_
     }
     let grouped = !keys.is_empty() || !p.aggregates.is_empty()
     if grouped || !projections.is_empty() {
-        if wildcard { fail semantic.turtle.error(p.reader, text, "SELECT * is not allowed in grouped queries") }
-        validate_select(p, text, keys, projections, columns, modifiers.order, trailing_values, grouped)?
+        if is_select && wildcard { fail semantic.turtle.error(p.reader, text, "SELECT * is not allowed in grouped queries") }
+        validate_select(p, text, keys, projections, if is_describe { [] } else { columns.clone() },
+            modifiers.order, trailing_values, grouped)?
     }
     let grouping: Option<Grouping> = if grouped {
         .Some(Grouping {
@@ -542,7 +568,8 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, is_ask: bool, is_
         }
     }
     Query {
-        is_ask, template: move template, has_paths: p.has_paths, columns: move columns, group: move group, slots: p.slots, distinct,
+        is_ask: form == .Ask, template: move template, description: move description,
+        has_paths: p.has_paths, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
         projections: move projections, trailing_values: move trailing_values,
     }

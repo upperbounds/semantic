@@ -1,0 +1,75 @@
+namespace semantic.sparql
+
+priv fn describe_target_end(p: Parser, text: str) -> bool {
+    if p.reader.at == text.len() || semantic.turtle.peek(p.reader, text) == '{' { return true }
+    for word in ["WHERE", "FROM", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "VALUES"] {
+        if semantic.turtle.query_keyword(p.reader, text, word) { return true }
+    }
+    false
+}
+
+priv fn describe_targets(mut p: Parser, text: str, mut columns: Vec<Column>) -> Vec<semantic.rdf.Node>
+fails { semantic.turtle.ParseError } {
+    let resources: Vec<semantic.rdf.Node> = []
+    while !describe_target_end(p, text) {
+        if is_variable(p, text) {
+            columns.push(variable(mut p, text)?)
+        } else {
+            resources.push(.Iri(semantic.turtle.read_iri(mut p.reader, text)?))
+        }
+        semantic.turtle.skip(mut p.reader, text)
+    }
+    if resources.is_empty() && columns.is_empty() {
+        fail semantic.turtle.error(p.reader, text, "DESCRIBE expects an IRI, a variable, or '*'")
+    }
+    move resources
+}
+
+/// Reports whether the query describes resources.
+pub fn is_describe(query: Query) -> bool { query.description.is_some() }
+
+/// Describes resources using outgoing triples and blank-node links in the default graph.
+pub fn describe(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> {
+    let .Some(explicit) = query.description else { return [] }
+    let visited: Set<semantic.rdf.Node> = Set.new()
+    let pending: Vec<semantic.rdf.Node> = []
+    for node in explicit {
+        if visited.insert(node.clone()) { pending.push(node.clone()) }
+    }
+    if !query.columns.is_empty() && query.modifiers.limit != 0 {
+        let index = index_dataset(dataset, query.has_paths)
+        for row in select_rows(query, index, index.default_graph) {
+            for value in row {
+                if value is .Some(.Resource(node)) && visited.insert(node.clone()) {
+                    pending.push(node.clone())
+                }
+            }
+        }
+    }
+    if pending.is_empty() { return [] }
+
+    let graph = dataset.default_graph
+    let outgoing: Map<semantic.rdf.Node, Vec<u64>> = Map.new()
+    for i in 0..graph.len() {
+        let subject = outgoing.ensure(graph[i].subject.clone(), [])
+        outgoing.push_at(subject, i)
+    }
+    let seen: Set<semantic.rdf.Triple> = Set.new()
+    let result: Vec<semantic.rdf.Triple> = []
+    let at: u64 = 0
+    while at < pending.len() {
+        if outgoing.get_view(pending[at]) is .Some(edges) {
+            for i in 0..edges.len() {
+                let triple = graph[edges[i]]
+                if seen.insert(triple.clone()) {
+                    if triple.object is .Resource(node) && node is .Blank(_) && visited.insert(node.clone()) {
+                        pending.push(node.clone())
+                    }
+                    result.push(triple.clone())
+                }
+            }
+        }
+        at += 1
+    }
+    move result
+}

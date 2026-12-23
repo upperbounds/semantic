@@ -90,6 +90,7 @@ The query engine supports:
 - `SELECT` with variables, computed columns `(expression AS ?alias)`, or `*`
 - `ASK` for a boolean answer, printed as `true` or `false`
 - `CONSTRUCT { ... } WHERE { ... }` and the `CONSTRUCT WHERE { ... }` shorthand to write a new RDF graph as Turtle
+- `DESCRIBE` to inspect IRIs or resources selected by query variables, returning Turtle
 - Nested `SELECT` queries, with their own projection, sorting, and pagination
 - `DISTINCT` and `REDUCED`
 - `PREFIX` and `BASE` declarations
@@ -145,6 +146,10 @@ WHERE { ?person ex:name ?name }
 
 When the template and match are the same basic triple pattern, use `CONSTRUCT WHERE { ?person ex:name ?name }`. Filters, property paths, and other graph patterns require the explicit form.
 
+`DESCRIBE <https://example.com/alice>` returns outgoing triples for Alice from the default graph. It follows blank-node objects recursively, visits each resource once, and emits each triple once. It does not follow IRI objects or include incoming triples.
+
+Use `DESCRIBE ?person WHERE { ... }` to describe selected resources, or `DESCRIBE *` to use all in-scope variables. Literals and unbound variables are ignored. `WHERE` can select targets from named graphs; the description itself still comes from the default graph. Sorting and pagination apply to solutions that supply variable targets. Explicit IRIs are included even when there are no solutions on the selected page.
+
 Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` expressions can reuse an earlier alias in the same clause. A failed expression leaves its column blank and keeps the row. Aliases are assigned after `HAVING` and trailing `VALUES`, so `ORDER BY` can use them. Grouped expressions can combine aggregates, grouping keys, earlier aliases, and variables from trailing `VALUES`. `DATATYPE(?value)` returns a literal's datatype IRI, including `rdf:langString` for a language-tagged string.
 
 `COALESCE(?label, "(unlabeled)")` returns the first argument that evaluates successfully. `IF(?price > 10, "high", "low")` evaluates only the selected branch. An error in the `IF` condition propagates; `COALESCE` returns an error when no argument succeeds.
@@ -194,7 +199,7 @@ Use `GROUP BY (DATATYPE(?value) AS ?type)` to group by datatype. A key alias is 
 
 `HAVING` can use aggregates and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can use grouping variables, aggregates, aggregate aliases, and trailing `VALUES` variables.
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `SERVICE`, `FROM`, and `DESCRIBE` are unsupported. Supply the dataset as a local file.
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `SERVICE` and `FROM` are unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 

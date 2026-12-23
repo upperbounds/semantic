@@ -49,6 +49,7 @@
   ],
   "ask": ["ask-1", "ask-4", "ask-7", "ask-8"],
   "reduced": ["reduced-1", "reduced-2"],
+  "syntax-sparql2": ["syntax-form-describe01", "syntax-form-describe02"],
   "regex": [
     "dawg-regex-001", "dawg-regex-002", "regex-quantifier-optional", "regex-quantifier-zero-or-more",
     "regex-quantifier-one-or-more", "regex-quantifier-counted-exact", "regex-quantifier-counted-lower-bound",
