@@ -1,0 +1,235 @@
+namespace semantic.reasoner
+
+pub struct Error {
+    pub message: str,
+}
+
+@derive(Eq, Hash)
+priv struct Fact {
+    terms: [semantic.rdf.Object; 3],
+}
+
+priv enum Slot {
+    Constant(semantic.rdf.Object),
+    Variable(u64),
+}
+
+priv struct Pattern {
+    slots: [Slot; 3],
+}
+
+priv struct Rule {
+    premise: Vec<Pattern>,
+    conclusion: Vec<Pattern>,
+    variables: u64,
+}
+
+priv struct Facts {
+    ordered: Vec<Fact>,
+    seen: Set<Fact>,
+    by_predicate: Map<semantic.rdf.Object, Vec<u64>>,
+}
+
+priv fn constant(term: semantic.n3.Term) -> semantic.rdf.Object fails { Error } {
+    match term {
+        .Resource(node) => .Resource(node.clone()),
+        .Literal(literal) => .Value(literal.clone()),
+        .Variable(name) => fail Error { message: "variable '?$name' outside a rule" },
+        .Collection(_) => fail Error { message: "N3 collections are not supported by inference" },
+        .Formula(_) => fail Error { message: "quoted formulas are supported only as rule premises and conclusions" },
+    }
+}
+
+priv fn check_builtin(iri: str) fails { Error } {
+    if iri.starts_with("http://www.w3.org/2000/10/swap/") {
+        fail Error { message: "inference does not evaluate N3 built-ins or nested rules: <$iri>" }
+    }
+}
+
+priv fn variable(mut variables: Map<str, u64>, name: str, conclusion: bool) -> Slot fails { Error } {
+    if conclusion {
+        let .Some(index) = variables.lookup_str(name) else {
+            fail Error { message: "conclusion variable '$name' does not occur in the premise" }
+        }
+        return .Variable(index)
+    }
+    let index = variables.len()
+    let slot = variables.ensure_str(name, index)
+    // No entries are removed, so the insertion index is also the variable slot.
+    .Variable(slot)
+}
+
+priv fn compile_slot(mut variables: Map<str, u64>, term: semantic.n3.Term, conclusion: bool)
+-> Slot fails { Error } {
+    match term {
+        .Variable(name) => variable(mut variables, "?$name", conclusion)?,
+        .Resource(.Blank(label)) => {
+            if conclusion { fail Error { message: "rule conclusions cannot create fresh blank nodes" } }
+            variable(mut variables, "_:$label", false)?
+        },
+        _ => .Constant(constant(term)?),
+    }
+}
+
+priv fn compile_patterns(mut variables: Map<str, u64>, statements: Vec<semantic.n3.Statement>, conclusion: bool)
+-> Vec<Pattern> fails { Error } {
+    let patterns: Vec<Pattern> = []
+    for statement in statements {
+        let .Triple { subject, predicate, object } = statement else {
+            fail Error { message: "rule formulas must contain triples only" }
+        }
+        if predicate is .Resource(.Iri(iri)) { check_builtin(iri)? }
+        patterns.push(Pattern {
+            slots: [
+                compile_slot(mut variables, subject, conclusion)?,
+                compile_slot(mut variables, predicate, conclusion)?,
+                compile_slot(mut variables, object, conclusion)?,
+            ],
+        })
+    }
+    move patterns
+}
+
+priv fn compile_rule(premise: semantic.n3.Term, conclusion: semantic.n3.Term) -> Rule fails { Error } {
+    let .Formula(body) = premise else { fail Error { message: "a forward rule requires a quoted premise formula" } }
+    let .Formula(head) = conclusion else { fail Error { message: "a forward rule requires a quoted conclusion formula" } }
+    if body.len() > 256 { fail Error { message: "rule premise exceeds 256 triples" } }
+    let variables: Map<str, u64> = Map.new()
+    let premises = compile_patterns(mut variables, body, false)?
+    let conclusions = compile_patterns(mut variables, head, true)?
+    Rule { premise: move premises, conclusion: move conclusions, variables: variables.len() }
+}
+
+priv fn insert(mut facts: Facts, move fact: Fact) {
+    if facts.seen.insert(fact.clone()) {
+        let index = facts.by_predicate.ensure(fact.terms[1].clone(), [])
+        facts.by_predicate.push_at(index, facts.ordered.len())
+        facts.ordered.push(move fact)
+    }
+}
+
+priv fn bound(slot: Slot, bindings: Vec<Option<semantic.rdf.Object>>) -> Option<semantic.rdf.Object> {
+    match slot {
+        .Constant(term) => .Some(term.clone()),
+        .Variable(index) => bindings[index].clone(),
+    }
+}
+
+priv fn match_pattern(pattern: Pattern, fact: Fact, mut bindings: Vec<Option<semantic.rdf.Object>>,
+mut added: Vec<u64>) -> bool {
+    for i in 0..3 {
+        let term = fact.terms[i]
+        match pattern.slots[i] {
+            .Constant(expected) => if expected != term { return false },
+            .Variable(slot) => {
+                if bindings[slot] is .Some(expected) {
+                    if expected != term { return false }
+                } else {
+                    bindings[slot] = .Some(term.clone())
+                    added.push(slot)
+                }
+            },
+        }
+    }
+    true
+}
+
+priv fn conclude(mut pending: Set<Fact>, facts: Facts, rule: Rule, bindings: Vec<Option<semantic.rdf.Object>>)
+fails { Error } {
+    // Compilation ensures every conclusion slot was bound by a premise.
+    for pattern in rule.conclusion {
+        if bound(pattern.slots[0], bindings) is .Some(subject) &&
+            bound(pattern.slots[1], bindings) is .Some(predicate) &&
+            bound(pattern.slots[2], bindings) is .Some(object) {
+            if predicate is .Resource(.Iri(iri)) { check_builtin(iri)? }
+            let fact = Fact { terms: [move subject, move predicate, move object] }
+            if !facts.seen.contains(fact) { let _ = pending.insert(move fact) }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Search {
+    depth: u64,
+    frontier: u64,
+    used_new_fact: bool,
+}
+
+priv fn match_rule(mut pending: Set<Fact>, facts: Facts, rule: Rule, mut bindings: Vec<Option<semantic.rdf.Object>>,
+search: Search) fails { Error } {
+    if search.depth == rule.premise.len() {
+        if search.used_new_fact { conclude(mut pending, facts, rule, bindings)? }
+        return
+    }
+    let pattern = rule.premise[search.depth]
+    let candidates: Option<view Vec<u64>> = if bound(pattern.slots[1], bindings) is .Some(predicate) {
+        let .Some(indices) = facts.by_predicate.get_view(predicate) else { return }
+        .Some(indices)
+    } else {
+        .None
+    }
+    let count = if candidates is .Some(indices) { indices.len() } else { facts.ordered.len() }
+    let added: Vec<u64> = []
+    for i in 0..count {
+        let index = if candidates is .Some(indices) { indices[i] } else { i }
+        let used_new_fact = search.used_new_fact || index >= search.frontier
+        if !used_new_fact && search.depth + 1 == rule.premise.len() { continue }
+        if match_pattern(pattern, facts.ordered[index], mut bindings, mut added) {
+            match_rule(mut pending, facts, rule, mut bindings, Search { depth: search.depth + 1, frontier: search.frontier, used_new_fact })?
+        }
+        for slot in added { bindings[slot] = .None }
+        added.clear()
+    }
+}
+
+priv fn term(value: semantic.rdf.Object) -> semantic.n3.Term {
+    match value {
+        .Resource(node) => .Resource(node.clone()),
+        .Value(literal) => .Literal(literal.clone()),
+    }
+}
+
+/// Computes new facts for range-restricted, forward N3 rules. Rule firings use
+/// only existing terms; built-ins, quoted facts, and fresh existentials are unsupported.
+pub fn infer(document: semantic.n3.Document) -> semantic.n3.Document fails { Error } {
+    let facts = Facts { ordered: [], seen: Set.new(), by_predicate: Map.new() }
+    let rules: Vec<Rule> = []
+    for statement in document.statements {
+        let .Triple { subject, predicate, object } = statement else {
+            fail Error { message: "inference expects asserted triples or forward rules" }
+        }
+        if predicate is .Resource(.Iri(iri)) && iri == semantic.n3.IMPLIES {
+            rules.push(compile_rule(subject, object)?)
+        } else {
+            if predicate is .Resource(.Iri(iri)) {
+                if iri == semantic.n3.IMPLIED_BY {
+                    fail Error { message: "backward N3 implications are not supported by forward inference" }
+                }
+                check_builtin(iri)?
+            }
+            insert(mut facts, Fact { terms: [constant(subject)?, constant(predicate)?, constant(object)?] })
+        }
+    }
+    let asserted = facts.ordered.len()
+    let frontier: u64 = 0
+    let first = true
+    while true {
+        let pending: Set<Fact> = Set.new()
+        for rule in rules {
+            let bindings: Vec<Option<semantic.rdf.Object>> = []
+            for i in 0..rule.variables { bindings.push(.None) }
+            let search = Search { depth: 0, frontier, used_new_fact: first && rule.premise.is_empty() }
+            match_rule(mut pending, facts, rule, mut bindings, search)?
+        }
+        if pending.is_empty() { break }
+        frontier = facts.ordered.len()
+        for fact in pending.items_view() { insert(mut facts, fact.clone()) }
+        first = false
+    }
+    let inferred: Vec<semantic.n3.Statement> = []
+    for i in asserted..facts.ordered.len() {
+        let fact = facts.ordered[i]
+        inferred.push(.Triple { subject: term(fact.terms[0]), predicate: term(fact.terms[1]), object: term(fact.terms[2]) })
+    }
+    semantic.n3.Document { statements: move inferred }
+}

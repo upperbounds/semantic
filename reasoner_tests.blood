@@ -1,0 +1,47 @@
+namespace semantic.reasoner
+
+test "N3 inference joins premises, chains rules, and emits each new fact once" {
+    let input = "@prefix : <urn:ex:> . :a :parent :b . :b :parent :c . :c :parent :d . :a :ancestor :b .\n{ ?x :parent ?y } => { ?x :ancestor ?y } .\n{ ?x :ancestor ?y . ?y :parent ?z } => { ?x :ancestor ?z } ."
+    let derived = infer(semantic.n3.parse(input, "")?)?
+    let expected = semantic.trig.parse(
+        "@prefix : <urn:ex:> . :b :ancestor :c, :d . :c :ancestor :d . :a :ancestor :c, :d .",
+        "",
+    )?
+    assert derived.statements.len() == 5
+    assert semantic.compare.isomorphic(semantic.n3.to_rdf(derived)?, expected)
+}
+
+test "N3 inference supports empty premises, predicate variables, and repeated variables" {
+    let input = "@prefix : <urn:ex:> . {} => { :a :relation :a ; :other :b } .\n{ ?x ?p ?x } => { ?x :reflexivePredicate ?p } ."
+    let derived = infer(semantic.n3.parse(input, "")?)?
+    let expected = semantic.trig.parse(
+        "@prefix : <urn:ex:> . :a :relation :a ; :other :b ; :reflexivePredicate :relation .",
+        "",
+    )?
+    assert semantic.compare.isomorphic(semantic.n3.to_rdf(derived)?, expected)
+}
+
+test "N3 premise blank nodes match existing terms under one shared binding" {
+    let input = "@prefix : <urn:ex:> . :a :link :b . :c :link :d . :b :value \"known\" .\n{ ?s :link _:item . _:item :value ?v } => { ?s :observed ?v } ."
+    let derived = infer(semantic.n3.parse(input, "")?)?
+    let expected = semantic.trig.parse("<urn:ex:a> <urn:ex:observed> \"known\" .", "")?
+    assert semantic.compare.isomorphic(semantic.n3.to_rdf(derived)?, expected)
+}
+
+test "N3 inference rejects fresh or unbound conclusions, backward rules, and built-ins" {
+    let cases = [
+        ["{ ?s <urn:p> ?o } => { ?s <urn:q> ?new } .", "does not occur in the premise"],
+        ["{ ?s <urn:p> ?o } => { ?s <urn:q> [] } .", "fresh blank nodes"],
+        ["{ ?s <urn:p> ?o } <= { ?s <urn:q> ?o } .", "backward N3 implications"],
+        ["{ ?s <http://www.w3.org/2000/10/swap/log#semantics> ?o } => { ?s <urn:q> ?o } .", "does not evaluate N3 built-ins"],
+        ["<urn:a> <urn:p> <http://www.w3.org/2000/10/swap/log#semantics> . { ?s <urn:p> ?iri } => { ?s ?iri <urn:a> } .", "does not evaluate N3 built-ins"],
+    ]
+    for item in cases {
+        let document = semantic.n3.parse(item[0], "")?
+        let message = try {
+            let _ = infer(document)?
+            ""
+        } catch { Error { message } => message.clone() }
+        assert message.contains(item[1])
+    }
+}

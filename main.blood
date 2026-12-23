@@ -1,6 +1,6 @@
 namespace semantic
 
-priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\n"
+priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n       semantic infer [--base IRI] FILE.n3\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\nInfer writes newly derived facts only.\n"
 
 priv fn file_base(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let absolute = std.sys.Fs.resolve(path)?
@@ -158,6 +158,35 @@ priv fn validate_or_convert(args: Vec<str>, convert: bool) -> u8 needs { std.sys
     if convert { write_dataset(dataset, args[2], path) } else { 0 }
 }
 
+priv fn infer_file(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let with_base = args.len() == 4 && args[1] == "--base" && !args[2].is_empty()
+    if args.len() != 2 && !with_base {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let path = if with_base { args[3] } else { args[1] }
+    if !path.ends_with(".n3") {
+        std.sys.Stdio.eprintln("infer requires an .n3 input")
+        return 2
+    }
+    let base: Option<str> = if with_base { .Some(args[2].clone()) } else { .None }
+    let .Some(document) = read_n3(path, base) else { return 1 }
+    try {
+        let inferred = semantic.reasoner.infer(document)?
+        std.sys.Stdio.write_out(semantic.n3.serialize(inferred))?
+        0
+    } catch {
+        semantic.reasoner.Error { message } => {
+            std.sys.Stdio.eprintln("$path: $message")
+            1
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("$path: I/O error writing output")
+            1
+        },
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -167,6 +196,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         } catch { std.sys.IoError { .. } => 1 }
     }
     if args.len() >= 2 && args[0] == "validate" { return validate_or_convert(args, false) }
+    if args.len() >= 1 && args[0] == "infer" { return infer_file(args) }
     if args.len() >= 4 && args[1] == "--to" && valid_target(args[2]) {
         if args[0] == "convert" { return validate_or_convert(args, true) }
         if args[0] == "merge" {

@@ -9,33 +9,12 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from conformance_support import checkout, command
+
 SUITE_URL = "https://github.com/w3c/json-ld-api.git"
 SUITE_REVISION = "fd4f7eb41f679fb73a54923143c473c3a1d06093"
 POLICY = Path(__file__).with_name("jsonld_cases.json")
 PROJECT = POLICY.parent.parent
-
-
-def command(*args):
-    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=30)
-
-
-def checkout(path, workspace):
-    if path is None:
-        path = workspace / "suite"
-        path.mkdir()
-        subprocess.run(["git", "-C", path, "init", "--quiet"], check=True)
-        subprocess.run(
-            ["git", "-C", path, "fetch", "--quiet", "--depth", "1", SUITE_URL, SUITE_REVISION],
-            check=True,
-        )
-        subprocess.run(["git", "-C", path, "checkout", "--quiet", "--detach", "FETCH_HEAD"], check=True)
-    revision = command("git", "-C", path, "rev-parse", "HEAD").stdout.strip()
-    if revision != SUITE_REVISION:
-        raise ValueError(f"{path} must be checked out at {SUITE_REVISION}")
-    changes = command("git", "-C", path, "status", "--porcelain", "--untracked-files=no", "--", "tests")
-    if changes.returncode != 0 or changes.stdout:
-        raise ValueError(f"{path}/tests has changes")
-    return path / "tests"
 
 
 def load_policy():
@@ -119,7 +98,7 @@ def main():
         policy = load_policy()
         with TemporaryDirectory(prefix="semantic-jsonld-") as temp:
             workspace = Path(temp)
-            suite = checkout(args.suite, workspace)
+            suite = checkout(args.suite, workspace, SUITE_URL, SUITE_REVISION)
             manifest = json.loads((suite / "toRdf-manifest.jsonld").read_text(encoding="utf-8"))
             case_ids = {case["@id"].removeprefix("#") for case in manifest["sequence"]}
             if policy.keys() - case_ids:

@@ -25,8 +25,8 @@ pub struct NotRdf {
 }
 
 priv const RDF: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
-priv const IMPLIES: str = "http://www.w3.org/2000/10/swap/log#implies"
-priv const IMPLIED_BY: str = "http://www.w3.org/2000/10/swap/log#impliedBy"
+pub const IMPLIES: str = "http://www.w3.org/2000/10/swap/log#implies"
+pub const IMPLIED_BY: str = "http://www.w3.org/2000/10/swap/log#impliedBy"
 priv const SAME_AS: str = "http://www.w3.org/2002/07/owl#sameAs"
 
 priv fn iri(value: str) -> Term { .Resource(.Iri(value.clone())) }
