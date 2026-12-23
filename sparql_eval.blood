@@ -102,6 +102,20 @@ priv fn merge(left: Vec<Option<semantic.rdf.Object>>, right: Vec<Option<semantic
     .Some(move merged)
 }
 
+priv fn minus_match(left: Vec<Option<semantic.rdf.Object>>, right: Vec<Option<semantic.rdf.Object>>,
+seed: Vec<Option<semantic.rdf.Object>>) -> bool {
+    let shared = false
+    for i in 0..left.len() {
+        // Bindings supplied by EXISTS act as constants, not as shared variables.
+        if seed[i].is_some() { continue }
+        if left[i] is .Some(a) && right[i] is .Some(b) {
+            if a != b { return false }
+            shared = true
+        }
+    }
+    shared
+}
+
 priv fn join(left: Vec<Vec<Option<semantic.rdf.Object>>>, right: Vec<Vec<Option<semantic.rdf.Object>>>,
 conditions: Vec<Expression>, optional: bool, dataset: DatasetIndex, active: GraphIndex) -> Vec<Vec<Option<semantic.rdf.Object>>> {
     let rows: Vec<Vec<Option<semantic.rdf.Object>>> = []
@@ -199,6 +213,10 @@ apply_filters: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
                 // Subgroups on the right still evaluate independently.
                 let right = evaluate_group(dataset, active, nested, empty, false)
                 rows = join(rows, right, nested.filters, true, dataset, active)
+            },
+            .Minus(nested) => {
+                let right = evaluate_group(dataset, active, nested, empty, true)
+                rows.retain { row => !(right.any { other => minus_match(row, other, empty) }) }
             },
         }
         at += 1

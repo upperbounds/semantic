@@ -668,6 +668,34 @@ test "SPARQL subquery expressions and paths use the active named graph" {
     assert tsv(select(query, dataset)) == "?x\t?marked\n<urn:ex:c>\t\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>\n"
 }
 
+test "SPARQL MINUS requires a shared bound variable and agreement on every shared binding" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT * {
+            VALUES (?x ?y) { (1 2) (1 3) (1 3) (UNDEF 2) (UNDEF 3) (1.0 3) }
+            MINUS { VALUES (?x ?y ?local) { (1 2 9) (UNDEF UNDEF 9) } }
+        }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?x\t?y\n1\t3\n1\t3\n\t3\n1.0\t3\n"
+}
+
+test "SPARQL MINUS and NOT EXISTS differ when the right side refers to a left binding" {
+    let dataset = semantic.trig.parse("", "")?
+    let minus = parse("ASK { VALUES ?x { 1 } MINUS { FILTER(?x = 1) } }", "")?
+    let not_exists = parse("ASK { VALUES ?x { 1 } FILTER NOT EXISTS { FILTER(?x = 1) } }", "")?
+    let nested = parse("ASK { VALUES ?x { 1 } FILTER EXISTS { MINUS { FILTER(?x = 1) } } }", "")?
+    assert ask(minus, dataset) && !ask(not_exists, dataset) && ask(nested, dataset)
+}
+
+test "SPARQL MINUS right-hand variables can be bound later in the outer group" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse("SELECT * { VALUES ?x { 1 } MINUS { VALUES ?y { 2 } } BIND(3 AS ?y) }", "")?
+    assert tsv(select(query, dataset)) == "?x\t?y\n1\t3\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "DESCRIBE ?s WHERE { ?s ?p ?o }",
@@ -676,6 +704,8 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT * { SELECT ?s { ?s ?p ?o } ?s ?p ?o }",
         "SELECT * { ?s ?p ?o . SELECT ?s {} }",
         "SELECT * { { SELECT ?s FROM <urn:g> {} } }",
+        "SELECT * { ?s ?p ?o MINUS ?s ?p ?o }",
+        "SELECT * { ?s ?p ?o MINUS { ?s ?p ?o }",
         "CONSTRUCT { ?s (<urn:p>) ?o } WHERE { ?s ?p ?o }",
         "CONSTRUCT { ?s <urn:p>/<urn:q> ?o } WHERE { ?s ?p ?o }",
         "CONSTRUCT { GRAPH <urn:g> { ?s ?p ?o } } WHERE { ?s ?p ?o }",

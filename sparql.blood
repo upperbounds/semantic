@@ -10,6 +10,7 @@ priv enum Step {
     Bind { expression: Expression, target: u64 },
     Named { name: semantic.matching.Slot, group: Group },
     Optional(Group),
+    Minus(Group),
 }
 
 priv struct Group {
@@ -204,13 +205,6 @@ priv fn verb(mut p: Parser, text: str) -> Verb fails { semantic.turtle.ParseErro
     .Path(move path)
 }
 
-priv fn unsupported(p: Parser, text: str) -> Option<str> {
-    for word in ["MINUS", "SERVICE"] {
-        if semantic.turtle.query_keyword(p.reader, text, word) { return .Some(word.clone()) }
-    }
-    .None
-}
-
 priv fn next_group(mut p: Parser) -> u64 {
     let group = p.next_group
     p.next_group += 1
@@ -225,7 +219,9 @@ priv fn pattern_end(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "UNION") ||
         semantic.turtle.query_keyword(p.reader, text, "VALUES") ||
         semantic.turtle.query_keyword(p.reader, text, "BIND") ||
-        semantic.turtle.query_keyword(p.reader, text, "FILTER") || unsupported(p, text).is_some()
+        semantic.turtle.query_keyword(p.reader, text, "FILTER") ||
+        semantic.turtle.query_keyword(p.reader, text, "MINUS") ||
+        semantic.turtle.query_keyword(p.reader, text, "SERVICE")
 }
 
 priv fn properties(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64,
@@ -308,8 +304,8 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
     let steps: Vec<Step> = []
     let filters: Vec<Expression> = []
     while !semantic.turtle.consume(mut p.reader, text, '}') {
-        if unsupported(p, text) is .Some(keyword) {
-            fail semantic.turtle.error(p.reader, text, "unsupported SPARQL construct '$keyword'")
+        if semantic.turtle.query_keyword(p.reader, text, "SERVICE") {
+            fail semantic.turtle.error(p.reader, text, "unsupported SPARQL construct 'SERVICE'")
         }
         if take_keyword(mut p, text, "GRAPH") {
             let name = iri_or_variable(mut p, text)?
@@ -320,6 +316,13 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
             group = next_group(mut p)
         } else if take_keyword(mut p, text, "OPTIONAL") {
             steps.push(.Optional(graph_group(mut p, text, depth + 1)?))
+            p.steps += 1
+            group = next_group(mut p)
+        } else if take_keyword(mut p, text, "MINUS") {
+            // Right-hand variables may match left-hand slots but do not enter outer scope.
+            let visible = p.visible.clone()
+            steps.push(.Minus(graph_group(mut p, text, depth + 1)?))
+            p.visible = move visible
             p.steps += 1
             group = next_group(mut p)
         } else if take_keyword(mut p, text, "FILTER") {

@@ -89,7 +89,11 @@
   "sparql11/grouping": ["group01", "group05", "group06"],
   "sparql11/functions": ["if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty"],
   "sparql11/exists": ["exists01", "exists02", "exists03", "exists04", "exists05", "exists-graph-variable"],
-  "sparql11/negation": ["exists-01", "exists-02"],
+  "sparql11/negation": [
+    "exists-01", "exists-02", "subset-by-exclusion-nex-1", "subset-by-exclusion-minus-1",
+    "temporal-proximity-by-exclusion-nex-1", "subset-01", "subset-02", "set-equals-1", "subset-03",
+    {"id": "full-minuend", "ordered": true}, {"id": "partial-minuend", "ordered": true}, "graph-minus"
+  ],
   "sparql11/property-path": [
     "pp01", "pp02", "pp03", "pp06", "pp07", "pp08", "pp09", "pp10", "pp11", "pp12",
     {"id": "pp14", "ordered": true}, {"id": "pp16", "ordered": true},

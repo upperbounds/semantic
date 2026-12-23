@@ -101,6 +101,7 @@ The query engine supports:
 - `BIND(expression AS ?variable)` using the same expressions as `FILTER`
 - `OPTIONAL` groups and group-scoped `FILTER` expressions
 - `EXISTS` and `NOT EXISTS` tests correlated with the current solution and graph
+- `MINUS` to subtract compatible solutions that share at least one bound variable
 - `BOUND`, `DATATYPE`, `LANG`, `LANGMATCHES`, `STR`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
 - Numeric `+`, `-`, `*`, and `/`, including unary signs
 - `GROUP BY` variable and computed keys, `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` projections, and group filters with `HAVING`
@@ -143,6 +144,8 @@ Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` ex
 
 Use `FILTER LANGMATCHES(LANG(?label), "en")` to match `en` and its regional variants, and `STR(?label)` to extract the literal's text. Use `FILTER NOT EXISTS { ?person ex:email ?email }` to find people without an email. A path such as `?person ex:knows+ ?contact` follows one or more edges in the active graph and returns each reachable endpoint once per starting node.
 
+`?person a ex:Subscriber MINUS { ?person ex:status ex:Cancelled }` excludes cancelled subscribers. `MINUS` evaluates its right-hand group independently. It removes a solution only if the two sides share a bound variable and agree on every variable bound on both sides.
+
 To match alternatives, use `{ ?person ex:email ?contact } UNION { ?person ex:username ?contact }`. Filters inside a branch apply only to that branch. If two branches produce the same row, both rows are returned unless you use `DISTINCT`.
 
 Use `VALUES ?person { ex:alice ex:bob }` for a single column, or `VALUES (?person ?email) { (ex:alice UNDEF) (ex:bob <mailto:bob@example.com>) }` for tuples. `UNDEF` leaves a variable unbound in that row and doesn't overwrite an existing binding. A trailing `VALUES` clause joins with the results of `WHERE` before sorting, deduplication, and pagination.
@@ -172,7 +175,7 @@ Use `GROUP BY (DATATYPE(?value) AS ?type)` to group by datatype. A key alias is 
 
 `HAVING` can use `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can reference grouping variables, aggregate aliases, and trailing `VALUES` variables. Other aggregates are unsupported.
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `MINUS`, `SERVICE`, `FROM`, the `CONSTRUCT WHERE` shorthand, and `DESCRIBE` are unsupported. Supply the dataset as a local file.
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. Date/time comparisons and other functions are outside this subset. `SERVICE`, `FROM`, the `CONSTRUCT WHERE` shorthand, and `DESCRIBE` are unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 
