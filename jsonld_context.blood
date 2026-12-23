@@ -4,8 +4,15 @@ pub struct Definition {
     pub id: str,
     pub coercion: Option<str>,
     pub language: Option<Option<str>>,
-    pub list: bool,
+    pub container: Container,
     pub prefix: bool,
+}
+
+@derive(Copy, Eq)
+pub enum Container {
+    Plain,
+    List,
+    Language,
 }
 
 pub struct Context {
@@ -38,7 +45,10 @@ pub fn string(value: std.json.Value, key: str) -> str fails { semantic.jsonld.Er
 }
 
 pub fn language(value: std.json.Value) -> str fails { semantic.jsonld.Error } {
-    let tag = string(value, "@language")?
+    language_tag(string(value, "@language")?)?
+}
+
+pub fn language_tag(tag: str) -> str fails { semantic.jsonld.Error } {
     let parts = tag.split("-")
     let first = true
     for part in parts {
@@ -106,6 +116,26 @@ priv fn prefix_default(id: str) -> bool {
         id.ends_with("[") || id.ends_with("]") || id.ends_with("@")
 }
 
+priv fn read_container(value: std.json.Value) -> Container fails { semantic.jsonld.Error } {
+    if value is .List { items } {
+        let entries = items.view_of()
+        if entries.len == 2 {
+            let first = entries[0].as_str() ?? ""
+            let second = entries[1].as_str() ?? ""
+            if (first == "@language" && second == "@set") || (first == "@set" && second == "@language") {
+                return .Language
+            }
+        }
+    }
+    let mode = string(value, "@container")?
+    match mode {
+        "@set" => .Plain,
+        "@list" => .List,
+        "@language" => .Language,
+        _ => fail semantic.jsonld.Error { message: "unsupported JSON-LD container '$mode'" },
+    }
+}
+
 priv fn define(mut context: Context, pending: Map<str, std.json.Value>, mut active: Set<str>, key: str)
 fails { semantic.jsonld.Error } {
     if context.terms.contains_str(key) { return }
@@ -114,7 +144,7 @@ fails { semantic.jsonld.Error } {
     let .Some(value) = pending.get_view_str(key) else {
         fail semantic.jsonld.Error { message: "undefined JSON-LD term '$key'" }
     }
-    let definition = Definition { id: "", coercion: .None, language: .None, list: false, prefix: false }
+    let definition = Definition { id: "", coercion: .None, language: .None, container: .Plain, prefix: false }
     match value {
         .Null => {},
         .Str { value: mapping } => {
@@ -155,16 +185,12 @@ fails { semantic.jsonld.Error } {
                 definition.prefix = enabled
             }
             if value.get_view("@container") is .Some(container) {
-                let mode = string(container, "@container")?
-                if mode != "@set" && mode != "@list" {
-                    fail semantic.jsonld.Error { message: "unsupported JSON-LD container '$mode'" }
-                }
-                definition.list = mode == "@list"
+                definition.container = read_container(container)?
             }
         },
         _ => fail semantic.jsonld.Error { message: "invalid JSON-LD definition for '$key'" },
     }
-    if definition.id.starts_with("@") && !keyword(definition.id) {
+    if definition.id.starts_with("@") && definition.id != "@none" && !keyword(definition.id) {
         fail semantic.jsonld.Error { message: "unsupported JSON-LD keyword '${definition.id}'" }
     }
     context.terms.insert(key.clone(), move definition)

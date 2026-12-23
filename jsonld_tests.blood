@@ -37,10 +37,19 @@ test "JSON-LD list containers keep nested arrays as separate lists" {
     assert semantic.compare.isomorphic(parse(input, "")?, expected)
 }
 
+test "JSON-LD language maps handle arrays, nulls, and untagged values" {
+    let input = "{\"@context\":{\"@language\":\"de\",\"label\":{\"@id\":\"urn:label\",\"@container\":[\"@set\",\"@language\"]},\"plain\":\"@none\"},\"@id\":\"urn:book\",\"label\":{\"EN-us\":[\"Book\",null],\"fr\":\"Livre\",\"plain\":\"Title\"},\"urn:label\":\"Buch\"}"
+    let expected = semantic.trig.parse("<urn:book> <urn:label> \"Book\"@en-us, \"Livre\"@fr, \"Title\", \"Buch\"@de .", "")?
+    let actual = parse(input, "")?
+    assert semantic.compare.isomorphic(actual, expected)
+    assert semantic.compare.isomorphic(parse(serialize(actual), "")?, expected)
+}
+
 test "JSON-LD reports remote contexts, unsupported features and cyclic terms" {
     for input in [
         "{\"@context\":\"https://example.test/context.jsonld\"}",
-        "{\"@context\":{\"items\":{\"@id\":\"urn:items\",\"@container\":\"@language\"}}}",
+        "{\"@context\":{\"items\":{\"@id\":\"urn:items\",\"@container\":\"@index\"}}}",
+        "{\"@context\":{\"label\":{\"@id\":\"urn:label\",\"@container\":\"@language\"}},\"label\":{\"en\":[\"Book\",true]}}",
         "{\"@context\":{\"a\":\"b\",\"b\":\"a\"}}",
         "{\"@id\":\"urn:s\",\"@id\":\"urn:t\"}",
         "{\"@id\":\"urn:s\",\"urn:p\":{\"@value\":\"x\",\"@direction\":\"rtl\"}}",

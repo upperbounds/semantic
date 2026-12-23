@@ -309,9 +309,14 @@ root: bool, top_level: bool, coercion: Option<str>, language: Option<str>) -> Ve
         if key == "@context" { continue }
         if semantic.jsonld_context.expand(context, key, .Term) is .Some(predicate) && valid_iri(predicate) {
             let definition = context.terms.lookup_str(key)
+            let container: semantic.jsonld_context.Container = if definition is .Some(term) { term.container } else { .Plain }
+            if container == .Language && values[i] is .Object { keys: tags, values: entries } {
+                emit_language_map(mut parser, context, subject, predicate, tags.view_of(), entries.view_of())?
+                continue
+            }
             let datatype: Option<str> = if definition is .Some(term) { term.coercion.clone() } else { .None }
             let lang = effective_language(context, definition)
-            if definition is .Some(term) && term.list && !is_list_object(context, values[i]) {
+            if container == .List && !is_list_object(context, values[i]) {
                 if !values[i].is_null() {
                     let head = read_list(mut parser, context, values[i], datatype, lang)?
                     emit(mut parser, subject, predicate, move head)
@@ -323,6 +328,32 @@ root: bool, top_level: bool, coercion: Option<str>, language: Option<str>) -> Ve
         }
     }
     [.Resource(move subject)]
+}
+
+priv fn emit_language_value(mut parser: Parser, subject: semantic.rdf.Node, predicate: str,
+value: std.json.Value, tag: Option<str>) fails { Error } {
+    if value.is_null() { return }
+    let .Some(text) = value.as_str() else {
+        fail Error { message: "JSON-LD language map values must be strings or null" }
+    }
+    let literal = if tag is .Some(language) { tagged(text, language) } else { typed(text, semantic.rdf.STRING) }
+    emit(mut parser, subject, predicate, move literal)
+}
+
+priv fn emit_language_map(mut parser: Parser, context: semantic.jsonld_context.Context,
+subject: semantic.rdf.Node, predicate: str, tags: [str], entries: [std.json.Value]) fails { Error } {
+    let seen: Set<str> = Set.new()
+    for i in 0..tags.len {
+        let key = tags[i]
+        if !seen.insert(key.clone()) { fail Error { message: "duplicate language map entry '$key'" } }
+        let untagged = (semantic.jsonld_context.expand(context, key, .Term) ?? "") == "@none"
+        let tag: Option<str> = if untagged { .None } else { .Some(semantic.jsonld_context.language_tag(key)?) }
+        if entries[i] is .List { items } {
+            for value in items.view_of() { emit_language_value(mut parser, subject, predicate, value, tag)? }
+        } else {
+            emit_language_value(mut parser, subject, predicate, entries[i], tag)?
+        }
+    }
 }
 
 priv fn effective_language(context: semantic.jsonld_context.Context, definition: Option<semantic.jsonld_context.Definition>)
