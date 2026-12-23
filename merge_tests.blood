@@ -1,0 +1,20 @@
+namespace semantic.merge
+
+test "merge separates blank node scopes and deduplicates only within each graph" {
+    let left = semantic.trig.parse("@prefix : <urn:ex:> .\n:s :p :left .\n:g { :s :p :left . _:x :p :left }\n_:x { :s :p _:x }\n:empty {}", "")?
+    let right = semantic.trig.parse("@prefix : <urn:ex:> .\n:s :p :left, :right .\n:g { :s :p :left . _:x :p :left }\n_:x { :s :p _:x }", "")?
+    let merger = Merger.new()
+    merger.append(left)
+    merger.append(right)
+    let merged = Merger.finish(move merger)
+    assert merged.default_graph.len() == 2
+    assert merged.named_graphs.len() == 4
+    let shared = merged.named_graphs.get(.Iri("urn:ex:g"))?
+    assert shared.len() == 3
+    let first = shared[1].subject
+    let second = shared[2].subject
+    assert first != second
+    assert (merged.named_graphs.get(first)?)[0].object == .Resource(first.clone())
+    assert (merged.named_graphs.get(second)?)[0].object == .Resource(second.clone())
+    assert (merged.named_graphs.get(.Iri("urn:ex:empty"))?).is_empty()
+}

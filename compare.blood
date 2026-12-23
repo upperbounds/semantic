@@ -1,0 +1,152 @@
+namespace semantic.compare
+
+// A named graph is a fact in its own right so empty graphs participate.
+@derive(Eq, Hash)
+priv enum Fact {
+    Graph(semantic.rdf.Node),
+    Statement(semantic.rdf.Quad),
+}
+
+priv struct Index {
+    seen: Set<Fact>,
+    buckets: Map<Fact, Vec<Vec<str>>>,
+}
+
+priv fn placeholder(mut labels: Vec<str>, node: semantic.rdf.Node) -> semantic.rdf.Node {
+    if node is .Blank(label) {
+        labels.push(label.clone())
+        return .Blank("")
+    }
+    node.clone()
+}
+
+priv fn index_fact(mut index: Index, move fact: Fact) {
+    if !index.seen.insert(fact.clone()) { return }
+    let labels: Vec<str> = []
+    let shape: Fact = match fact {
+        .Graph(name) => .Graph(placeholder(mut labels, name)),
+        .Statement(quad) => {
+            let subject = placeholder(mut labels, quad.triple.subject)
+            let object: semantic.rdf.Object = match quad.triple.object {
+                .Resource(node) => .Resource(placeholder(mut labels, node)),
+                .Value(literal) => .Value(literal.clone()),
+            }
+            let graph_name: Option<semantic.rdf.Node> = if quad.graph_name is .Some(name) {
+                .Some(placeholder(mut labels, name))
+            } else {
+                .None
+            }
+            .Statement(semantic.rdf.Quad {
+                triple: semantic.rdf.Triple { subject: move subject, predicate: quad.triple.predicate.clone(), object: move object },
+                graph_name: move graph_name,
+            })
+        },
+    }
+    let bucket = index.buckets.ensure(move shape, [])
+    index.buckets.push_at(bucket, move labels)
+}
+
+priv fn build_index(dataset: semantic.rdf.Dataset) -> Map<Fact, Vec<Vec<str>>> {
+    let index = Index { seen: Set.new(), buckets: Map.new() }
+    for triple in dataset.default_graph {
+        index_fact(mut index, .Statement(semantic.rdf.Quad { triple: triple.clone(), graph_name: .None }))
+    }
+    let names = dataset.named_graphs.keys_view()
+    let graphs = dataset.named_graphs.values_view()
+    for i in 0..names.len() {
+        let name = names[i]
+        index_fact(mut index, .Graph(name.clone()))
+        for triple in graphs[i] {
+            index_fact(mut index, .Statement(semantic.rdf.Quad { triple: triple.clone(), graph_name: .Some(name.clone()) }))
+        }
+    }
+    move index.buckets
+}
+
+priv struct Task {
+    labels: Vec<str>,
+    bucket: u64,
+    choices: u64,
+}
+
+priv struct Mapping {
+    forward: Map<str, str>,
+    used: Set<str>,
+}
+
+priv struct Frame {
+    next: u64,
+    added: Vec<str>,
+}
+
+priv fn bind(mut mapping: Mapping, left: Vec<str>, right: Vec<str>, mut added: Vec<str>) -> bool {
+    for i in 0..left.len() {
+        let source = left[i]
+        let target = right[i]
+        if mapping.forward.get_view_str(source) is .Some(existing) {
+            if existing != target { return false }
+        } else {
+            if !mapping.used.insert(target.clone()) { return false }
+            mapping.forward.insert(source.clone(), target.clone())
+            added.push(source.clone())
+        }
+    }
+    true
+}
+
+priv fn undo(mut mapping: Mapping, mut added: Vec<str>) {
+    for source in added {
+        if mapping.forward.remove(source) is .Some(target) {
+            let _ = mapping.used.remove(target)
+        }
+    }
+    added.clear()
+}
+
+priv fn match_labels(tasks: Vec<Task>, choices: [Vec<Vec<str>>]) -> bool {
+    let mapping = Mapping { forward: Map.new(), used: Set.new() }
+    let frames: Vec<Frame> = []
+    for task in tasks { frames.push(Frame { next: 0, added: [] }) }
+    let depth: u64 = 0
+    while depth < tasks.len() {
+        let task = tasks[depth]
+        let candidates = choices[task.bucket]
+        undo(mut mapping, mut frames[depth].added)
+        if frames[depth].next == candidates.len() {
+            frames[depth].next = 0
+            if depth == 0 { return false }
+            depth -= 1
+        } else {
+            let candidate = frames[depth].next
+            frames[depth].next += 1
+            if bind(mut mapping, task.labels, candidates[candidate], mut frames[depth].added) {
+                depth += 1
+            }
+        }
+    }
+    true
+}
+
+/// Compares RDF datasets as sets of triples, up to one bijective blank-node
+/// renaming across the entire dataset, including graph names.
+pub fn isomorphic(left: semantic.rdf.Dataset, right: semantic.rdf.Dataset) -> bool {
+    let a = build_index(left)
+    let b = build_index(right)
+    if a.len() != b.len() { return false }
+    let shapes = a.keys_view()
+    let patterns = a.values_view()
+    let candidates = b.values_view()
+    let tasks: Vec<Task> = []
+    for i in 0..shapes.len() {
+        let .Some(bucket) = b.index_of_opt(shapes[i]) else { return false }
+        let choices = candidates[bucket].len()
+        if patterns[i].len() != choices { return false }
+        for labels in patterns[i] {
+            if !labels.is_empty() {
+                tasks.push(Task { labels: labels.clone(), bucket, choices })
+            }
+        }
+    }
+    tasks.sort_by_key { task => task.choices }
+    match_labels(tasks, candidates)
+}

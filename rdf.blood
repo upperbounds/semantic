@@ -6,32 +6,33 @@ pub enum Node {
     Blank(str),
 }
 
-@derive(Eq)
+@derive(Eq, Hash)
 pub enum LiteralKind {
     Datatype(str),
     Language(str),
 }
 
-@derive(Eq)
+@derive(Eq, Hash)
 pub struct Literal {
     pub lexical: str,
     pub kind: LiteralKind,
 }
 
-@derive(Eq)
+@derive(Eq, Hash)
 pub enum Object {
     Resource(Node),
     Value(Literal),
 }
 
 /// Blank node labels identify nodes within one document.
-@derive(Eq)
+@derive(Eq, Hash)
 pub struct Triple {
     pub subject: Node,
     pub predicate: str,
     pub object: Object,
 }
 
+@derive(Eq, Hash)
 pub struct Quad {
     pub triple: Triple,
     pub graph_name: Option<Node>,

@@ -1,0 +1,64 @@
+namespace semantic.merge
+
+pub struct Merger {
+    dataset: semantic.rdf.Dataset,
+    seen: Set<semantic.rdf.Quad>,
+    sources: u64,
+}
+
+pub fn Merger.new() -> Merger {
+    Merger {
+        dataset: semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() },
+        seen: Set.new(),
+        sources: 0,
+    }
+}
+
+priv fn scoped(node: semantic.rdf.Node, source: u64) -> semantic.rdf.Node {
+    match node {
+        .Iri(iri) => .Iri(iri.clone()),
+        .Blank(label) => .Blank("s${source}_$label"),
+    }
+}
+
+priv fn append_graph(mut merger: Merger, triples: Vec<semantic.rdf.Triple>, name: Option<semantic.rdf.Node>) {
+    // Create the entry even for an empty graph.
+    let graph_index: Option<u64> = if name is .Some(node) {
+        .Some(merger.dataset.named_graphs.ensure(node.clone(), []))
+    } else {
+        .None
+    }
+    for triple in triples {
+        let object: semantic.rdf.Object = match triple.object {
+            .Resource(node) => .Resource(scoped(node, merger.sources)),
+            .Value(literal) => .Value(literal.clone()),
+        }
+        let scoped_triple = semantic.rdf.Triple {
+            subject: scoped(triple.subject, merger.sources),
+            predicate: triple.predicate.clone(),
+            object: move object,
+        }
+        if merger.seen.insert(semantic.rdf.Quad { triple: scoped_triple.clone(), graph_name: name.clone() }) {
+            if graph_index is .Some(index) {
+                merger.dataset.named_graphs.push_at(index, move scoped_triple)
+            } else {
+                merger.dataset.default_graph.push(move scoped_triple)
+            }
+        }
+    }
+}
+
+/// Adds a dataset as an independent blank-node scope.
+pub fn Merger.append(mut merger: Merger, dataset: semantic.rdf.Dataset) {
+    append_graph(mut merger, dataset.default_graph, .None)
+    let names = dataset.named_graphs.keys_view()
+    let graphs = dataset.named_graphs.values_view()
+    for i in 0..names.len() {
+        append_graph(mut merger, graphs[i], .Some(scoped(names[i], merger.sources)))
+    }
+    merger.sources += 1
+}
+
+pub fn Merger.finish(move merger: Merger) -> semantic.rdf.Dataset {
+    move merger.dataset
+}

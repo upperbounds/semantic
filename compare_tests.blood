@@ -1,0 +1,32 @@
+namespace semantic.compare
+
+test "dataset comparison ignores triple order, duplicates and blank node labels" {
+    let left = semantic.nquads.parse("_:x <urn:p> _:y <urn:g> .\n_:y <urn:p> _:x <urn:g> .\n_:x <urn:q> _:x _:x .\n_:x <urn:q> _:x _:x .")?
+    let right = semantic.trig.parse("GRAPH _:a { _:a <urn:q> _:a }\nGRAPH <urn:g> { _:b <urn:p> _:a . _:a <urn:p> _:b }", "")?
+    assert isomorphic(left, right)
+    assert isomorphic(right, left)
+}
+
+test "dataset comparison tracks a single blank node mapping across graphs" {
+    let left = semantic.trig.parse("{ _:a <urn:p> <urn:o> } <urn:g> { _:a <urn:q> <urn:o> }", "")?
+    let right = semantic.trig.parse("{ _:x <urn:p> <urn:o> } <urn:g> { _:y <urn:q> <urn:o> }", "")?
+    assert !isomorphic(left, right)
+    assert !isomorphic(right, left)
+}
+
+test "dataset comparison distinguishes empty graphs and graph membership" {
+    let empty = semantic.trig.parse("<urn:g> {}", "")?
+    let no_graphs = semantic.trig.parse("", "")?
+    assert !isomorphic(empty, no_graphs)
+    let default = semantic.trig.parse("<urn:s> <urn:p> <urn:o> .", "")?
+    let named = semantic.trig.parse("<urn:g> { <urn:s> <urn:p> <urn:o> }", "")?
+    assert !isomorphic(default, named)
+}
+
+test "dataset comparison backtracks when matching symmetric local patterns" {
+    let left = semantic.nquads.parse("_:a <urn:p> _:b .\n_:b <urn:p> _:c .\n_:c <urn:p> _:d .\n_:d <urn:p> _:a .")?
+    let reordered = semantic.nquads.parse("_:w <urn:p> _:x .\n_:y <urn:p> _:z .\n_:x <urn:p> _:y .\n_:z <urn:p> _:w .")?
+    let disconnected = semantic.nquads.parse("_:w <urn:p> _:x .\n_:x <urn:p> _:w .\n_:y <urn:p> _:z .\n_:z <urn:p> _:y .")?
+    assert isomorphic(left, reordered)
+    assert !isomorphic(left, disconnected)
+}
