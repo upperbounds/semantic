@@ -59,7 +59,9 @@
   ],
   "sparql11/bind": ["bind01", "bind02", "bind03", "bind04", "bind05", "bind06", "bind07", "bind08", "bind10", "bind11"],
   "sparql11/aggregates": [
-    "agg01", "agg02", "agg03", "agg04", "agg05", "agg06", "agg07", "agg09", "agg10", "agg11",
+    "agg01", "agg02", "agg03", "agg04", "agg05", "agg06", "agg07",
+    "agg08", {"id": "agg08b", "ordered": true}, "agg09", "agg10", "agg11", "agg12",
+    "agg-group-builtin",
     "agg-multiple-having", "agg-count-distinct",
     "agg-count-rows-distinct", "agg-empty-group-count-1", "agg-empty-group-count-2", "agg-sum-01",
     {"id": "agg-sum-02", "numeric_values": ["sum"]},

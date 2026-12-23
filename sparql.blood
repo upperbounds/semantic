@@ -39,7 +39,7 @@ pub struct Query {
     modifiers: Modifiers,
     grouping: Option<Grouping>,
     having: Vec<Expression>,
-    projections: Vec<Projection>,
+    projections: Vec<Assignment>,
     trailing_values: Option<Values>,
 }
 
@@ -403,7 +403,7 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     let distinct = take_keyword(mut p, text, "DISTINCT")
     let wildcard = semantic.turtle.consume(mut p.reader, text, '*')
     let columns: Vec<Column> = []
-    let projections: Vec<Projection> = []
+    let projections: Vec<Assignment> = []
     semantic.turtle.skip(mut p.reader, text)
     if !wildcard {
         while true {
@@ -428,7 +428,7 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     let _ = take_keyword(mut p, text, "WHERE")
     let group = graph_group(mut p, text, 0)?
     semantic.turtle.skip(mut p.reader, text)
-    let keys = group_keys(mut p, text)?
+    let (keys, key_assignments) = group_keys(mut p, text)?
     let having = parse_having(mut p, text)?
     let visible_slots: Vec<u64> = []
     if (p.aggregates.any { aggregate => aggregate.distinct && aggregate.input is .Count(.None) }) {
@@ -454,7 +454,8 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     }
     let grouping: Option<Grouping> = if grouped {
         .Some(Grouping {
-            keys: move keys, aggregates: move p.aggregates, visible_slots: move visible_slots, sample_slots: move sample_slots,
+            keys: move keys, key_assignments: move key_assignments, aggregates: move p.aggregates,
+            visible_slots: move visible_slots, sample_slots: move sample_slots,
         })
     } else {
         .None

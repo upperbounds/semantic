@@ -468,6 +468,39 @@ test "SPARQL DATATYPE distinguishes plain and language-tagged strings" {
         "?plain\t?tagged\n<http://www.w3.org/2001/XMLSchema#string>\t<http://www.w3.org/1999/02/22-rdf-syntax-ns#langString>\n"
 }
 
+test "SPARQL computed GROUP BY aliases reach later keys, aggregates, and HAVING" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        SELECT ?type ?hasType (COUNT(*) AS ?rows) (COUNT(?type) AS ?typed) {
+            VALUES ?v { 1 2 'text' <urn:nonliteral> UNDEF }
+            FILTER(!BOUND(?type))
+        }
+        GROUP BY (DATATYPE(?v) AS ?type) (BOUND(?type) AS ?hasType)
+        HAVING (!?hasType || ?type = xsd:integer)
+        ORDER BY ?type
+        """,
+        "",
+    )?
+    let boolean = "http://www.w3.org/2001/XMLSchema#boolean"
+    assert tsv(select(query, dataset)) ==
+        "?type\t?hasType\t?rows\t?typed\n\t\"false\"^^<$boolean>\t2\t0\n<http://www.w3.org/2001/XMLSchema#integer>\t\"true\"^^<$boolean>\t2\t2\n"
+}
+
+test "SPARQL anonymous computed grouping keys partition rows without exposing their operands" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT (COUNT(*) AS ?n) { VALUES ?v { -2 2 3 2.0 } }
+        GROUP BY DATATYPE(?v) (?v * ?v)
+        ORDER BY DESC(?n)
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?n\n2\n1\n1\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -501,6 +534,11 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT ?g (SUM(?v) + ?v AS ?n) { ?g ?p ?v } GROUP BY ?g",
         "SELECT (COUNT(?o + 1) AS ?n) { ?s ?p ?o }",
         "SELECT (COUNT(*) AS ?n) {} GROUP BY",
+        "SELECT ?x { VALUES ?x { 1 } } GROUP BY (2 AS ?x)",
+        "SELECT ?x {} GROUP BY (1 AS ?x) (2 AS ?x)",
+        "SELECT (1 AS ?x) {} GROUP BY (2 AS ?x)",
+        "SELECT ?v { VALUES ?v { 1 } } GROUP BY (?v + 1)",
+        "SELECT (COUNT(*) AS ?n) {} GROUP BY (COUNT(*))",
         "SELECT * { ?s ?p ?o } GROUP BY ?s",
         "SELECT ?s (COUNT(*) AS ?n) { ?s ?p ?o } GROUP BY ?s ORDER BY ?o",
         "SELECT (COUNT(*) AS ?n) {} HAVING",

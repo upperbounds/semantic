@@ -24,6 +24,7 @@ priv struct Aggregate {
 
 priv struct Grouping {
     keys: Vec<u64>,
+    key_assignments: Vec<Assignment>,
     aggregates: Vec<Aggregate>,
     visible_slots: Vec<u64>,
     sample_slots: Vec<u64>,
@@ -82,24 +83,51 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
     slot
 }
 
-priv fn group_keys(mut p: Parser, text: str) -> Vec<u64> fails { semantic.turtle.ParseError } {
+priv fn group_keys(mut p: Parser, text: str) -> (Vec<u64>, Vec<Assignment>) fails { semantic.turtle.ParseError } {
     let keys: Vec<u64> = []
-    if !take_keyword(mut p, text, "GROUP") { return move keys }
+    let assignments: Vec<Assignment> = []
+    if !take_keyword(mut p, text, "GROUP") { return (move keys, move assignments) }
     if !take_keyword(mut p, text, "BY") {
         fail semantic.turtle.error(p.reader, text, "expected BY after GROUP")
     }
-    while is_variable(p, text) || semantic.turtle.peek(p.reader, text) == '(' {
-        let wrapped = symbol(mut p, text, "(")
-        if !is_variable(p, text) { fail semantic.turtle.error(p.reader, text, "GROUP BY supports variable keys") }
-        let key = variable(mut p, text)?
-        keys.push(key.slot)
-        semantic.turtle.skip(mut p.reader, text)
-        if wrapped && !symbol(mut p, text, ")") {
-            fail semantic.turtle.error(p.reader, text, "GROUP BY supports variable keys")
+    while is_variable(p, text) || semantic.turtle.peek(p.reader, text) == '(' || builtin_call(p, text) {
+        if is_variable(p, text) {
+            keys.push(variable(mut p, text)?.slot)
+            semantic.turtle.skip(mut p.reader, text)
+            continue
         }
+        let wrapped = symbol(mut p, text, "(")
+        let expression = if wrapped { expression_or(mut p, text, 0)? } else { expression_primary(mut p, text, 0)? }
+        let alias: Option<u64> = if wrapped && take_keyword(mut p, text, "AS") {
+            let target = variable(mut p, text)?
+            if p.visible.contains(target.slot) {
+                fail semantic.turtle.error(p.reader, text, "GROUP BY alias ?${target.name} is already in scope")
+            }
+            semantic.turtle.skip(mut p.reader, text)
+            .Some(target.slot)
+        } else {
+            .None
+        }
+        if wrapped && !symbol(mut p, text, ")") {
+            fail semantic.turtle.error(p.reader, text, "expected ')' after GROUP BY expression")
+        }
+        if alias.is_none() && expression is .Term(.Variable(slot)) {
+            keys.push(slot)
+            continue
+        }
+        let target = if alias is .Some(slot) {
+            mark_visible(mut p, slot)
+            slot
+        } else {
+            let slot = p.slots
+            p.slots += 1
+            slot
+        }
+        keys.push(target)
+        assignments.push(Assignment { expression: move expression, target })
     }
-    if keys.is_empty() { fail semantic.turtle.error(p.reader, text, "GROUP BY expects at least one variable") }
-    move keys
+    if keys.is_empty() { fail semantic.turtle.error(p.reader, text, "GROUP BY expects at least one variable or expression") }
+    (move keys, move assignments)
 }
 
 priv fn having_condition(p: Parser, text: str) -> bool {
