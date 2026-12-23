@@ -3,6 +3,7 @@ namespace semantic.sparql
 priv enum Step {
     Triple([semantic.matching.Slot; 3]),
     Group(Group),
+    Union(Vec<Group>),
     Named { name: semantic.matching.Slot, group: Group },
     Optional(Group),
 }
@@ -175,7 +176,7 @@ priv fn verb(mut p: Parser, text: str) -> semantic.matching.Slot fails { semanti
 }
 
 priv fn unsupported(p: Parser, text: str) -> Option<str> {
-    for word in ["UNION", "MINUS", "BIND", "VALUES", "SERVICE", "SELECT"] {
+    for word in ["MINUS", "BIND", "VALUES", "SERVICE", "SELECT"] {
         if semantic.turtle.query_keyword(p.reader, text, word) { return .Some(word.clone()) }
     }
     .None
@@ -192,6 +193,7 @@ priv fn pattern_end(p: Parser, text: str) -> bool {
     next == '.' || next == '}' || next == '{' ||
         semantic.turtle.query_keyword(p.reader, text, "GRAPH") ||
         semantic.turtle.query_keyword(p.reader, text, "OPTIONAL") ||
+        semantic.turtle.query_keyword(p.reader, text, "UNION") ||
         semantic.turtle.query_keyword(p.reader, text, "FILTER") || unsupported(p, text).is_some()
 }
 
@@ -227,6 +229,22 @@ priv fn triples(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64) fail
     }
 }
 
+priv fn group_or_union(mut p: Parser, text: str, depth: u64) -> Step fails { semantic.turtle.ParseError } {
+    let first = graph_group(mut p, text, depth)?
+    p.steps += 1
+    semantic.turtle.skip(mut p.reader, text)
+    if !take_keyword(mut p, text, "UNION") { return .Group(move first) }
+
+    let branches: Vec<Group> = [move first]
+    while true {
+        branches.push(graph_group(mut p, text, depth)?)
+        p.steps += 1
+        semantic.turtle.skip(mut p.reader, text)
+        if !take_keyword(mut p, text, "UNION") { break }
+    }
+    .Union(move branches)
+}
+
 priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { semantic.turtle.ParseError } {
     if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL group nesting exceeds 256 levels") }
     semantic.turtle.expect(mut p.reader, text, '{', "expected '{' to open a SPARQL group")?
@@ -252,9 +270,10 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
         } else if take_keyword(mut p, text, "FILTER") {
             filters.push(parse_filter(mut p, text)?)
         } else if semantic.turtle.peek(p.reader, text) == '{' {
-            steps.push(.Group(graph_group(mut p, text, depth + 1)?))
-            p.steps += 1
+            steps.push(group_or_union(mut p, text, depth + 1)?)
             group = next_group(mut p)
+        } else if semantic.turtle.query_keyword(p.reader, text, "UNION") {
+            fail semantic.turtle.error(p.reader, text, "UNION requires a braced group on each side")
         } else {
             triples(mut p, text, mut steps, group)?
             if !pattern_end(p, text) {

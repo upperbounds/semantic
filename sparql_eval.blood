@@ -154,6 +154,13 @@ apply_filters: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
                 let right = evaluate_group(dataset, active, nested, empty, true)
                 rows = join(rows, right, [], false)
             },
+            .Union(branches) => {
+                let right: Vec<Vec<Option<semantic.rdf.Object>>> = []
+                for branch in branches {
+                    right.append_move(evaluate_group(dataset, active, branch, empty, true))
+                }
+                rows = join(rows, right, [], false)
+            },
             .Named { name, group: nested } => rows = join(rows, named_rows(dataset, name, nested, empty), [], false),
             .Optional(nested) => {
                 // Only filters directly inside OPTIONAL become left-join conditions.

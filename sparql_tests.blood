@@ -107,6 +107,37 @@ test "SPARQL ordering expressions handle unbound values and retain SELECT star s
     assert tsv(select(query, dataset)) == "?s\t?n\t?v\n<urn:b>\t2\t\n<urn:a>\t1\t3\n"
 }
 
+test "SPARQL UNION preserves duplicates through chained and nested branches" {
+    let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :a :p 1 ; :q 1 ; :r 2 ; :keep true . :b :p 3 .", "")?
+    let pattern = "{ ?s :keep true . { ?s :p ?v } UNION { ?s :q ?v } UNION { { ?s :r ?v } UNION { ?s :absent ?v } } } ORDER BY ?v"
+    let query = parse("PREFIX : <urn:ex:> SELECT ?v $pattern", "")?
+    assert tsv(select(query, dataset)) == "?v\n1\n1\n2\n"
+    let distinct = parse("PREFIX : <urn:ex:> SELECT DISTINCT ?v $pattern", "")?
+    assert tsv(select(distinct, dataset)) == "?v\n1\n2\n"
+}
+
+test "SPARQL UNION keeps branch filters local inside OPTIONAL" {
+    let dataset = semantic.trig.parse(
+        "@prefix : <urn:ex:> . :a :label 'A' ; :price 5 ; :discount 2 . :b :label 'B' ; :price 20 ; :discount 9 . :c :label 'C' ; :price 3 .",
+        "",
+    )?
+    let query = parse(
+        """
+        PREFIX : <urn:ex:>
+        SELECT ?label ?p ?d {
+            ?s :label ?label
+            OPTIONAL {
+                { ?s :price ?p FILTER(?p < 10 && !BOUND(?label)) }
+                UNION { ?s :discount ?d FILTER(?d < 4) }
+                FILTER(?label != 'C')
+            }
+        } ORDER BY ?label DESC(?p)
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?label\t?p\t?d\n\"A\"\t5\t\n\"A\"\t\t2\n\"B\"\t\t\n\"C\"\t\t\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -115,6 +146,9 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT * FROM <urn:remote> WHERE { ?s ?p ?o }",
         "SELECT * { SERVICE <urn:remote> { ?s ?p ?o } }",
         "SELECT * { ?s <urn:p>/<urn:q> ?o }",
+        "SELECT * { ?s ?p ?o UNION { ?x ?p ?o } }",
+        "SELECT * { { ?s ?p ?o } UNION ?x ?p ?o }",
+        "SELECT * { { _:x ?p ?o } UNION { _:x ?p ?o } }",
         "SELECT ?s { ?s ?p ?o } ORDER BY",
         "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
         "SELECT ?s { ?s ?p ?o } ORDER BY (?o + 1)",

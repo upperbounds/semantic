@@ -8,17 +8,21 @@
   ],
   "distinct": [
     "no-distinct-1", "distinct-1", "no-distinct-2", "distinct-2",
-    "no-distinct-3", "distinct-3", "no-distinct-9", "distinct-9"
+    "no-distinct-3", "distinct-3", "no-distinct-9", "distinct-9", "distinct-star-1"
   ],
   "graph": [
     "dawg-graph-01", "dawg-graph-02", "dawg-graph-03", "dawg-graph-04",
-    "dawg-graph-05", "dawg-graph-06", "dawg-graph-08", "dawg-graph-09",
-    "dawg-graph-10b", "graph-empty", "graph-exist", "graph-not-exist",
+    "dawg-graph-05", "dawg-graph-06", "dawg-graph-07", "dawg-graph-08", "dawg-graph-09",
+    "dawg-graph-10b", "dawg-graph-11", "graph-empty", "graph-exist", "graph-not-exist",
     "graph-variable-join", "graph-nested-1", "graph-nested-2", "graph-nested-3", "graph-nested-4"
   ],
   "triple-match": ["dawg-triple-pattern-001", "dawg-triple-pattern-002", "dawg-triple-pattern-003", "dawg-triple-pattern-004"],
   "bnode-coreference": ["dawg-bnode-coref-001"],
-  "optional": ["dawg-optional-001", "dawg-optional-002", "dawg-optional-complex-3"],
+  "optional": [
+    "dawg-optional-001", "dawg-optional-002", "dawg-optional-complex-1", "dawg-optional-complex-2",
+    "dawg-optional-complex-3", "dawg-optional-complex-4", "dawg-union-001"
+  ],
+  "algebra": ["join-combo-1", "join-combo-2"],
   "optional-filter": [
     "dawg-optional-filter-001", "dawg-optional-filter-002", "dawg-optional-filter-003",
     "dawg-optional-filter-004", "dawg-optional-filter-005-not-simplified"

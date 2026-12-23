@@ -92,6 +92,7 @@ The query engine supports:
 - `PREFIX` and `BASE` declarations
 - Basic graph patterns and joins
 - Named `GRAPH` groups and graph-name variables
+- `UNION` for alternative graph patterns
 - `OPTIONAL` groups and group-scoped `FILTER` expressions
 - `BOUND`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in filters
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
@@ -115,7 +116,9 @@ LIMIT 20
 
 Sort keys can use variables that aren't projected. `DISTINCT` is applied before pagination. Include an `ORDER BY` with enough keys to break ties when you need repeatable pages.
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Date/time comparisons, arithmetic, and other functions are outside this subset. `UNION`, `MINUS`, `BIND`, `VALUES`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
+To match alternatives, use `{ ?person ex:email ?contact } UNION { ?person ex:username ?contact }`. Filters inside a branch apply only to that branch. If two branches produce the same row, both rows are returned unless you use `DISTINCT`.
+
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Date/time comparisons, arithmetic, and other functions are outside this subset. `MINUS`, `BIND`, `VALUES`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 
