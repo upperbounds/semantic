@@ -94,6 +94,7 @@ The query engine supports:
 - Named `GRAPH` groups and graph-name variables
 - `UNION` for alternative graph patterns
 - `VALUES` for inline or trailing tables, including `UNDEF` cells
+- `BIND(expression AS ?variable)` using the same expressions as `FILTER`
 - `OPTIONAL` groups and group-scoped `FILTER` expressions
 - `BOUND`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in filters
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
@@ -121,7 +122,9 @@ To match alternatives, use `{ ?person ex:email ?contact } UNION { ?person ex:use
 
 Use `VALUES ?person { ex:alice ex:bob }` for a single column, or `VALUES (?person ?email) { (ex:alice UNDEF) (ex:bob <mailto:bob@example.com>) }` for tuples. `UNDEF` leaves a variable unbound in that row and doesn't overwrite an existing binding. A trailing `VALUES` clause joins with the results of `WHERE` before sorting, deduplication, and pagination.
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Date/time comparisons, arithmetic, and other functions are outside this subset. `MINUS`, `BIND`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
+`BIND(BOUND(?email) AS ?hasEmail)` names a value for later patterns, filters, or output columns. The target must be new at that point in the current group. If the expression fails, the row remains and the target is unbound.
+
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Date/time comparisons, arithmetic, and other functions are outside this subset. `MINUS`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 

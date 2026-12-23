@@ -159,6 +159,45 @@ test "SPARQL trailing VALUES joins after WHERE filters and before solution modif
     assert tsv(select(query, dataset)) == "?s\t?n\t?rank\n<urn:a>\t1\t8\n"
 }
 
+test "SPARQL BIND feeds later patterns and keeps rows on expression errors" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> 1 . <urn:b> <urn:p> 'text' .", "")?
+    let query = parse(
+        """
+        SELECT * {
+            ?s <urn:p> ?n
+            FILTER(?alias = ?s)
+            BIND(?s AS ?alias)
+            ?alias <urn:p> ?n
+            BIND(?n < 2 AS ?low)
+            BIND(BOUND(?low) AS ?ok)
+        } ORDER BY ?s
+        """,
+        "",
+    )?
+    let bool_type = "http://www.w3.org/2001/XMLSchema#boolean"
+    let expected = "?s\t?n\t?alias\t?low\t?ok\n<urn:a>\t1\t<urn:a>\t\"true\"^^<$bool_type>\t\"true\"^^<$bool_type>\n<urn:b>\t\"text\"\t<urn:b>\t\t\"false\"^^<$bool_type>\n"
+    assert tsv(select(query, dataset)) == expected
+}
+
+test "SPARQL BIND target scope is local to each group and includes earlier subgroups" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse("SELECT * { { BIND(1 AS ?x) } UNION { BIND(2 AS ?x) } { BIND(1 AS ?x) } }", "")?
+    assert tsv(select(query, dataset)) == "?x\n1\n"
+    for text in [
+        "SELECT * { ?s ?p ?x BIND(1 AS ?x) }",
+        "SELECT * { BIND(1 AS ?x) BIND(2 AS ?x) }",
+        "SELECT * { { ?s ?p ?x } BIND(1 AS ?x) }",
+        "SELECT * { OPTIONAL { VALUES ?x {} } BIND(1 AS ?x) }",
+        "SELECT * { GRAPH ?x {} BIND(1 AS ?x) }",
+    ] {
+        let diagnostic = try {
+            let _ = parse(text, "")?
+            false
+        } catch { semantic.turtle.ParseError { message, .. } => message.contains("BIND target ?x is already in scope") }
+        assert diagnostic
+    }
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -177,6 +216,10 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT * { VALUES (?x $$x) { (1 1) } }",
         "SELECT * { _:x ?p ?o VALUES ?v { 1 } _:x ?p ?o }",
         "SELECT * {} VALUES ?x { 1 } LIMIT 2",
+        "SELECT * { BIND(1 ?x) }",
+        "SELECT * { BIND(1 AS <urn:x>) }",
+        "SELECT * { BIND(1 + 2 AS ?x) }",
+        "SELECT * { _:x ?p ?o BIND(1 AS ?v) _:x ?p ?o }",
         "SELECT ?s { ?s ?p ?o } ORDER BY",
         "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
         "SELECT ?s { ?s ?p ?o } ORDER BY (?o + 1)",

@@ -121,8 +121,10 @@ def write_dataset(path, dataset):
 
 def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False):
     action = manifest.value(case, MF.action)
-    query_url = str(manifest.value(action, QT.query))
-    result_url = str(manifest.value(case, MF.result))
+    positive_syntax = (case, rdf.RDF.type, MF.PositiveSyntaxTest11) in manifest
+    negative_syntax = (case, rdf.RDF.type, MF.NegativeSyntaxTest11) in manifest
+    syntax = positive_syntax or negative_syntax
+    query_url = str(action if syntax else manifest.value(action, QT.query))
     source = (suite / query_url.removeprefix(base)).read_text(encoding="utf-8")
     query = f"BASE <{query_url}>\n{source}"
     dataset = rdf.Dataset(default_union=False)
@@ -134,8 +136,15 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, o
     query_path.write_text(query, encoding="utf-8")
     write_dataset(data_path, dataset)
     result = command(binary, "query", data_path, query_path)
+    if negative_syntax:
+        if result.returncode == 1 and not result.stdout and result.stderr:
+            return "passed", None
+        return "failed", f"expected a query diagnostic with no results, got exit {result.returncode}"
     if result.returncode:
         return "failed", result.stderr.strip() or f"exit {result.returncode}"
+    if positive_syntax:
+        return "passed", None
+    result_url = str(manifest.value(case, MF.result))
     expected, indexed = expected_result(suite / result_url.removeprefix(base), result_url)
     ordered = ordered or indexed
     actual = result_graph(parse_tsv(result.stdout), ordered)

@@ -28,11 +28,11 @@ priv fn symbol(mut p: Parser, text: str, token: str) -> bool {
     true
 }
 
-priv fn filter_primary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL FILTER nesting exceeds 256 levels") }
+priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL expression nesting exceeds 256 levels") }
     if symbol(mut p, text, "(") {
-        let inner = filter_or(mut p, text, depth + 1)?
-        if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after filter expression") }
+        let inner = expression_or(mut p, text, depth + 1)?
+        if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after expression") }
         return move inner
     }
     if take_keyword(mut p, text, "BOUND") {
@@ -49,7 +49,7 @@ priv fn filter_primary(mut p: Parser, text: str, depth: u64) -> Expression fails
     } else {
         let id = semantic.turtle.read_iri(mut p.reader, text) catch {
             semantic.turtle.ParseError { .. } =>
-                fail semantic.turtle.error(p.reader, text, "unsupported FILTER operand; expected a variable, RDF constant, or BOUND"),
+                fail semantic.turtle.error(p.reader, text, "unsupported expression operand; expected a variable, RDF constant, or BOUND"),
         }
         iri(id)
     }
@@ -57,10 +57,10 @@ priv fn filter_primary(mut p: Parser, text: str, depth: u64) -> Expression fails
     .Term(move operand)
 }
 
-priv fn filter_unary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL FILTER nesting exceeds 256 levels") }
-    if symbol(mut p, text, "!") { return .Not(filter_unary(mut p, text, depth + 1)?) }
-    filter_primary(mut p, text, depth)?
+priv fn expression_unary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL expression nesting exceeds 256 levels") }
+    if symbol(mut p, text, "!") { return .Not(expression_unary(mut p, text, depth + 1)?) }
+    expression_primary(mut p, text, depth)?
 }
 
 priv fn relation(mut p: Parser, text: str) -> Option<Relation> {
@@ -73,31 +73,31 @@ priv fn relation(mut p: Parser, text: str) -> Option<Relation> {
     .None
 }
 
-priv fn filter_relation(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    let left = filter_unary(mut p, text, depth)?
+priv fn expression_relation(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    let left = expression_unary(mut p, text, depth)?
     if relation(mut p, text) is .Some(op) {
-        return .Relational { left: move left, op, right: filter_unary(mut p, text, depth)? }
+        return .Relational { left: move left, op, right: expression_unary(mut p, text, depth)? }
     }
     move left
 }
 
-priv fn filter_and(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    let first = filter_relation(mut p, text, depth)?
+priv fn expression_and(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    let first = expression_relation(mut p, text, depth)?
     if !symbol(mut p, text, "&&") { return move first }
     let terms: Vec<Expression> = [move first]
     while true {
-        terms.push(filter_relation(mut p, text, depth)?)
+        terms.push(expression_relation(mut p, text, depth)?)
         if !symbol(mut p, text, "&&") { break }
     }
     .All(move terms)
 }
 
-priv fn filter_or(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    let first = filter_and(mut p, text, depth)?
+priv fn expression_or(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    let first = expression_and(mut p, text, depth)?
     if !symbol(mut p, text, "||") { return move first }
     let terms: Vec<Expression> = [move first]
     while true {
-        terms.push(filter_and(mut p, text, depth)?)
+        terms.push(expression_and(mut p, text, depth)?)
         if !symbol(mut p, text, "||") { break }
     }
     .Any(move terms)
@@ -107,7 +107,7 @@ priv fn parse_filter(mut p: Parser, text: str) -> Expression fails { semantic.tu
     if semantic.turtle.peek(p.reader, text) != '(' && !semantic.turtle.query_keyword(p.reader, text, "BOUND") {
         fail semantic.turtle.error(p.reader, text, "FILTER expects a parenthesized expression or BOUND(variable)")
     }
-    filter_primary(mut p, text, 0)?
+    expression_primary(mut p, text, 0)?
 }
 
 priv struct Decimal {

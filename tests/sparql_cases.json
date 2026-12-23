@@ -46,5 +46,7 @@
     "values1", "values2", "values3", "values4", "values5", "values6", "values7", "values8",
     {"id": "values-order-by", "ordered": true}, "values-offset-limit", "values-distinct",
     "values-select-star", "values-no-vars-no-rows", "values-no-vars-two-rows"
-  ]
+  ],
+  "sparql11/bind": ["bind04", "bind10", "bind11"],
+  "sparql11/syntax-query": ["test_58", "test_59", "test_62a"]
 }

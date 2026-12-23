@@ -162,6 +162,12 @@ apply_filters: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
                 rows = join(rows, right, [], false)
             },
             .Values(table) => rows = join_values(rows, table),
+            .Bind { expression, target } => {
+                for row in mut rows {
+                    let value = evaluate_expression(expression, row)
+                    row[target] = move value
+                }
+            },
             .Named { name, group: nested } => rows = join(rows, named_rows(dataset, name, nested, empty), [], false),
             .Optional(nested) => {
                 // Only filters directly inside OPTIONAL become left-join conditions.

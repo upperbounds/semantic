@@ -5,6 +5,7 @@ priv enum Step {
     Group(Group),
     Union(Vec<Group>),
     Values(Values),
+    Bind { expression: Expression, target: u64 },
     Named { name: semantic.matching.Slot, group: Group },
     Optional(Group),
 }
@@ -49,7 +50,8 @@ priv struct Parser {
     reader: semantic.turtle.Reader,
     variables: Map<str, u64>,
     blanks: Map<str, Blank>,
-    visible: Set<u64>,
+    visible: Map<u64, u64>,
+    visibility_position: u64,
     steps: u64,
     slots: u64,
     next_group: u64,
@@ -86,9 +88,14 @@ priv fn variable(mut p: Parser, text: str) -> Column fails { semantic.turtle.Par
     Column { name: move name, slot: index }
 }
 
+priv fn mark_visible(mut p: Parser, index: u64) {
+    p.visibility_position += 1
+    p.visible.insert(index, p.visibility_position)
+}
+
 priv fn visible_slot(mut p: Parser, text: str) -> u64 fails { semantic.turtle.ParseError } {
     let index = variable(mut p, text)?.slot
-    let _ = p.visible.insert(index)
+    mark_visible(mut p, index)
     index
 }
 
@@ -178,7 +185,7 @@ priv fn verb(mut p: Parser, text: str) -> semantic.matching.Slot fails { semanti
 }
 
 priv fn unsupported(p: Parser, text: str) -> Option<str> {
-    for word in ["MINUS", "BIND", "SERVICE", "SELECT"] {
+    for word in ["MINUS", "SERVICE", "SELECT"] {
         if semantic.turtle.query_keyword(p.reader, text, word) { return .Some(word.clone()) }
     }
     .None
@@ -197,6 +204,7 @@ priv fn pattern_end(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "OPTIONAL") ||
         semantic.turtle.query_keyword(p.reader, text, "UNION") ||
         semantic.turtle.query_keyword(p.reader, text, "VALUES") ||
+        semantic.turtle.query_keyword(p.reader, text, "BIND") ||
         semantic.turtle.query_keyword(p.reader, text, "FILTER") || unsupported(p, text).is_some()
 }
 
@@ -248,11 +256,29 @@ priv fn group_or_union(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     .Union(move branches)
 }
 
+priv fn parse_bind(mut p: Parser, text: str, group_start: u64) -> Step fails { semantic.turtle.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after BIND") }
+    let expression = expression_or(mut p, text, 0)?
+    if !take_keyword(mut p, text, "AS") {
+        fail semantic.turtle.error(p.reader, text, "expected AS after BIND expression")
+    }
+    let target = variable(mut p, text)?
+    if (p.visible.lookup(target.slot) ?? 0) > group_start {
+        fail semantic.turtle.error(p.reader, text, "BIND target ?${target.name} is already in scope in this group")
+    }
+    semantic.turtle.skip(mut p.reader, text)
+    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after BIND target") }
+    mark_visible(mut p, target.slot)
+    .Bind { expression: move expression, target: target.slot }
+}
+
 priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { semantic.turtle.ParseError } {
     if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL group nesting exceeds 256 levels") }
     semantic.turtle.expect(mut p.reader, text, '{', "expected '{' to open a SPARQL group")?
     semantic.turtle.skip(mut p.reader, text)
     let group = next_group(mut p)
+    // Only variable occurrences since this group opened count toward its BIND scope.
+    let group_start = p.visibility_position
     let steps: Vec<Step> = []
     let filters: Vec<Expression> = []
     while !semantic.turtle.consume(mut p.reader, text, '}') {
@@ -274,6 +300,10 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
             filters.push(parse_filter(mut p, text)?)
         } else if take_keyword(mut p, text, "VALUES") {
             steps.push(.Values(parse_values(mut p, text)?))
+            p.steps += 1
+            group = next_group(mut p)
+        } else if take_keyword(mut p, text, "BIND") {
+            steps.push(parse_bind(mut p, text, group_start)?)
             p.steps += 1
             group = next_group(mut p)
         } else if semantic.turtle.peek(p.reader, text) == '{' {
@@ -302,7 +332,7 @@ priv fn order_key(mut p: Parser, text: str) -> SortKey fails { semantic.turtle.P
         !semantic.turtle.query_keyword(p.reader, text, "BOUND")) {
         fail semantic.turtle.error(p.reader, text, "ORDER BY expects a variable, parenthesized expression, BOUND(...), ASC(...), or DESC(...)")
     }
-    SortKey { expression: filter_primary(mut p, text, 0)?, descending }
+    SortKey { expression: expression_primary(mut p, text, 0)?, descending }
 }
 
 priv fn slice_count(mut p: Parser, text: str, clause: str) -> u64 fails { semantic.turtle.ParseError } {
@@ -353,7 +383,7 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
     let p = Parser {
         reader: semantic.turtle.Reader.new(base, text)?, variables: Map.new(), blanks: Map.new(),
-        visible: Set.new(), steps: 0, slots: 0, next_group: 0,
+        visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
     }
     semantic.turtle.skip(mut p.reader, text)
     while semantic.turtle.query_keyword(p.reader, text, "PREFIX") ||
