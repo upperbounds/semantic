@@ -1,0 +1,270 @@
+namespace semantic.ntriples
+
+pub struct ParseError {
+    pub line: u64,
+    pub column: u64,
+    pub message: str,
+}
+
+@derive(Copy)
+priv struct Cursor {
+    line: u64,
+    at: u64,
+}
+
+priv fn error(c: Cursor, message: str) -> ParseError {
+    ParseError { line: c.line, column: c.at + 1, message: message.clone() }
+}
+
+priv fn peek(c: Cursor, text: str) -> u8 {
+    if c.at < text.len() { text.byte(c.at) } else { 0 }
+}
+
+priv fn expect(mut c: Cursor, text: str, byte: u8, message: str) fails { ParseError } {
+    if c.at == text.len() || peek(c, text) != byte { fail error(c, message) }
+    c.at += 1
+}
+
+priv fn spaces(mut c: Cursor, text: str) {
+    while peek(c, text) == ' ' || peek(c, text) == '\t' {
+        c.at += 1
+    }
+}
+
+priv fn letter(b: u32) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn digit(b: u32) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn hex(b: u8) -> Option<u32> {
+    if digit(b.to_u32()) { return .Some((b - 48).to_u32()) }
+    if b >= 65 && b <= 70 { return .Some((b - 55).to_u32()) }
+    if b >= 97 && b <= 102 { return .Some((b - 87).to_u32()) }
+    .None
+}
+
+priv fn escape(mut c: Cursor, text: str, iri: bool) -> str fails { ParseError } {
+    c.at += 1
+    if c.at == text.len() { fail error(c, "unterminated escape") }
+    let b = peek(c, text)
+    c.at += 1
+    if b == 'u' || b == 'U' {
+        let n: u64 = if b == 'u' { 4 } else { 8 }
+        let scalar: u32 = 0
+        for i in 0..n {
+            let .Some(value) = hex(peek(c, text)) else {
+                fail error(c, "expected a hexadecimal digit")
+            }
+            scalar = scalar * 16 + value
+            c.at += 1
+        }
+        if scalar > 0x10FFFF || (scalar >= 0xD800 && scalar <= 0xDFFF) {
+            fail error(c, "escape is not a Unicode scalar")
+        }
+        return std.text.from_scalar(scalar)
+    }
+    if iri { fail error(c, "expected a Unicode escape in IRI") }
+    match b {
+        't' => "\t",
+        'b' => std.text.from_scalar(8),
+        'n' => "\n",
+        'r' => "\r",
+        'f' => std.text.from_scalar(12),
+        '"' => "\"",
+        '\'' => "'",
+        '\\' => "\\",
+        _ => fail error(c, "invalid literal escape"),
+    }
+}
+
+priv fn iri_forbidden(b: u8) -> bool {
+    b <= 32 || b == '<' || b == '>' || b == '"' || b == '{' || b == '}' ||
+        b == '|' || b == '^' || b == '`' || b == '\\'
+}
+
+priv fn delimited(mut c: Cursor, text: str, end: u8) -> str fails { ParseError } {
+    let iri = end == '>'
+    let value = ""
+    let start = c.at
+    while c.at < text.len() {
+        let b = peek(c, text)
+        if b == end {
+            value.push(text[start..c.at])
+            c.at += 1
+            return move value
+        }
+        if b == '\\' {
+            value.push(text[start..c.at])
+            let decoded = escape(mut c, text, iri)?
+            if iri && iri_forbidden(decoded.byte(0)) { fail error(c, "invalid IRI character") }
+            value.push(decoded)
+            start = c.at
+        } else {
+            if iri && iri_forbidden(b) { fail error(c, "invalid IRI character") }
+            c.at += 1
+        }
+    }
+    fail error(c, "unterminated term")
+}
+
+priv fn read_iri(mut c: Cursor, text: str) -> str fails { ParseError } {
+    expect(mut c, text, '<', "expected an IRI")?
+    let value = delimited(mut c, text, '>')?
+    if value.is_empty() || !letter(value.byte(0).to_u32()) {
+        fail error(c, "expected an absolute IRI")
+    }
+    for i in 1..value.len() {
+        let b = value.byte(i)
+        if b == ':' { return move value }
+        if !(letter(b.to_u32()) || digit(b.to_u32()) || b == '+' || b == '-' || b == '.') {
+            fail error(c, "invalid IRI scheme")
+        }
+    }
+    fail error(c, "expected an absolute IRI")
+}
+
+// The W3C PN_CHARS_BASE ranges, which differ from Unicode's letter category.
+priv fn blank_start(cp: u32) -> bool {
+    letter(cp) || digit(cp) || cp == 95 ||
+        (cp >= 0xC0 && cp <= 0xD6) || (cp >= 0xD8 && cp <= 0xF6) ||
+        (cp >= 0xF8 && cp <= 0x2FF) || (cp >= 0x370 && cp <= 0x37D) ||
+        (cp >= 0x37F && cp <= 0x1FFF) || (cp >= 0x200C && cp <= 0x200D) ||
+        (cp >= 0x2070 && cp <= 0x218F) || (cp >= 0x2C00 && cp <= 0x2FEF) ||
+        (cp >= 0x3001 && cp <= 0xD7FF) || (cp >= 0xF900 && cp <= 0xFDCF) ||
+        (cp >= 0xFDF0 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0xEFFFF)
+}
+
+priv fn read_node(mut c: Cursor, text: str) -> semantic.rdf.Node fails { ParseError } {
+    if peek(c, text) == '<' { return .Iri(read_iri(mut c, text)?) }
+    expect(mut c, text, '_', "expected an IRI or blank node")?
+    expect(mut c, text, ':', "expected ':' after '_'")?
+    let start = c.at
+    let end = start
+    for cp in text[start..text.len()].chars() {
+        if c.at == start && !blank_start(cp) { break }
+        if blank_start(cp) || cp == 45 || cp == 0xB7 ||
+            (cp >= 0x300 && cp <= 0x36F) || (cp >= 0x203F && cp <= 0x2040) {
+            c.at += std.text.from_scalar(cp).len()
+            end = c.at
+        } else if cp == 46 {
+            c.at += 1
+        } else {
+            break
+        }
+    }
+    if end == start { fail error(c, "expected a blank node label") }
+    c.at = end
+    .Blank(text[start..end].clone())
+}
+
+priv fn read_language(mut c: Cursor, text: str) -> str fails { ParseError } {
+    c.at += 1
+    let start = c.at
+    while letter(peek(c, text).to_u32()) { c.at += 1 }
+    if c.at == start { fail error(c, "expected a language tag") }
+    while peek(c, text) == '-' {
+        c.at += 1
+        let part = c.at
+        while letter(peek(c, text).to_u32()) || digit(peek(c, text).to_u32()) { c.at += 1 }
+        if c.at == part { fail error(c, "expected a language subtag") }
+    }
+    text[start..c.at].lower()
+}
+
+priv fn read_object(mut c: Cursor, text: str) -> semantic.rdf.Object fails { ParseError } {
+    if peek(c, text) != '"' { return .Resource(read_node(mut c, text)?) }
+    c.at += 1
+    let lexical = delimited(mut c, text, '"')?
+    let kind: semantic.rdf.LiteralKind = match peek(c, text) {
+        '@' => .Language(read_language(mut c, text)?),
+        '^' => {
+            c.at += 1
+            expect(mut c, text, '^', "expected '^^' before datatype")?
+            .Datatype(read_iri(mut c, text)?)
+        },
+        _ => .Datatype(semantic.rdf.STRING),
+    }
+    .Value(semantic.rdf.Literal { lexical: move lexical, kind: move kind })
+}
+
+priv fn read_line(text: str, line: u64) -> Option<semantic.rdf.Triple> fails { ParseError } {
+    let c = Cursor { line, at: 0 }
+    spaces(mut c, text)
+    if c.at == text.len() || peek(c, text) == '#' { return .None }
+    let subject = read_node(mut c, text)?
+    spaces(mut c, text)
+    let predicate = read_iri(mut c, text)?
+    spaces(mut c, text)
+    let object = read_object(mut c, text)?
+    spaces(mut c, text)
+    expect(mut c, text, '.', "expected '.' after triple")?
+    spaces(mut c, text)
+    if c.at != text.len() && peek(c, text) != '#' { fail error(c, "unexpected text after triple") }
+    .Some(semantic.rdf.Triple { subject: move subject, predicate: move predicate, object: move object })
+}
+
+/// Parses RDF 1.1 N-Triples. Error columns are 1-based byte offsets on the line.
+pub fn parse(text: str) -> Vec<semantic.rdf.Triple> fails { ParseError } {
+    let triples: Vec<semantic.rdf.Triple> = []
+    let start: u64 = 0
+    let line: u64 = 1
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '\r' || b == '\n' {
+            if read_line(text[start..at], line)? is .Some(triple) { triples.push(move triple) }
+            if b == '\r' && at + 1 < text.len() && text.byte(at + 1) == '\n' { at += 1 }
+            start = at + 1
+            line += 1
+        }
+        at += 1
+    }
+    if read_line(text[start..text.len()], line)? is .Some(triple) { triples.push(move triple) }
+    move triples
+}
+
+priv fn write_node(mut out: str, node: semantic.rdf.Node) {
+    match node {
+        .Iri(iri) => out.push("<$iri>"),
+        .Blank(label) => out.push("_:$label"),
+    }
+}
+
+priv fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
+    out.push("\"")
+    for cp in literal.lexical.chars() {
+        out.push(match cp {
+            8 => "\\b",
+            9 => "\\t",
+            10 => "\\n",
+            12 => "\\f",
+            13 => "\\r",
+            34 => "\\\"",
+            92 => "\\\\",
+            _ => std.text.from_scalar(cp),
+        })
+    }
+    out.push("\"")
+    match literal.kind {
+        .Datatype(iri) => if iri != semantic.rdf.STRING { out.push("^^<$iri>") },
+        .Language(tag) => out.push("@$tag"),
+    }
+}
+
+/// Writes one triple per line. Terms must contain valid IRIs, labels and tags.
+pub fn serialize(triples: Vec<semantic.rdf.Triple>) -> str {
+    let out = ""
+    for triple in triples {
+        write_node(mut out, triple.subject)
+        out.push(" <${triple.predicate}> ")
+        match triple.object {
+            .Resource(node) => write_node(mut out, node),
+            .Value(literal) => write_literal(mut out, literal),
+        }
+        out.push(" .\n")
+    }
+    move out
+}

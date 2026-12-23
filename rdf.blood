@@ -1,0 +1,35 @@
+namespace semantic.rdf
+
+@derive(Eq)
+pub enum Node {
+    Iri(str),
+    Blank(str),
+}
+
+@derive(Eq)
+pub enum LiteralKind {
+    Datatype(str),
+    Language(str),
+}
+
+@derive(Eq)
+pub struct Literal {
+    pub lexical: str,
+    pub kind: LiteralKind,
+}
+
+@derive(Eq)
+pub enum Object {
+    Resource(Node),
+    Value(Literal),
+}
+
+/// Blank node labels identify nodes within one document.
+@derive(Eq)
+pub struct Triple {
+    pub subject: Node,
+    pub predicate: str,
+    pub object: Object,
+}
+
+pub const STRING: str = "http://www.w3.org/2001/XMLSchema#string"

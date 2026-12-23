@@ -1,0 +1,114 @@
+namespace semantic.iri
+
+priv struct Parts {
+    scheme: str,
+    authority: Option<str>,
+    path: str,
+    query: Option<str>,
+    fragment: Option<str>,
+}
+
+priv fn scheme_end(value: str) -> u64 {
+    let at: u64 = 0
+    for cp in value.chars() {
+        if cp == 58 { return at }
+        let letter = (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122)
+        if !letter && (at == 0 || !(cp >= 48 && cp <= 57 || cp == 43 || cp == 45 || cp == 46)) {
+            break
+        }
+        at += 1
+    }
+    0
+}
+
+pub fn is_absolute(value: str) -> bool {
+    scheme_end(value) != 0
+}
+
+priv fn parts(value: str) -> Parts {
+    let fragment_at = value.find("#") ?? value.len()
+    let before_fragment = value[0..fragment_at]
+    let query_at = before_fragment.find("?") ?? fragment_at
+    let colon = scheme_end(value)
+    let scheme = value[0..colon].clone()
+    let start = if colon == 0 { 0 } else { colon + 1 }
+    let authority: Option<str> = .None
+    if value[start..query_at].starts_with("//") {
+        start += 2
+        let end = start + (value[start..query_at].find("/") ?? (query_at - start))
+        authority = .Some(value[start..end].clone())
+        start = end
+    }
+    Parts {
+        scheme: move scheme,
+        authority: move authority,
+        path: value[start..query_at].clone(),
+        query: if query_at < fragment_at { .Some(value[query_at + 1..fragment_at].clone()) } else { .None },
+        fragment: if fragment_at < value.len() { .Some(value[fragment_at + 1..value.len()].clone()) } else { .None },
+    }
+}
+
+// RFC 3986 dot-segment removal preserves empty path segments and trailing slashes.
+priv fn remove_dot_segments(path: str) -> str {
+    let segments: Vec<str> = []
+    let at: u64 = 0
+    while at < path.len() {
+        let rest = path[at..path.len()]
+        if rest.starts_with("../") {
+            at += 3
+        } else if rest.starts_with("./") || rest.starts_with("/./") {
+            at += 2
+        } else if rest == "/." {
+            segments.push("/")
+            break
+        } else if rest.starts_with("/../") || rest == "/.." {
+            if !segments.is_empty() { let _ = segments.pop() ?? "" }
+            if rest == "/.." {
+                segments.push("/")
+                break
+            }
+            at += 3
+        } else if rest == "." || rest == ".." {
+            break
+        } else {
+            let start = if rest.starts_with("/") { at + 1 } else { at }
+            let tail = path[start..path.len()]
+            let end = start + (tail.find("/") ?? tail.len())
+            segments.push(path[at..end].clone())
+            at = end
+        }
+    }
+    std.text.join(segments, "")
+}
+
+priv fn merge_path(base: Parts, path: str) -> str {
+    if base.authority.is_some() && base.path.is_empty() { return "/$path" }
+    let end: u64 = 0
+    for i in 0..base.path.len() {
+        if base.path.byte(i) == '/' { end = i + 1 }
+    }
+    "${base.path[0..end]}$path"
+}
+
+/// Resolves an IRI reference without URL normalization or percent encoding.
+pub fn resolve(base_iri: str, reference: str) -> str {
+    let r = parts(reference)
+    if !r.scheme.is_empty() { return reference.clone() }
+    let base = parts(base_iri)
+    let result = "${base.scheme}:"
+    let own_authority = r.authority.is_some()
+    let authority = if own_authority { r.authority.clone() } else { base.authority.clone() }
+    if authority is .Some(value) { result.push("//$value") }
+    let inherit_path = !own_authority && r.path.is_empty()
+    if inherit_path {
+        result.push(base.path)
+    } else if own_authority || r.path.starts_with("/") {
+        result.push(remove_dot_segments(r.path))
+    } else {
+        result.push(remove_dot_segments(merge_path(base, r.path)))
+    }
+    let query = if inherit_path && r.query.is_none() { base.query.clone() } else { r.query.clone() }
+    if query is .Some(value) { result.push("?$value") }
+    if r.fragment is .Some(value) { result.push("#$value") }
+    move result
+}

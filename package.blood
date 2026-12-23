@@ -1,0 +1,5 @@
+Package {
+    name: "semantic"
+    version: "0.1.0"
+    entry: "semantic.main"
+}

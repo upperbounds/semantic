@@ -1,0 +1,49 @@
+namespace semantic.turtle
+
+test "Turtle resolves base and prefixes without normalizing IRI or literal spelling" {
+    let text = "@base <https://Example.test/a/b?x> .\n@prefix ex: <../ns/> .\n<./> ex:n%20ame +01, .5, 1.e2 ; ex:flag true ."
+    let triples = parse(text, "")?
+    let output = serialize(triples)
+    assert triples.len() == 4
+    assert output.contains("<https://Example.test/a/> <https://Example.test/ns/n%20ame>")
+    assert output.contains("\"+01\"^^<http://www.w3.org/2001/XMLSchema#integer>")
+    assert output.contains("\".5\"^^<http://www.w3.org/2001/XMLSchema#decimal>")
+    assert output.contains("\"1.e2\"^^<http://www.w3.org/2001/XMLSchema#double>")
+    assert output.contains("\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>")
+    assert parse(output, "")? == triples
+}
+
+test "Turtle expands lists and keeps labeled and anonymous blank nodes distinct" {
+    let input = "@prefix : <urn:ex:> .\n_:b0 :p ([ :q 'hi'@EN ] _:b0) ."
+    let triples = parse(input, "")?
+    let output = serialize(triples)
+    assert triples.len() == 6
+    assert output.contains("_:b0 <urn:ex:p> _:b1 .")
+    assert output.contains("_:b1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> _:b2 .")
+    assert output.contains("_:b2 <urn:ex:q> \"hi\"@en .")
+    assert output.contains("_:b3 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> _:b0 .")
+    assert semantic.ntriples.parse(output)? == triples
+}
+
+test "Turtle gives a source location for undeclared prefixes" {
+    let input = "@prefix : <urn:ex:> .\r\n:s missing:p :o ."
+    let failure = try {
+        let _ = parse(input, "")?
+        ParseError { line: 0, column: 0, message: "" }
+    } catch {
+        ParseError { line, column, message } => ParseError { line, column, message },
+    }
+    assert failure.line == 2
+    assert failure.column == 12
+    assert failure.message == "undefined prefix 'missing'"
+}
+
+test "relative IRIs inherit a query only when the path is empty" {
+    let base = "http://a/b/c/d;p?q#f"
+    assert semantic.iri.resolve(base, "#x") == "http://a/b/c/d;p?q#x"
+    assert semantic.iri.resolve(base, "?x") == "http://a/b/c/d;p?x"
+    assert semantic.iri.resolve(base, "../g") == "http://a/b/g"
+    assert semantic.iri.resolve(base, "/./g/../") == "http://a/"
+    assert semantic.iri.resolve(base, "//b//g") == "http://b//g"
+    assert semantic.iri.resolve(base, "g?y/../x") == "http://a/b/c/g?y/../x"
+}

@@ -1,0 +1,45 @@
+namespace semantic.ntriples
+
+test "N-Triples round trip keeps RDF terms and lexical forms" {
+    let input = "# a comment\n<urn:s> <urn:p> \"01\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n_:α.b <urn:p> \"caf\\u00e9\\n\"@FR-ca .\n<urn:s> <urn:p> _:α.b.\n<urn:s> <urn:p> \"\\U0001F642\" .\n"
+    let triples = parse(input)?
+    assert triples.len() == 4
+    let output = serialize(triples)
+    assert output.contains("\"01\"^^<http://www.w3.org/2001/XMLSchema#integer>")
+    assert output.contains("\"café\\n\"@fr-ca")
+    assert output.contains("\"🙂\"")
+    assert parse(output)? == triples
+}
+
+test "N-Triples reports line and byte column across line endings" {
+    let input = "# comment\r\n\r<urn:s> <urn:p> \"text\""
+    let error = try {
+        let _ = parse(input)?
+        ParseError { line: 0, column: 0, message: "" }
+    } catch {
+        ParseError { line, column, message } => ParseError { line, column, message },
+    }
+    assert error.line == 3
+    assert error.column == 23
+}
+
+test "N-Triples rejects invalid constructs" {
+    let invalid = [
+        "<relative> <urn:p> <urn:o> .",
+        "<urn:s> _:predicate <urn:o> .",
+        "<urn:s> <urn:p> \"x\"@en- .",
+        "<urn:s> <urn:p> \"\\uD800\" .",
+        "<urn:s> <urn:p> \"\\UFFFFFFFF\" .",
+        "<urn:s> <urn:p> _:bad..",
+        "_::a <urn:p> <urn:o> .",
+        "_:abc:def <urn:p> <urn:o> .",
+        "<urn:s> <urn:p> <urn:o> . trailing",
+    ]
+    for input in invalid {
+        let accepted = try {
+            let _ = parse(input)?
+            true
+        } catch { ParseError { .. } => false }
+        assert !accepted
+    }
+}
