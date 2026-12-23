@@ -1,0 +1,139 @@
+namespace semantic.sparql
+
+@derive(Copy, Eq)
+priv enum ArithmeticOperator {
+    Add,
+    Subtract,
+    Multiply,
+}
+
+priv struct ArithmeticOperand {
+    op: ArithmeticOperator,
+    expression: Expression,
+}
+
+priv fn numeric_kind(literal: semantic.rdf.Literal) -> u8 {
+    if literal.kind is .Datatype(datatype) { number_kind(datatype) } else { 0 }
+}
+
+priv fn numeric_literal(move lexical: str, kind: u8) -> semantic.rdf.Literal {
+    let datatype = match kind {
+        1 => "integer",
+        2 => "decimal",
+        3 => "float",
+        _ => "double",
+    }
+    semantic.rdf.Literal { lexical: move lexical, kind: .Datatype("$XSD$datatype") }
+}
+
+// Decimal stores significant digits and the position of the decimal point.
+// Scale those digits into a signed integer coefficient times 10^exponent.
+priv fn decimal_exponent(number: Decimal) -> i64 {
+    number.magnitude - number.digits.len().to_i64()
+}
+
+priv fn coefficient(number: Decimal, exponent: i64) -> std.bigint.BigInt fails { std.Malformed } {
+    if number.digits.is_empty() { return std.bigint.BigInt.zero() }
+    let sign = if number.negative { "-" } else { "" }
+    let zeros = std.text.repeat("0", (decimal_exponent(number) - exponent).to_u64())
+    std.bigint.BigInt.parse_radix("$sign${number.digits}$zeros", 10)?
+}
+
+priv fn exact_literal(number: std.bigint.BigInt, exponent: i64, kind: u8) -> semantic.rdf.Literal {
+    if number.is_zero() { return numeric_literal(if kind == 1 { "0" } else { "0.0" }, kind) }
+    let sign = if number.is_neg() { "-" } else { "" }
+    let digits = number.abs().to_str()
+    if exponent >= 0 {
+        let zeros = std.text.repeat("0", exponent.to_u64())
+        let fraction = if kind == 1 { "" } else { ".0" }
+        return numeric_literal("$sign$digits$zeros$fraction", kind)
+    }
+
+    let point = digits.len().to_i64() + exponent
+    let split = std.num.max(0, point).to_u64()
+    let whole = if split == 0 { "0" } else { digits[0..split].clone() }
+    let zeros = std.text.repeat("0", (split.to_i64() - point).to_u64())
+    let end = digits.len()
+    while end > split + 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    numeric_literal("$sign$whole.$zeros${digits[split..end]}", kind)
+}
+
+priv fn exact_arithmetic(op: ArithmeticOperator, left: Decimal, right: Decimal, kind: u8)
+-> semantic.rdf.Literal fails { std.Malformed } {
+    let a_exp = decimal_exponent(left)
+    let b_exp = decimal_exponent(right)
+    if op == .Multiply {
+        let a = coefficient(left, a_exp)?
+        let b = coefficient(right, b_exp)?
+        return exact_literal(a.mul(b), a_exp + b_exp, kind)
+    }
+    let exponent = std.num.min(a_exp, b_exp)
+    let a = coefficient(left, exponent)?
+    let b = coefficient(right, exponent)?
+    let result = if op == .Add { a.add(b) } else { a.sub(b) }
+    exact_literal(result, exponent, kind)
+}
+
+priv fn float_literal(value: f64, kind: u8) -> semantic.rdf.Literal {
+    let lexical = ""
+    if std.f64.is_nan(value) {
+        lexical.push("NaN")
+    } else if std.f64.is_infinite(value) {
+        lexical.push(if value < 0.0 { "-INF" } else { "INF" })
+    } else if kind == 3 {
+        std.text.push_f32_shortest(mut lexical, value.to_f32())
+    } else {
+        std.text.push_f64_shortest(mut lexical, value)
+        if !lexical.contains("e") { lexical.push("e0") }
+    }
+    numeric_literal(move lexical, kind)
+}
+
+priv fn float_arithmetic(op: ArithmeticOperator, left: f64, right: f64, kind: u8) -> f64 {
+    if kind == 3 {
+        let a = left.to_f32()
+        let b = right.to_f32()
+        let result = match op {
+            .Add => a + b,
+            .Subtract => a - b,
+            .Multiply => a * b,
+        }
+        return result.to_f64()
+    }
+    match op {
+        .Add => left + right,
+        .Subtract => left - right,
+        .Multiply => left * right,
+    }
+}
+
+priv fn arithmetic(op: ArithmeticOperator, left: semantic.rdf.Literal, right: semantic.rdf.Literal)
+-> Option<semantic.rdf.Literal> {
+    let a_kind = numeric_kind(left)
+    let b_kind = numeric_kind(right)
+    if a_kind == 0 || b_kind == 0 { return .None }
+    let kind = std.num.max(a_kind, b_kind)
+    if kind <= 2 {
+        let .Some(a) = decimal(left.lexical, a_kind == 1) else { return .None }
+        let .Some(b) = decimal(right.lexical, b_kind == 1) else { return .None }
+        let result = exact_arithmetic(op, a, b, kind) catch { std.Malformed { .. } => return .None }
+        return .Some(move result)
+    }
+    let .Some(a) = promoted_float(left.lexical, a_kind, kind) else { return .None }
+    let .Some(b) = promoted_float(right.lexical, b_kind, kind) else { return .None }
+    .Some(float_literal(float_arithmetic(op, a, b, kind), kind))
+}
+
+priv fn numeric_sign(literal: semantic.rdf.Literal, negate: bool) -> Option<semantic.rdf.Object> {
+    let kind = numeric_kind(literal)
+    if kind == 0 { return .None }
+    if kind <= 2 {
+        let .Some(number) = decimal(literal.lexical, kind == 1) else { return .None }
+        if !negate { return .Some(.Value(literal.clone())) }
+        let exponent = decimal_exponent(number)
+        let value = coefficient(number, exponent) catch { std.Malformed { .. } => return .None }
+        return .Some(.Value(exact_literal(value.neg(), exponent, kind)))
+    }
+    let .Some(value) = float_number(literal.lexical, kind) else { return .None }
+    .Some(.Value(if negate { float_literal(-value, kind) } else { literal.clone() }))
+}

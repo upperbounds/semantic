@@ -198,6 +198,46 @@ test "SPARQL BIND target scope is local to each group and includes earlier subgr
     }
 }
 
+test "SPARQL arithmetic keeps exact values and respects precedence" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT * {
+            BIND(2+3*4-5-1 AS ?precedence)
+            BIND((2+3)*4 AS ?grouped)
+            BIND(-(?grouped) + +(?precedence) AS ?signed)
+            BIND(99999999999999999999*10 + 1 AS ?integer)
+            BIND(9007199254740993.0 + 0.000000000000000001 AS ?decimal)
+            BIND(-0.0002 * 0.003 AS ?product)
+            BIND(1- -2 AS ?adjacent)
+        }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) ==
+        "?precedence\t?grouped\t?signed\t?integer\t?decimal\t?product\t?adjacent\n8\t20\t-12\t999999999999999999991\t9007199254740993.000000000000000001\t-0.0000006\t3\n"
+}
+
+test "SPARQL arithmetic promotes numerics and unbinds erroneous BIND expressions" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        SELECT ?single ?double ?decimal ?invalid ?missing {
+            BIND("16777216"^^xsd:float + 1 AS ?single)
+            BIND(?single + 1e0 AS ?double)
+            BIND(0.1 * 10 AS ?decimal)
+            BIND("bad"^^xsd:integer + 1 AS ?invalid)
+            BIND(?unbound * 0 AS ?missing)
+            FILTER(?double = 16777217 && !BOUND(?invalid) && !BOUND(?missing))
+        }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) ==
+        "?single\t?double\t?decimal\t?invalid\t?missing\n\"16777216.0\"^^<http://www.w3.org/2001/XMLSchema#float>\t16777217.0e0\t1.0\t\t\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -218,11 +258,11 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT * {} VALUES ?x { 1 } LIMIT 2",
         "SELECT * { BIND(1 ?x) }",
         "SELECT * { BIND(1 AS <urn:x>) }",
-        "SELECT * { BIND(1 + 2 AS ?x) }",
+        "SELECT * { BIND(1 / 2 AS ?x) }",
         "SELECT * { _:x ?p ?o BIND(1 AS ?v) _:x ?p ?o }",
         "SELECT ?s { ?s ?p ?o } ORDER BY",
         "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
-        "SELECT ?s { ?s ?p ?o } ORDER BY (?o + 1)",
+        "SELECT ?s { ?s ?p ?o } ORDER BY (?o / 1)",
         "SELECT ?s { ?s ?p ?o } LIMIT -1",
         "SELECT ?s { ?s ?p ?o } OFFSET 1.5",
         "SELECT ?s { ?s ?p ?o } LIMIT 18446744073709551616",

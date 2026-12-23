@@ -6,6 +6,8 @@ priv enum Expression {
     Not(Expression),
     All(Vec<Expression>),
     Any(Vec<Expression>),
+    NumericSign { operand: Expression, negate: bool },
+    Arithmetic { first: Expression, rest: Vec<ArithmeticOperand> },
     Relational { left: Expression, op: Relation, right: Expression },
 }
 
@@ -60,7 +62,44 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
 priv fn expression_unary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
     if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL expression nesting exceeds 256 levels") }
     if symbol(mut p, text, "!") { return .Not(expression_unary(mut p, text, depth + 1)?) }
+    let sign = semantic.turtle.peek(p.reader, text)
+    if sign == '+' || sign == '-' {
+        let after = p.reader.at + 1
+        if after < text.len() {
+            let byte = text.byte(after)
+            // An adjacent sign is part of a numeric literal and keeps its lexical form.
+            if byte == '.' || (byte >= '0' && byte <= '9') { return expression_primary(mut p, text, depth)? }
+        }
+        p.reader.at = after
+        semantic.turtle.skip(mut p.reader, text)
+        return .NumericSign { operand: expression_unary(mut p, text, depth + 1)?, negate: sign == '-' }
+    }
     expression_primary(mut p, text, depth)?
+}
+
+priv fn expression_product(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    let first = expression_unary(mut p, text, depth)?
+    let rest: Vec<ArithmeticOperand> = []
+    while symbol(mut p, text, "*") {
+        rest.push(ArithmeticOperand { op: .Multiply, expression: expression_unary(mut p, text, depth)? })
+    }
+    if rest.is_empty() { move first } else { .Arithmetic { first: move first, rest: move rest } }
+}
+
+priv fn expression_sum(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+    let first = expression_product(mut p, text, depth)?
+    let rest: Vec<ArithmeticOperand> = []
+    while true {
+        let op: ArithmeticOperator = if symbol(mut p, text, "+") {
+            .Add
+        } else if symbol(mut p, text, "-") {
+            .Subtract
+        } else {
+            break
+        }
+        rest.push(ArithmeticOperand { op, expression: expression_product(mut p, text, depth)? })
+    }
+    if rest.is_empty() { move first } else { .Arithmetic { first: move first, rest: move rest } }
 }
 
 priv fn relation(mut p: Parser, text: str) -> Option<Relation> {
@@ -74,9 +113,9 @@ priv fn relation(mut p: Parser, text: str) -> Option<Relation> {
 }
 
 priv fn expression_relation(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    let left = expression_unary(mut p, text, depth)?
+    let left = expression_sum(mut p, text, depth)?
     if relation(mut p, text) is .Some(op) {
-        return .Relational { left: move left, op, right: expression_unary(mut p, text, depth)? }
+        return .Relational { left: move left, op, right: expression_sum(mut p, text, depth)? }
     }
     move left
 }
@@ -170,6 +209,10 @@ priv fn number_kind(datatype: str) -> u8 {
 }
 
 priv fn float_number(text: str, kind: u8) -> Option<f64> {
+    promoted_float(text, kind, kind)
+}
+
+priv fn promoted_float(text: str, kind: u8, promoted: u8) -> Option<f64> {
     let lexical = text.trim()
     if kind <= 2 && decimal(lexical, kind == 1).is_none() { return .None }
     let value = match lexical {
@@ -182,10 +225,14 @@ priv fn float_number(text: str, kind: u8) -> Option<f64> {
             if start == lexical.len() { return .None }
             let first = lexical.byte(start)
             if first != '.' && (first < '0' || first > '9') { return .None }
+            if kind == 3 || promoted == 3 {
+                let single = std.num.parse_f32(lexical) catch { std.Malformed { .. } => return .None }
+                return .Some(single.to_f64())
+            }
             std.num.parse_f64(lexical) catch { std.Malformed { .. } => return .None }
         },
     }
-    .Some(float_precision(value, kind == 3))
+    .Some(value)
 }
 
 priv fn float_precision(number: f64, single_precision: bool) -> f64 {
@@ -215,10 +262,8 @@ priv fn compare_numbers(op: Relation, left: str, left_kind: u8, right: str, righ
         let .Some(b) = decimal(right, right_kind == 1) else { return .None }
         return .Some(applies(op, compare_decimal(a, b)))
     }
-    let .Some(a) = float_number(left, left_kind) else { return .None }
-    let .Some(b) = float_number(right, right_kind) else { return .None }
-    let x = float_precision(a, kind == 3)
-    let y = float_precision(b, kind == 3)
+    let .Some(x) = promoted_float(left, left_kind, kind) else { return .None }
+    let .Some(y) = promoted_float(right, right_kind, kind) else { return .None }
     if std.f64.is_nan(x) || std.f64.is_nan(y) { return .Some(op == .NotEqual) }
     .Some(applies(op, compare_float(x, y)))
 }
@@ -306,6 +351,20 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
         },
         .All(terms) => evaluate_condition(terms, bindings, false),
         .Any(terms) => evaluate_condition(terms, bindings, true),
+        .NumericSign { operand, negate } => {
+            let .Some(.Value(literal)) = evaluate_expression(operand, bindings) else { return .None }
+            numeric_sign(literal, negate)
+        },
+        .Arithmetic { first, rest } => {
+            let .Some(.Value(initial)) = evaluate_expression(first, bindings) else { return .None }
+            let value = initial.clone()
+            for operand in rest {
+                let .Some(.Value(right)) = evaluate_expression(operand.expression, bindings) else { return .None }
+                let .Some(result) = arithmetic(operand.op, value, right) else { return .None }
+                value = move result
+            }
+            .Some(.Value(move value))
+        },
         .Relational { left, op, right } => {
             let .Some(a) = evaluate_expression(left, bindings) else { return .None }
             let .Some(b) = evaluate_expression(right, bindings) else { return .None }
