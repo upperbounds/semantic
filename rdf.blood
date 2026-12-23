@@ -1,6 +1,6 @@
 namespace semantic.rdf
 
-@derive(Eq)
+@derive(Eq, Hash)
 pub enum Node {
     Iri(str),
     Blank(str),
@@ -30,6 +30,18 @@ pub struct Triple {
     pub subject: Node,
     pub predicate: str,
     pub object: Object,
+}
+
+pub struct Quad {
+    pub triple: Triple,
+    pub graph_name: Option<Node>,
+}
+
+/// A default graph and zero or more named graphs. Blank node identities are
+/// shared across graphs in a dataset, but not across separately parsed files.
+pub struct Dataset {
+    pub default_graph: Vec<Triple>,
+    pub named_graphs: Map<Node, Vec<Triple>>,
 }
 
 pub const STRING: str = "http://www.w3.org/2001/XMLSchema#string"

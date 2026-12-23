@@ -1,0 +1,40 @@
+namespace semantic.nquads
+
+test "N-Quads keeps default, IRI-named and blank-node-named graphs distinct" {
+    let input = "_:same <urn:p> <urn:o> .\r\n_:same <urn:p> \"x\"@FR <urn:graph> .\n<urn:s> <urn:p> _:same _:same.\n<urn:s> <urn:p> \"y\" <urn:graph> . # another triple in the same graph"
+    let dataset = parse(input)?
+    let iri: semantic.rdf.Node = .Iri("urn:graph")
+    let blank: semantic.rdf.Node = .Blank("same")
+    assert dataset.default_graph.len() == 1
+    assert dataset.named_graphs.len() == 2
+    assert dataset.default_graph[0].subject == blank
+    assert (dataset.named_graphs.get(iri)?).len() == 2
+    assert (dataset.named_graphs.get(blank)?).len() == 1
+    let output = serialize(dataset)?
+    assert output.contains("_:same <urn:p> \"x\"@fr <urn:graph> .")
+    assert output.contains("<urn:s> <urn:p> _:same _:same .")
+    let round_trip = parse(output)?
+    assert round_trip.default_graph == dataset.default_graph
+    assert round_trip.named_graphs.get(iri)? == dataset.named_graphs.get(iri)?
+    assert round_trip.named_graphs.get(blank)? == dataset.named_graphs.get(blank)?
+}
+
+test "N-Quads rejects a literal or relative IRI as a graph name" {
+    for input in ["<urn:s> <urn:p> <urn:o> \"label\" .", "<urn:s> <urn:p> <urn:o> <relative> ."] {
+        let accepted = try {
+            let _ = parse(input)?
+            true
+        } catch { semantic.ntriples.ParseError { .. } => false }
+        assert !accepted
+    }
+}
+
+test "N-Quads cannot silently drop an empty named graph" {
+    let dataset = semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() }
+    dataset.named_graphs.insert(.Iri("urn:empty"), [])
+    let written = try {
+        let _ = serialize(dataset)?
+        true
+    } catch { EmptyNamedGraph { .. } => false }
+    assert !written
+}

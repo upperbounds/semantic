@@ -1,0 +1,35 @@
+namespace semantic.nquads
+
+pub struct EmptyNamedGraph {
+    pub name: semantic.rdf.Node,
+}
+
+/// Parses an RDF 1.1 dataset, preserving graph names and document-wide blank nodes.
+pub fn parse(text: str) -> semantic.rdf.Dataset fails { semantic.ntriples.ParseError } {
+    let dataset = semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() }
+    let reader = semantic.ntriples.LineReader.new(true)
+    while reader.next(text)? is .Some(quad) {
+        if quad.graph_name is .Some(name) {
+            let index = dataset.named_graphs.ensure(move name, [])
+            dataset.named_graphs.push_at(index, move quad.triple)
+        } else {
+            dataset.default_graph.push(move quad.triple)
+        }
+    }
+    move dataset
+}
+
+/// Writes an RDF 1.1 dataset. N-Quads cannot encode an empty named graph.
+pub fn serialize(dataset: semantic.rdf.Dataset) -> str fails { EmptyNamedGraph } {
+    let out = ""
+    for triple in dataset.default_graph { semantic.ntriples.write_line(mut out, triple, .None) }
+    let names = dataset.named_graphs.keys_view()
+    let graphs = dataset.named_graphs.values_view()
+    for i in 0..names.len() {
+        let triples = graphs[i]
+        if triples.is_empty() { fail EmptyNamedGraph { name: names[i].clone() } }
+        let name: Option<semantic.rdf.Node> = .Some(names[i].clone())
+        for triple in triples { semantic.ntriples.write_line(mut out, triple, name) }
+    }
+    move out
+}

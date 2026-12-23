@@ -1,0 +1,24 @@
+namespace semantic.trig
+
+/// Parses RDF 1.1 TriG. Error columns count bytes.
+pub fn parse(text: str, base: str) -> semantic.rdf.Dataset fails { semantic.turtle.ParseError } {
+    semantic.turtle.parse_dataset(text, base)?
+}
+
+/// Writes the default graph as triples and named graphs as GRAPH blocks.
+pub fn serialize(dataset: semantic.rdf.Dataset) -> str {
+    let out = semantic.ntriples.serialize(dataset.default_graph)
+    let names = dataset.named_graphs.keys_view()
+    let graphs = dataset.named_graphs.values_view()
+    for i in 0..names.len() {
+        out.push("GRAPH ")
+        semantic.ntriples.write_node(mut out, names[i])
+        out.push(" {\n")
+        for triple in graphs[i] {
+            out.push("    ")
+            semantic.ntriples.write_line(mut out, triple, .None)
+        }
+        out.push("}\n")
+    }
+    move out
+}

@@ -1,6 +1,6 @@
 namespace semantic
 
-priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to ntriples|turtle [--base IRI] FILE\n\nInput is Turtle for .ttl files and N-Triples otherwise.\n"
+priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to ntriples|nquads|turtle|trig [--base IRI] FILE\n\nInput is Turtle (.ttl), TriG (.trig), N-Quads (.nq), or N-Triples (otherwise).\n"
 
 priv fn file_base(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let absolute = std.sys.Fs.resolve(path)?
@@ -23,7 +23,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         } catch { std.sys.IoError { .. } => 1 }
     }
     let convert = args.len() >= 4 && args[0] == "convert" && args[1] == "--to" &&
-        (args[2] == "ntriples" || args[2] == "turtle" || args[2] == "ttl")
+        (args[2] == "ntriples" || args[2] == "nquads" || args[2] == "turtle" || args[2] == "ttl" || args[2] == "trig")
     let validate = args.len() >= 2 && args[0] == "validate"
     if !convert && !validate {
         std.sys.Stdio.eprintln(USAGE)
@@ -37,23 +37,38 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
     let path = if with_base { args[first + 2] } else { args[first] }
     let turtle = path.ends_with(".ttl")
-    if with_base && (!turtle || args[first + 1].is_empty()) {
-        std.sys.Stdio.eprintln("--base requires a nonempty IRI and a .ttl input")
+    let trig = path.ends_with(".trig")
+    if with_base && (!(turtle || trig) || args[first + 1].is_empty()) {
+        std.sys.Stdio.eprintln("--base requires a nonempty IRI and a .ttl or .trig input")
         return 2
     }
     try {
         let text = std.sys.Fs.read_text(path)?
-        let triples = if turtle {
+        let dataset = if path.ends_with(".nq") {
+            semantic.nquads.parse(text)?
+        } else if trig {
             let base = if with_base { args[first + 1].clone() } else { file_base(path)? }
-            semantic.turtle.parse(text, base)?
+            semantic.trig.parse(text, base)?
         } else {
-            semantic.ntriples.parse(text)?
+            let triples = if turtle {
+                let base = if with_base { args[first + 1].clone() } else { file_base(path)? }
+                semantic.turtle.parse(text, base)?
+            } else {
+                semantic.ntriples.parse(text)?
+            }
+            semantic.rdf.Dataset { default_graph: move triples, named_graphs: Map.new() }
         }
         if convert {
-            let output = if args[2] == "ntriples" {
-                semantic.ntriples.serialize(triples)
-            } else {
-                semantic.turtle.serialize(triples)
+            let target = args[2]
+            if target != "nquads" && target != "trig" && !dataset.named_graphs.is_empty() {
+                std.sys.Stdio.eprintln("$path: cannot convert named graphs to $target; use --to trig or --to nquads")
+                return 1
+            }
+            let output = match target {
+                "nquads" => semantic.nquads.serialize(dataset)?,
+                "trig" => semantic.trig.serialize(dataset),
+                "ntriples" => semantic.ntriples.serialize(dataset.default_graph),
+                _ => semantic.turtle.serialize(dataset.default_graph),
             }
             std.sys.Stdio.write_out(output)?
         }
@@ -65,6 +80,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         },
         semantic.turtle.ParseError { line, column, message } => {
             std.sys.Stdio.eprintln("$path:$line:$column: $message")
+            1
+        },
+        semantic.nquads.EmptyNamedGraph { .. } => {
+            std.sys.Stdio.eprintln("$path: N-Quads cannot represent an empty named graph")
             1
         },
         std.Malformed { .. } => {

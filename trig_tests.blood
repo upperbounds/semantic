@@ -1,0 +1,35 @@
+namespace semantic.trig
+
+test "TriG merges repeated graph blocks and represents empty named graphs" {
+    let input = "@prefix : <urn:ex:> .\n{ :d :p _:shared }\nGRAPH :g { _:shared :p :o }\n:g { :s :p _:shared . }\n:empty {}"
+    let dataset = parse(input, "")?
+    let graph: semantic.rdf.Node = .Iri("urn:ex:g")
+    let empty: semantic.rdf.Node = .Iri("urn:ex:empty")
+    let triples = dataset.named_graphs.get(graph)?
+    assert dataset.default_graph.len() == 1
+    assert dataset.named_graphs.len() == 2
+    assert triples.len() == 2
+    assert dataset.default_graph[0].object == .Resource(triples[0].subject.clone())
+    assert triples[1].object == .Resource(triples[0].subject.clone())
+    assert (dataset.named_graphs.get(empty)?).is_empty()
+    let round_trip = parse(serialize(dataset), "")?
+    assert round_trip.default_graph == dataset.default_graph
+    assert round_trip.named_graphs.get(graph)? == triples
+    assert (round_trip.named_graphs.get(empty)?).is_empty()
+}
+
+test "TriG disallows nested graph blocks and directives inside graphs" {
+    for input in ["{ <urn:g> {} }", "{ @prefix : <urn:ex:> . }"] {
+        let accepted = try {
+            let _ = parse(input, "")?
+            true
+        } catch { semantic.turtle.ParseError { .. } => false }
+        assert !accepted
+    }
+}
+
+test "TriG permits adjacent directives and graph tokens" {
+    let dataset = parse("BASE<http://example.org/base>\n@prefix:<./>. :g{:s :p<o> .}", "")?
+    let name: semantic.rdf.Node = .Iri("http://example.org/g")
+    assert (dataset.named_graphs.get(name)?).len() == 1
+}

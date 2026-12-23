@@ -12,7 +12,8 @@ priv struct Parser {
     prefixes: Map<str, str>,
     labels: Map<str, str>,
     next_blank: u64,
-    triples: Vec<semantic.rdf.Triple>,
+    dataset: semantic.rdf.Dataset,
+    graph: Option<u64>,
 }
 
 priv const RDF: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -284,9 +285,14 @@ priv fn read_blank(mut p: Parser, text: str) -> semantic.rdf.Node fails { ParseE
 }
 
 priv fn emit(mut p: Parser, subject: semantic.rdf.Node, predicate: str, move object: semantic.rdf.Object) {
-    p.triples.push(semantic.rdf.Triple {
+    let triple = semantic.rdf.Triple {
         subject: subject.clone(), predicate: predicate.clone(), object: move object,
-    })
+    }
+    if p.graph is .Some(index) {
+        p.dataset.named_graphs.push_at(index, move triple)
+    } else {
+        p.dataset.default_graph.push(move triple)
+    }
 }
 
 priv fn digits(text: str, start: u64) -> u64 {
@@ -354,8 +360,11 @@ priv fn read_literal(mut p: Parser, text: str) -> semantic.rdf.Object fails { Pa
 }
 
 priv fn keyword(p: Parser, text: str, word: str) -> bool {
-    if !starts(p, text, word) { return false }
-    let end = p.at + word.len()
+    starts(p, text, word) && keyword_boundary(p, text, word.len())
+}
+
+priv fn keyword_boundary(p: Parser, text: str, width: u64) -> bool {
+    let end = p.at + width
     if end == text.len() { return true }
     let next = std.text.decode_char(text, end).c
     next != 58 && !name_tail(next) && byte_at(text, prefix_end(text, p.at)) != ':'
@@ -382,7 +391,7 @@ priv fn properties(mut p: Parser, text: str, subject: semantic.rdf.Node, depth: 
         if !consume(mut p, text, ';') { break }
         skip(mut p, text)
         while consume(mut p, text, ';') { skip(mut p, text) }
-        if peek(p, text) == '.' || peek(p, text) == ']' { break }
+        if peek(p, text) == '.' || peek(p, text) == ']' || peek(p, text) == '}' { break }
     }
 }
 
@@ -450,17 +459,21 @@ priv fn read_object(mut p: Parser, text: str, depth: u64) -> semantic.rdf.Object
     .Resource(subject.node.clone())
 }
 
-priv fn directive(mut p: Parser, text: str) -> bool fails { ParseError } {
+priv fn directive(mut p: Parser, text: str, trig: bool) -> bool fails { ParseError } {
     let old = peek(p, text) == '@'
     let start = if old { p.at + 1 } else { p.at }
     let length: u64 = 0
     let prefix = false
-    if start + 6 < text.len() && text.is_char_boundary(start + 6) && space(byte_at(text, start + 6)) {
+    let after_prefix = byte_at(text, start + 6)
+    if start + 6 < text.len() && text.is_char_boundary(start + 6) &&
+        (space(after_prefix) || (trig && (after_prefix == '#' || (old && after_prefix == ':')))) {
         let token = text[start..start + 6]
         prefix = if old { token == "prefix" } else { token.lower() == "prefix" }
         if prefix { length = 6 }
     }
-    if length == 0 && start + 4 < text.len() && text.is_char_boundary(start + 4) && space(byte_at(text, start + 4)) {
+    let after_base = byte_at(text, start + 4)
+    if length == 0 && start + 4 < text.len() && text.is_char_boundary(start + 4) &&
+        (space(after_base) || (trig && (after_base == '<' || after_base == '#'))) {
         let token = text[start..start + 4]
         if (old && token == "base") || (!old && token.lower() == "base") { length = 4 }
     }
@@ -480,26 +493,96 @@ priv fn directive(mut p: Parser, text: str) -> bool fails { ParseError } {
     true
 }
 
-/// Parses RDF 1.1 Turtle. An empty base requires all IRI references to be absolute
-/// until the document declares its own base. Error columns count bytes.
-pub fn parse(text: str, base: str) -> Vec<semantic.rdf.Triple> fails { ParseError } {
-    let p = Parser { at: 0, base: base.clone(), prefixes: Map.new(), labels: Map.new(), next_blank: 0, triples: [] }
+priv fn statement_body(mut p: Parser, text: str, subject: Subject, in_block: bool) fails { ParseError } {
+    let b = peek(p, text)
+    if !subject.has_properties || (b != '.' && !(in_block && b == '}')) {
+        properties(mut p, text, subject.node, 0)?
+    }
+}
+
+priv fn graph_block(mut p: Parser, text: str, move name: Option<semantic.rdf.Node>) fails { ParseError } {
+    expect(mut p, text, '{', "expected '{' to open a graph")?
+    if move name is .Some(node) {
+        p.graph = .Some(p.dataset.named_graphs.ensure(move node, []))
+    }
+    skip(mut p, text)
+    while !consume(mut p, text, '}') {
+        let subject = read_subject(mut p, text, 0)?
+        skip(mut p, text)
+        statement_body(mut p, text, subject, true)?
+        if peek(p, text) != '}' { expect(mut p, text, '.', "expected '.' or '}' in graph")? }
+        skip(mut p, text)
+    }
+    p.graph = .None
+}
+
+priv fn graph_keyword(p: Parser, text: str) -> bool {
+    let end = p.at + 5
+    end <= text.len() && text.is_char_boundary(end) &&
+        text[p.at..end].lower() == "graph" && keyword_boundary(p, text, 5)
+}
+
+priv fn graph_label(mut p: Parser, text: str) -> semantic.rdf.Node fails { ParseError } {
+    if consume(mut p, text, '[') {
+        skip(mut p, text)
+        expect(mut p, text, ']', "expected an empty blank node label")?
+        return .Blank(fresh_label(mut p))
+    }
+    if starts(p, text, "_:") { return read_blank(mut p, text)? }
+    .Iri(read_iri(mut p, text)?)
+}
+
+priv fn statement(mut p: Parser, text: str, allow_graphs: bool) fails { ParseError } {
+    if allow_graphs && peek(p, text) == '{' {
+        graph_block(mut p, text, .None)?
+        return
+    }
+    if allow_graphs && graph_keyword(p, text) {
+        p.at += 5
+        skip(mut p, text)
+        let name = graph_label(mut p, text)?
+        skip(mut p, text)
+        graph_block(mut p, text, .Some(move name))?
+        return
+    }
+    let collection_subject = peek(p, text) == '('
+    let subject = read_subject(mut p, text, 0)?
+    skip(mut p, text)
+    if allow_graphs && !collection_subject && !subject.has_properties && peek(p, text) == '{' {
+        graph_block(mut p, text, .Some(subject.node.clone()))?
+        return
+    }
+    statement_body(mut p, text, subject, false)?
+    expect(mut p, text, '.', "expected '.' after Turtle statement")?
+}
+
+priv fn parse_document(text: str, base: str, allow_graphs: bool) -> semantic.rdf.Dataset fails { ParseError } {
+    let p = Parser {
+        at: 0, base: base.clone(), prefixes: Map.new(), labels: Map.new(), next_blank: 0,
+        dataset: semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() },
+        graph: .None,
+    }
     if !base.is_empty() && !semantic.iri.is_absolute(base) {
         fail error(p, text, "base IRI must be absolute")
     }
     skip(mut p, text)
     while p.at < text.len() {
-        if !directive(mut p, text)? {
-            let subject = read_subject(mut p, text, 0)?
-            skip(mut p, text)
-            if !subject.has_properties || peek(p, text) != '.' {
-                properties(mut p, text, subject.node, 0)?
-            }
-            expect(mut p, text, '.', "expected '.' after Turtle statement")?
-        }
+        if !directive(mut p, text, allow_graphs)? { statement(mut p, text, allow_graphs)? }
         skip(mut p, text)
     }
-    move p.triples
+    move p.dataset
+}
+
+/// Parses RDF 1.1 Turtle. An empty base requires all IRI references to be absolute
+/// until the document declares its own base. Error columns count bytes.
+pub fn parse(text: str, base: str) -> Vec<semantic.rdf.Triple> fails { ParseError } {
+    let dataset = parse_document(text, base, false)?
+    move dataset.default_graph
+}
+
+/// Parses TriG using the shared Turtle grammar and document-wide blank nodes.
+pub fn parse_dataset(text: str, base: str) -> semantic.rdf.Dataset fails { ParseError } {
+    parse_document(text, base, true)?
 }
 
 /// Writes Turtle in expanded triple form with absolute IRIs and explicit datatypes.

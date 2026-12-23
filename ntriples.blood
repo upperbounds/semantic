@@ -190,7 +190,7 @@ priv fn read_object(mut c: Cursor, text: str) -> semantic.rdf.Object fails { Par
     .Value(semantic.rdf.Literal { lexical: move lexical, kind: move kind })
 }
 
-priv fn read_line(text: str, line: u64) -> Option<semantic.rdf.Triple> fails { ParseError } {
+priv fn read_line(text: str, line: u64, allow_graph: bool) -> Option<semantic.rdf.Quad> fails { ParseError } {
     let c = Cursor { line, at: 0 }
     spaces(mut c, text)
     if c.at == text.len() || peek(c, text) == '#' { return .None }
@@ -200,33 +200,64 @@ priv fn read_line(text: str, line: u64) -> Option<semantic.rdf.Triple> fails { P
     spaces(mut c, text)
     let object = read_object(mut c, text)?
     spaces(mut c, text)
-    expect(mut c, text, '.', "expected '.' after triple")?
+    let graph_name: Option<semantic.rdf.Node> = .None
+    if allow_graph && (peek(c, text) == '<' || peek(c, text) == '_') {
+        graph_name = .Some(read_node(mut c, text)?)
+        spaces(mut c, text)
+    }
+    let message = if allow_graph { "expected a graph name or '.'" } else { "expected '.' after triple" }
+    expect(mut c, text, '.', message)?
     spaces(mut c, text)
     if c.at != text.len() && peek(c, text) != '#' { fail error(c, "unexpected text after triple") }
-    .Some(semantic.rdf.Triple { subject: move subject, predicate: move predicate, object: move object })
+    let triple = semantic.rdf.Triple { subject: move subject, predicate: move predicate, object: move object }
+    .Some(semantic.rdf.Quad { triple: move triple, graph_name: move graph_name })
+}
+
+@derive(Copy)
+pub struct LineReader {
+    at: u64,
+    line: u64,
+    allow_graph: bool,
+}
+
+pub fn LineReader.new(allow_graph: bool) -> LineReader {
+    LineReader { at: 0, line: 1, allow_graph }
+}
+
+/// Reads the next statement using the shared N-Triples and N-Quads grammar.
+pub fn LineReader.next(mut reader: LineReader, text: str) -> Option<semantic.rdf.Quad> fails { ParseError } {
+    while reader.at < text.len() {
+        let start = reader.at
+        let line = reader.line
+        while reader.at < text.len() && text.byte(reader.at) != '\r' && text.byte(reader.at) != '\n' {
+            reader.at += 1
+        }
+        let end = reader.at
+        if reader.at < text.len() {
+            reader.at += 1
+            if text.byte(end) == '\r' && reader.at < text.len() && text.byte(reader.at) == '\n' {
+                reader.at += 1
+            }
+            reader.line += 1
+        }
+        if read_line(text[start..end], line, reader.allow_graph)? is .Some(quad) {
+            return .Some(move quad)
+        }
+    }
+    .None
 }
 
 /// Parses RDF 1.1 N-Triples. Error columns are 1-based byte offsets on the line.
 pub fn parse(text: str) -> Vec<semantic.rdf.Triple> fails { ParseError } {
     let triples: Vec<semantic.rdf.Triple> = []
-    let start: u64 = 0
-    let line: u64 = 1
-    let at: u64 = 0
-    while at < text.len() {
-        let b = text.byte(at)
-        if b == '\r' || b == '\n' {
-            if read_line(text[start..at], line)? is .Some(triple) { triples.push(move triple) }
-            if b == '\r' && at + 1 < text.len() && text.byte(at + 1) == '\n' { at += 1 }
-            start = at + 1
-            line += 1
-        }
-        at += 1
+    let reader = LineReader.new(false)
+    while reader.next(text)? is .Some(quad) {
+        triples.push(move quad.triple)
     }
-    if read_line(text[start..text.len()], line)? is .Some(triple) { triples.push(move triple) }
     move triples
 }
 
-priv fn write_node(mut out: str, node: semantic.rdf.Node) {
+pub fn write_node(mut out: str, node: semantic.rdf.Node) {
     match node {
         .Iri(iri) => out.push("<$iri>"),
         .Blank(label) => out.push("_:$label"),
@@ -254,17 +285,24 @@ priv fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
     }
 }
 
+/// Writes one statement. A graph name is written only for N-Quads.
+pub fn write_line(mut out: str, triple: semantic.rdf.Triple, graph_name: Option<semantic.rdf.Node>) {
+    write_node(mut out, triple.subject)
+    out.push(" <${triple.predicate}> ")
+    match triple.object {
+        .Resource(node) => write_node(mut out, node),
+        .Value(literal) => write_literal(mut out, literal),
+    }
+    if graph_name is .Some(name) {
+        out.push(" ")
+        write_node(mut out, name)
+    }
+    out.push(" .\n")
+}
+
 /// Writes one triple per line. Terms must contain valid IRIs, labels and tags.
 pub fn serialize(triples: Vec<semantic.rdf.Triple>) -> str {
     let out = ""
-    for triple in triples {
-        write_node(mut out, triple.subject)
-        out.push(" <${triple.predicate}> ")
-        match triple.object {
-            .Resource(node) => write_node(mut out, node),
-            .Value(literal) => write_literal(mut out, literal),
-        }
-        out.push(" .\n")
-    }
+    for triple in triples { write_line(mut out, triple, .None) }
     move out
 }
