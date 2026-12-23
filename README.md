@@ -108,9 +108,9 @@ The query engine supports:
 - `IN`, `NOT IN`, `sameTerm`, `isIRI` (also `isURI`), `isBlank`, `isLiteral`, and `isNumeric`
 - XSD casts to `string`, `boolean`, `integer`, `decimal`, `float`, `double`, and `dateTime`
 - `YEAR`, `MONTH`, `DAY`, `HOURS`, `MINUTES`, `SECONDS`, `TZ`, `TIMEZONE`, and `NOW`
-- `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, and `STRLEN` for strings and language-tagged literals
+- `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, `STRLEN`, `SUBSTR`, `UCASE`, `LCASE`, `STRBEFORE`, and `STRAFTER` for strings and language-tagged literals
 - `REGEX` and `REPLACE` for pattern matching and substitution
-- Numeric `+`, `-`, `*`, and `/`, including unary signs
+- Numeric `+`, `-`, `*`, and `/`, including unary signs, and `ABS`, `CEIL`, `FLOOR`, and `ROUND`
 - `GROUP BY` variable and computed keys, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT`, and `SAMPLE`, and group filters with `HAVING`
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
 - `LIMIT` and `OFFSET` in either order
@@ -172,6 +172,10 @@ Date/time extractors take an `xsd:dateTime` and use its local components. For ex
 Use `FILTER LANGMATCHES(LANG(?label), "en")` to match `en` and its regional variants, and `STR(?label)` to extract the literal's text. Use `FILTER NOT EXISTS { ?person ex:email ?email }` to find people without an email. A path such as `?person ex:knows+ ?contact` follows one or more edges in the active graph and returns each reachable endpoint once per starting node.
 
 Use `CONCAT(?first, " ", ?last)` to build a full name, or `FILTER CONTAINS(?label, "cat")` to match text. The string tests are case-sensitive. `STRLEN` counts Unicode code points, and `CONCAT` keeps a language tag when all arguments share that tag.
+
+`SUBSTR(?label, 2, 3)` takes up to three Unicode code points starting at position two. `UCASE` and `LCASE` apply Unicode case conversion. `STRBEFORE` and `STRAFTER` split at the first occurrence of a compatible search string. These functions preserve the source language tag, except that a failed search returns an untagged empty string.
+
+`ABS`, `CEIL`, `FLOOR`, and `ROUND` preserve the numeric type (`integer`, `decimal`, `float`, or `double`). `ROUND` breaks ties toward positive infinity, so `ROUND(-2.5)` is `-2.0`. Integer and decimal results remain exact.
 
 Use `FILTER REGEX(?label, "^cat", "i")` for case-insensitive matching, or `REPLACE(?label, " +", "-")` to replace each run of spaces. Both accept `i` (case-insensitive), `m` (multiline anchors), `s` (dot matches line breaks), `x` (ignore whitespace outside character classes), and `q` (literal pattern and replacement).
 

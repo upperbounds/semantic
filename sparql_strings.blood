@@ -1,0 +1,98 @@
+namespace semantic.sparql
+
+priv fn uppercase(text: str) -> str {
+    let result = ""
+    for c in text.chars() {
+        if full_uppercase(c) is .Some(expanded) {
+            result.push(expanded)
+        } else {
+            result.push(std.text.from_scalar(std.text.upper_char(c)))
+        }
+    }
+    move result
+}
+
+priv fn lowercase(text: str) -> str {
+    let has_sigma = text.contains("Σ")
+    if !has_sigma && !text.contains("İ") { return text.lower() }
+    let result = ""
+    let preceded_by_cased = false
+    let at: u64 = 0
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        at += decoded.len
+        if decoded.c == 0x03A3 && preceded_by_cased && !followed_by_cased(text, at) {
+            result.push("ς")
+        } else if decoded.c == 0x0130 {
+            result.push("i̇")
+        } else {
+            result.push(std.text.from_scalar(std.text.lower_char(decoded.c)))
+        }
+        if has_sigma {
+            let kind = casing_context(decoded.c)
+            if kind != .Ignorable { preceded_by_cased = kind == .Cased }
+        }
+    }
+    move result
+}
+
+priv fn followed_by_cased(text: str, at: u64) -> bool {
+    let next = at
+    while next < text.len() {
+        let decoded = std.text.decode_char(text, next)
+        let kind = casing_context(decoded.c)
+        if kind != .Ignorable { return kind == .Cased }
+        next += decoded.len
+    }
+    false
+}
+
+priv fn string_around(source: semantic.rdf.Literal, needle: str, before: bool) -> semantic.rdf.Object {
+    let at = if needle.is_empty() { 0 } else {
+        source.lexical.find(needle) catch { NotFound { .. } => return string_term("") }
+    }
+    let lexical = if before { source.lexical[0..at].clone() } else {
+        source.lexical[at + needle.len()..source.lexical.len()].clone()
+    }
+    .Value(semantic.rdf.Literal { lexical: move lexical, kind: source.kind.clone() })
+}
+
+priv fn substring_integer(value: Option<semantic.rdf.Object>) -> Option<std.bigint.BigInt> {
+    let .Some(.Value(literal)) = value else { return .None }
+    if numeric_kind(literal) > 1 || !is_numeric_term(.Value(literal.clone())) { return .None }
+    let .Some(number) = decimal(literal.lexical, true) else { return .None }
+    let integer = coefficient(number, 0) catch { std.Malformed { .. } => return .None }
+    .Some(move integer)
+}
+
+priv fn substring_bound(number: std.bigint.BigInt) -> u64 {
+    if number.is_neg() { return 0 }
+    number.to_u64_checked() catch { std.Overflow { .. } => std.u64.MAX }
+}
+
+priv fn evaluate_substring(arguments: Vec<Expression>, bindings: Vec<Option<semantic.rdf.Object>>,
+dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+    let .Some(source) = evaluate_string(arguments[0], bindings, dataset, active) else { return .None }
+    let .Some(start) = substring_integer(evaluate_expression(arguments[1], bindings, dataset, active)) else {
+        return .None
+    }
+    // Clip after adding so a negative start can still cancel a large positive length.
+    let end = std.u64.MAX
+    if arguments.len() == 3 {
+        let .Some(length) = substring_integer(evaluate_expression(arguments[2], bindings, dataset, active)) else {
+            return .None
+        }
+        end = substring_bound(start.add(length))
+    }
+    let first = substring_bound(start)
+    let offset: u64 = 0
+    let begin_byte = source.lexical.len()
+    let position: u64 = 1
+    while offset < source.lexical.len() && position < end {
+        if position >= first && begin_byte == source.lexical.len() { begin_byte = offset }
+        offset += std.text.decode_char(source.lexical, offset).len
+        position += 1
+    }
+    let lexical = if begin_byte < offset { source.lexical[begin_byte..offset].clone() } else { "" }
+    .Some(.Value(semantic.rdf.Literal { lexical: move lexical, kind: source.kind.clone() }))
+}

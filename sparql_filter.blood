@@ -13,9 +13,11 @@ priv enum Expression {
     Lang(Expression),
     Str(Expression),
     StrLen(Expression),
+    StringCase { argument: Expression, upper: bool },
+    Substr(Vec<Expression>),
     Concat(Vec<Expression>),
     RegexCall { arguments: Vec<Expression>, replace: bool },
-    StringTest { op: StringTestOp, left: Expression, right: Expression },
+    StringBinary { op: StringBinaryOp, left: Expression, right: Expression },
     LangMatches { tag: Expression, range: Expression },
     Coalesce(Vec<Expression>),
     If { condition: Expression, when_true: Expression, when_false: Expression },
@@ -24,6 +26,7 @@ priv enum Expression {
     All(Vec<Expression>),
     Any(Vec<Expression>),
     NumericSign { operand: Expression, negate: bool },
+    NumericFunction { op: NumericFunction, argument: Expression },
     Arithmetic { first: Expression, rest: Vec<ArithmeticOperand> },
     Relational { left: Expression, op: Relation, right: Expression },
 }
@@ -39,10 +42,12 @@ priv enum Relation {
 }
 
 @derive(Copy)
-priv enum StringTestOp {
+priv enum StringBinaryOp {
     Contains,
     Starts,
     Ends,
+    Before,
+    After,
 }
 
 @derive(Copy)
@@ -77,10 +82,12 @@ priv fn expression_list(mut p: Parser, text: str, depth: u64, name: str) -> Vec<
     move arguments
 }
 
-priv fn string_test(p: Parser, text: str) -> Option<(StringTestOp, str)> {
+priv fn string_binary(p: Parser, text: str) -> Option<(StringBinaryOp, str)> {
     if semantic.turtle.query_keyword(p.reader, text, "CONTAINS") { return .Some((.Contains, "CONTAINS")) }
     if semantic.turtle.query_keyword(p.reader, text, "STRSTARTS") { return .Some((.Starts, "STRSTARTS")) }
     if semantic.turtle.query_keyword(p.reader, text, "STRENDS") { return .Some((.Ends, "STRENDS")) }
+    if semantic.turtle.query_keyword(p.reader, text, "STRBEFORE") { return .Some((.Before, "STRBEFORE")) }
+    if semantic.turtle.query_keyword(p.reader, text, "STRAFTER") { return .Some((.After, "STRAFTER")) }
     .None
 }
 
@@ -139,6 +146,23 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     if take_keyword(mut p, text, "LANG") { return .Lang(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "STR") { return .Str(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "STRLEN") { return .StrLen(single_argument(mut p, text, depth)?) }
+    if take_keyword(mut p, text, "UCASE") {
+        return .StringCase { argument: single_argument(mut p, text, depth)?, upper: true }
+    }
+    if take_keyword(mut p, text, "LCASE") {
+        return .StringCase { argument: single_argument(mut p, text, depth)?, upper: false }
+    }
+    if take_keyword(mut p, text, "SUBSTR") {
+        let arguments = expression_list(mut p, text, depth + 1, "SUBSTR")?
+        if arguments.len() < 2 || arguments.len() > 3 {
+            fail semantic.turtle.error(p.reader, text, "SUBSTR expects two or three arguments")
+        }
+        return .Substr(move arguments)
+    }
+    if numeric_function(p, text) is .Some((op, name)) {
+        let _ = take_keyword(mut p, text, name)
+        return .NumericFunction { op, argument: single_argument(mut p, text, depth)? }
+    }
     if date_time_function(p, text) is .Some((kind, name)) {
         let _ = take_keyword(mut p, text, name)
         return .DateTimePart { kind, argument: single_argument(mut p, text, depth)? }
@@ -152,10 +176,10 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     if take_keyword(mut p, text, "CONCAT") { return .Concat(expression_list(mut p, text, depth + 1, "CONCAT")?) }
     if take_keyword(mut p, text, "REGEX") { return parse_regex_call(mut p, text, depth + 1, false)? }
     if take_keyword(mut p, text, "REPLACE") { return parse_regex_call(mut p, text, depth + 1, true)? }
-    if string_test(p, text) is .Some((op, name)) {
+    if string_binary(p, text) is .Some((op, name)) {
         let _ = take_keyword(mut p, text, name)
         let (left, right) = binary_arguments(mut p, text, depth + 1, name)?
-        return .StringTest { op, left: move left, right: move right }
+        return .StringBinary { op, left: move left, right: move right }
     }
     if term_test(p, text) is .Some((kind, name)) {
         let _ = take_keyword(mut p, text, name)
@@ -323,12 +347,16 @@ priv fn builtin_call(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "LANGMATCHES") ||
         semantic.turtle.query_keyword(p.reader, text, "STR") ||
         semantic.turtle.query_keyword(p.reader, text, "STRLEN") ||
+        semantic.turtle.query_keyword(p.reader, text, "SUBSTR") ||
+        semantic.turtle.query_keyword(p.reader, text, "UCASE") ||
+        semantic.turtle.query_keyword(p.reader, text, "LCASE") ||
+        numeric_function(p, text).is_some() ||
         date_time_function(p, text).is_some() ||
         semantic.turtle.query_keyword(p.reader, text, "NOW") ||
         semantic.turtle.query_keyword(p.reader, text, "CONCAT") ||
         semantic.turtle.query_keyword(p.reader, text, "REGEX") ||
         semantic.turtle.query_keyword(p.reader, text, "REPLACE") ||
-        string_test(p, text).is_some() ||
+        string_binary(p, text).is_some() ||
         term_test(p, text).is_some() ||
         semantic.turtle.query_keyword(p.reader, text, "SAMETERM") ||
         semantic.turtle.query_keyword(p.reader, text, "COALESCE") ||
@@ -684,17 +712,28 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
             .Some(.Value(numeric_literal(std.text.show(length), 1)))
         },
         .Concat(arguments) => concatenate(arguments, bindings, dataset, active),
+        .StringCase { argument, upper } => {
+            let .Some(literal) = evaluate_string(argument, bindings, dataset, active) else { return .None }
+            let lexical = if upper { uppercase(literal.lexical) } else { lowercase(literal.lexical) }
+            .Some(.Value(semantic.rdf.Literal { lexical: move lexical, kind: literal.kind.clone() }))
+        },
+        .Substr(arguments) => evaluate_substring(arguments, bindings, dataset, active),
+        .NumericFunction { op, argument } => {
+            let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
+            apply_numeric_function(op, value)
+        },
         .RegexCall { arguments, replace } => evaluate_regex_call(arguments, replace, bindings, dataset, active),
-        .StringTest { op, left, right } => {
+        .StringBinary { op, left, right } => {
             let .Some(a) = evaluate_string(left, bindings, dataset, active) else { return .None }
             let .Some(b) = evaluate_string(right, bindings, dataset, active) else { return .None }
             if b.kind is .Language(_) && a.kind != b.kind { return .None }
-            let matches = match op {
-                .Contains => a.lexical.contains(b.lexical),
-                .Starts => a.lexical.starts_with(b.lexical),
-                .Ends => a.lexical.ends_with(b.lexical),
+            match op {
+                .Contains => .Some(bool_term(a.lexical.contains(b.lexical))),
+                .Starts => .Some(bool_term(a.lexical.starts_with(b.lexical))),
+                .Ends => .Some(bool_term(a.lexical.ends_with(b.lexical))),
+                .Before => .Some(string_around(a, b.lexical, true)),
+                .After => .Some(string_around(a, b.lexical, false)),
             }
-            .Some(bool_term(matches))
         },
         .LangMatches { tag, range } => {
             let .Some(.Value(a)) = evaluate_expression(tag, bindings, dataset, active) else { return .None }

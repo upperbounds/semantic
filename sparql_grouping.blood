@@ -172,8 +172,9 @@ priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
         .Term(.Constant(_)) | .Exists { .. } | .Now => (),
         .Not(inner) | .Datatype(inner) | .Lang(inner) | .Str(inner) | .StrLen(inner) |
         .TermTest { argument: inner, .. } | .Cast { argument: inner, .. } | .DateTimePart { argument: inner, .. } |
+        .NumericFunction { argument: inner, .. } | .StringCase { argument: inner, .. } |
         .NumericSign { operand: inner, .. } => expression_slots(mut slots, inner),
-        .Relational { left, right, .. } | .StringTest { left, right, .. } | .SameTerm { left, right } => {
+        .Relational { left, right, .. } | .StringBinary { left, right, .. } | .SameTerm { left, right } => {
             expression_slots(mut slots, left)
             expression_slots(mut slots, right)
         },
@@ -185,7 +186,8 @@ priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
             expression_slots(mut slots, tag)
             expression_slots(mut slots, range)
         },
-        .All(terms) | .Any(terms) | .Coalesce(terms) | .Concat(terms) | .RegexCall { arguments: terms, .. } => {
+        .All(terms) | .Any(terms) | .Coalesce(terms) | .Concat(terms) | .Substr(terms) |
+        .RegexCall { arguments: terms, .. } => {
             for term in terms { expression_slots(mut slots, term) }
         },
         .If { condition, when_true, when_false } => {

@@ -1242,6 +1242,60 @@ test "SPARQL can group date-time values by local month" {
     assert tsv(select_fixed(query, dataset)?) == "?month\t?count\n2\t1\n3\t2\n"
 }
 
+test "SPARQL numeric functions preserve exact values, datatypes, and floating-point special values" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        ASK {
+            FILTER(ABS(-9007199254740993) = 9007199254740993)
+            FILTER(ABS(-9007199254740993.00000000000000001) = 9007199254740993.00000000000000001)
+            FILTER(CEIL(99999999999999999999.1) = 100000000000000000000.0)
+            FILTER(FLOOR(-99999999999999999999.1) = -100000000000000000000.0)
+            FILTER(ROUND(-2.5) = -2.0 && ROUND(2.5) = 3.0)
+            FILTER(ROUND(-2.50000000000000000001) = -3.0 && ROUND(2.49999999999999999999) = 2.0)
+            FILTER(ROUND(-0.5e0) = 0e0 && xsd:string(ROUND(-0.5e0)) = "-0")
+            FILTER(ROUND(0.49999999999999994e0) = 0e0 && ROUND(-0.5000000000000001e0) = -1e0)
+            FILTER(xsd:string(CEIL("-0.1"^^xsd:float)) = "-0" && xsd:string(FLOOR("-0"^^xsd:float)) = "-0")
+            FILTER(xsd:string(ABS("-0"^^xsd:float)) = "0" && DATATYPE(ABS("-INF"^^xsd:float)) = xsd:float)
+            FILTER(STR(ABS("-INF"^^xsd:float)) = "INF" && STR(ROUND("NaN"^^xsd:float)) = "NaN")
+            FILTER(STR(CEIL("INF"^^xsd:double)) = "INF" && STR(FLOOR("-INF"^^xsd:double)) = "-INF")
+            FILTER(DATATYPE(FLOOR(2.2)) = xsd:decimal && DATATYPE(CEIL(-2)) = xsd:integer)
+            FILTER(DATATYPE(ROUND(-2.5e0)) = xsd:double)
+            FILTER(COALESCE(ABS("128"^^xsd:byte), FLOOR("bad"^^xsd:decimal), CEIL(true), 9) = 9)
+        }
+        """,
+        "",
+    )?
+    assert ask_fixed(query, dataset)?
+}
+
+test "SPARQL string functions preserve code points, full case mappings, and compatible language tags" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        ASK {
+            FILTER(sameTerm(SUBSTR("a😀é"@fr, 2, 1), "😀"@fr))
+            FILTER(SUBSTR("abcd", -1, 3) = "a" && SUBSTR("abcd", 0) = "abcd")
+            FILTER(SUBSTR("abcd", 2, -1) = "")
+            FILTER(SUBSTR("abcd", -100000000000000000000, 100000000000000000003) = "ab")
+            FILTER(SUBSTR("abc", "2"^^xsd:byte) = "bc")
+            FILTER(sameTerm(SUBSTR("abc"@en, 100000000000000000000), ""@en))
+            FILTER(sameTerm(UCASE("straße ﬃ 𐐨"@de), "STRASSE FFI 𐐀"@de))
+            FILTER(sameTerm(LCASE("İ 𐐀 ΑΣ ΑΣ́Α ΑΣ́ AΣ'A"@el), "i̇ 𐐨 ας ασ́α ας́ aσ'a"@el))
+            FILTER(sameTerm(STRBEFORE("a😀b😀c"@en, "😀"), "a"@en))
+            FILTER(sameTerm(STRAFTER("a😀b😀c"@en, "😀"@en), "b😀c"@en))
+            FILTER(sameTerm(STRBEFORE("abc"@en, ""), ""@en) && sameTerm(STRAFTER("abc"@en, ""), "abc"@en))
+            FILTER(sameTerm(STRBEFORE("abc"@en, "z"), "") && sameTerm(STRAFTER("abc"@en, "z"), ""))
+            FILTER(COALESCE(STRAFTER("abc"@en, "b"@fr), SUBSTR("abc", 1.5), UCASE(5), "error") = "error")
+        }
+        """,
+        "",
+    )?
+    assert ask_fixed(query, dataset)?
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "DESCRIBE WHERE { ?s ?p ?o }",
@@ -1330,6 +1384,12 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (CONTAINS('a') AS ?x) {}",
         "SELECT (STRSTARTS('a', 'b', 'c') AS ?x) {}",
         "SELECT (STRLEN() AS ?x) {}",
+        "SELECT (ROUND(1, 2) AS ?x) {}",
+        "SELECT (SUBSTR('abc') AS ?x) {}",
+        "SELECT (SUBSTR('abc', 1, 2, 3) AS ?x) {}",
+        "SELECT (STRAFTER('abc') AS ?x) {}",
+        "SELECT (LCASE() AS ?x) {}",
+        "SELECT (SUBSTR(?s, ?start, ?length) AS ?x) { ?s ?p ?length } GROUP BY ?s ?start",
         "SELECT (YEAR() AS ?x) {}",
         "SELECT (TIMEZONE(1, 2) AS ?x) {}",
         "SELECT (NOW(1) AS ?x) {}",

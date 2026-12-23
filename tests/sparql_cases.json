@@ -118,7 +118,12 @@
     "concat01", "concat02", "concat-empty", "concat-single", "contains01", "starts01", "ends01",
     "length01", "length01-non-bmp", "replace01", "replace02", "replace03", "replace-case-insensitive",
     "year", "month", "day", "hours", "minutes", {"id": "seconds", "numeric_values": ["x"]},
-    "tz", "timezone", "now01"
+    "tz", "timezone", "now01",
+    "abs01", {"id": "ceil01", "numeric_values": ["ceil"]},
+    {"id": "floor01", "numeric_values": ["floor"]}, {"id": "round01", "numeric_values": ["round"]},
+    "substring01", "substring01-non-bmp", "substring02", "substring02-non-bmp",
+    "ucase01", "ucase01-non-bmp", "lcase01", "lcase01-non-bmp",
+    "strbefore01a", "strbefore02", "strafter01a", "strafter02"
   ],
   "sparql11/exists": ["exists01", "exists02", "exists03", "exists04", "exists05", "exists-graph-variable"],
   "sparql11/negation": [

@@ -8,6 +8,22 @@ priv enum ArithmeticOperator {
     Divide,
 }
 
+@derive(Copy, Eq)
+priv enum NumericFunction {
+    Abs,
+    Ceil,
+    Floor,
+    Round,
+}
+
+priv fn numeric_function(p: Parser, text: str) -> Option<(NumericFunction, str)> {
+    if semantic.turtle.query_keyword(p.reader, text, "ABS") { return .Some((.Abs, "ABS")) }
+    if semantic.turtle.query_keyword(p.reader, text, "CEIL") { return .Some((.Ceil, "CEIL")) }
+    if semantic.turtle.query_keyword(p.reader, text, "FLOOR") { return .Some((.Floor, "FLOOR")) }
+    if semantic.turtle.query_keyword(p.reader, text, "ROUND") { return .Some((.Round, "ROUND")) }
+    .None
+}
+
 priv struct ArithmeticOperand {
     op: ArithmeticOperator,
     expression: Expression,
@@ -143,4 +159,64 @@ priv fn numeric_sign(literal: semantic.rdf.Literal, negate: bool) -> Option<sema
     }
     let .Some(value) = float_number(literal.lexical, kind) else { return .None }
     .Some(.Value(if negate { float_literal(-value, kind) } else { literal.clone() }))
+}
+
+priv fn round_float(value: f64, op: NumericFunction) -> f64 {
+    if op == .Abs { return std.f64.abs(value) }
+    if value == 0.0 || std.f64.is_nan(value) || std.f64.is_infinite(value) { return value }
+    let rounded = match op {
+        .Ceil => std.f64.ceil(value),
+        .Floor => std.f64.floor(value),
+        .Round => {
+            // Measure from truncation to avoid rounding twice near a half-integer.
+            let whole = if value < 0.0 { std.f64.ceil(value) } else { std.f64.floor(value) }
+            let fraction = value - whole
+            if fraction >= 0.5 { whole + 1.0 } else if fraction < -0.5 { whole - 1.0 } else { whole }
+        },
+        .Abs => value,
+    }
+    if rounded == 0.0 && value < 0.0 { -0.0 } else { rounded }
+}
+
+priv fn round_decimal(number: Decimal, op: NumericFunction, kind: u8) -> Option<semantic.rdf.Literal> {
+    if op == .Abs {
+        let positive = Decimal { negative: false, magnitude: number.magnitude, digits: number.digits.clone() }
+        return .Some(cast_exact(positive, kind))
+    }
+    if number.digits.is_empty() || number.magnitude >= number.digits.len().to_i64() {
+        return .Some(cast_exact(number, kind))
+    }
+    let increment = match op {
+        .Ceil => !number.negative,
+        .Floor => number.negative,
+        .Round => {
+            if number.magnitude < 0 { false } else {
+                let at = number.magnitude.to_u64()
+                let digit = number.digits.byte(at)
+                digit > '5' || (digit == '5' && (!number.negative || at + 1 < number.digits.len()))
+            }
+        },
+        .Abs => false,
+    }
+    let whole = decimal_integer(number)
+    if !increment { return .Some(numeric_literal("$whole.0", kind)) }
+    let integer = std.bigint.BigInt.parse_radix(whole, 10) catch { std.Malformed { .. } => return .None }
+    let step = std.bigint.BigInt.from_i64(if number.negative { -1 } else { 1 })
+    .Some(exact_literal(integer.add(step), 0, kind))
+}
+
+priv fn apply_numeric_function(op: NumericFunction, value: semantic.rdf.Object) -> Option<semantic.rdf.Object> {
+    let .Value(literal) = value else { return .None }
+    let kind = numeric_kind(literal)
+    if kind == 0 {
+        if !is_numeric_term(value) { return .None }
+        kind = 1
+    }
+    if kind <= 2 {
+        let .Some(number) = decimal(literal.lexical, kind == 1) else { return .None }
+        let .Some(result) = round_decimal(number, op, kind) else { return .None }
+        return .Some(.Value(move result))
+    }
+    let .Some(number) = float_number(literal.lexical, kind) else { return .None }
+    .Some(.Value(float_literal(round_float(number, op), kind)))
 }
