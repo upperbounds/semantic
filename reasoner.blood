@@ -9,13 +9,8 @@ priv struct Fact {
     terms: [semantic.rdf.Object; 3],
 }
 
-priv enum Slot {
-    Constant(semantic.rdf.Object),
-    Variable(u64),
-}
-
 priv struct Pattern {
-    slots: [Slot; 3],
+    slots: [semantic.matching.Slot; 3],
 }
 
 priv struct Rule {
@@ -68,7 +63,7 @@ priv fn check_builtin(iri: str) fails { Error } {
     }
 }
 
-priv fn variable(mut variables: Map<str, u64>, name: str, conclusion: bool) -> Slot fails { Error } {
+priv fn variable(mut variables: Map<str, u64>, name: str, conclusion: bool) -> semantic.matching.Slot fails { Error } {
     if conclusion {
         let .Some(index) = variables.lookup_str(name) else {
             fail Error { message: "conclusion variable '$name' does not occur in the premise" }
@@ -82,7 +77,7 @@ priv fn variable(mut variables: Map<str, u64>, name: str, conclusion: bool) -> S
 }
 
 priv fn compile_slot(mut variables: Map<str, u64>, term: semantic.n3.Term, conclusion: bool)
--> Slot fails { Error } {
+-> semantic.matching.Slot fails { Error } {
     match term {
         .Variable(name) => variable(mut variables, "?$name", conclusion)?,
         .Resource(.Blank(label)) => {
@@ -135,40 +130,14 @@ priv fn insert(mut facts: Facts, move fact: Fact) {
     }
 }
 
-priv fn bound(slot: Slot, bindings: Vec<Option<semantic.rdf.Object>>) -> Option<semantic.rdf.Object> {
-    match slot {
-        .Constant(term) => .Some(term.clone()),
-        .Variable(index) => bindings[index].clone(),
-    }
-}
-
-priv fn match_pattern(pattern: Pattern, fact: Fact, mut bindings: Vec<Option<semantic.rdf.Object>>,
-mut added: Vec<u64>) -> bool {
-    for i in 0..3 {
-        let term = fact.terms[i]
-        match pattern.slots[i] {
-            .Constant(expected) => if expected != term { return false },
-            .Variable(slot) => {
-                if bindings[slot] is .Some(expected) {
-                    if expected != term { return false }
-                } else {
-                    bindings[slot] = .Some(term.clone())
-                    added.push(slot)
-                }
-            },
-        }
-    }
-    true
-}
-
 priv fn conclude(mut pending: Pending, facts: Facts, rule: Rule, bindings: Vec<Option<semantic.rdf.Object>>,
 premises: Vec<u64>, rule_index: u64)
 fails { Error } {
     // Compilation ensures every conclusion slot was bound by a premise.
     for pattern in rule.conclusion {
-        if bound(pattern.slots[0], bindings) is .Some(subject) &&
-            bound(pattern.slots[1], bindings) is .Some(predicate) &&
-            bound(pattern.slots[2], bindings) is .Some(object) {
+        if semantic.matching.bound(pattern.slots[0], bindings) is .Some(subject) &&
+            semantic.matching.bound(pattern.slots[1], bindings) is .Some(predicate) &&
+            semantic.matching.bound(pattern.slots[2], bindings) is .Some(object) {
             if predicate is .Resource(.Iri(iri)) { check_builtin(iri)? }
             let fact = Fact { terms: [move subject, move predicate, move object] }
             if !facts.seen.contains(fact) && pending.facts.insert(move fact) && pending.explain {
@@ -193,7 +162,7 @@ mut premises: Vec<u64>, search: Search) fails { Error } {
         return
     }
     let pattern = rule.premise[search.depth]
-    let candidates: Option<view Vec<u64>> = if bound(pattern.slots[1], bindings) is .Some(predicate) {
+    let candidates: Option<view Vec<u64>> = if semantic.matching.bound(pattern.slots[1], bindings) is .Some(predicate) {
         let .Some(indices) = facts.by_predicate.get_view(predicate) else { return }
         .Some(indices)
     } else {
@@ -205,14 +174,13 @@ mut premises: Vec<u64>, search: Search) fails { Error } {
         let index = if candidates is .Some(indices) { indices[i] } else { i }
         let used_new_fact = search.used_new_fact || index >= search.frontier
         if !used_new_fact && search.depth + 1 == rule.premise.len() { continue }
-        if match_pattern(pattern, facts.ordered[index], mut bindings, mut added) {
+        if semantic.matching.triple(pattern.slots, facts.ordered[index].terms, mut bindings, mut added) {
             if pending.explain { premises.push(index) }
             let next = Search { rule: search.rule, depth: search.depth + 1, frontier: search.frontier, used_new_fact }
             match_rule(mut pending, facts, rule, mut bindings, mut premises, next)?
             if pending.explain { premises.truncate(search.depth) }
         }
-        for slot in added { bindings[slot] = .None }
-        added.clear()
+        semantic.matching.undo(mut bindings, mut added)
     }
 }
 
@@ -277,17 +245,10 @@ pub fn infer(document: semantic.n3.Document) -> semantic.n3.Document fails { Err
     semantic.n3.Document { statements: move inferred }
 }
 
-priv fn write_object(mut out: str, value: semantic.rdf.Object) {
-    match value {
-        .Resource(node) => semantic.ntriples.write_node(mut out, node),
-        .Value(literal) => semantic.ntriples.write_literal(mut out, literal),
-    }
-}
-
 priv fn write_fact(mut out: str, facts: Vec<Fact>, index: u64) {
     out.push("[${index + 1}] ")
     for i in 0..3 {
-        write_object(mut out, facts[index].terms[i])
+        semantic.ntriples.write_object(mut out, facts[index].terms[i])
         out.push(" ")
     }
     out.push(".\n")
@@ -336,7 +297,7 @@ pub fn explain(document: semantic.n3.Document) -> str fails { Error } {
         for j in 0..rule.names.len() {
             if proof.bindings[j] is .Some(value) {
                 out.push("  ${rule.names[j]} = ")
-                write_object(mut out, value)
+                semantic.ntriples.write_object(mut out, value)
                 out.push("\n")
             }
         }

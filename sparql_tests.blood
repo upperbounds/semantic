@@ -1,0 +1,64 @@
+namespace semantic.sparql
+
+test "SPARQL SELECT joins triple patterns and projects TSV in query order" {
+    let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :a :knows :b, :c . :b :name \"Bea\\tB\" . :c :name \"Céline\"@FR .", "")?
+    let query = parse("prefix : <urn:ex:> select $$name ?who where { ?who :knows ?friend . ?friend :name ?name }", "")?
+    let results = select(query, dataset)
+    assert tsv(results) == "?name\t?who\n\"Bea\\tB\"\t<urn:ex:a>\n\"Céline\"@fr\t<urn:ex:a>\n"
+}
+
+test "SPARQL separates the default graph and joins named graph names" {
+    let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :g :enabled true . :g { :s :p :o } :empty {} :other { :s :p :q }", "")?
+    let query = parse("PREFIX : <urn:ex:> SELECT * { ?g :enabled true GRAPH ?g { ?s :p ?o } }", "")?
+    assert tsv(select(query, dataset)) == "?g\t?s\t?o\n<urn:ex:g>\t<urn:ex:s>\t<urn:ex:o>\n"
+    let absent = parse("SELECT ?s { ?s <urn:ex:p> <urn:ex:o> }", "")?
+    assert tsv(select(absent, dataset)) == "?s\n"
+    let empty = parse("SELECT * { GRAPH ?g {} }", "")?
+    assert tsv(select(empty, dataset)) == "?g\n<urn:ex:g>\n<urn:ex:empty>\n<urn:ex:other>\n"
+}
+
+test "SPARQL preserves solution multiplicity unless DISTINCT is requested" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> <urn:b>, <urn:b>, <urn:c> .", "")?
+    let query = parse("SELECT ?s ?unbound { ?s <urn:p> ?o }", "")?
+    assert tsv(select(query, dataset)) == "?s\t?unbound\n<urn:a>\t\n<urn:a>\t\n"
+    let unique = parse("SELECT DISTINCT ?s { ?s <urn:p> ?o }", "")?
+    assert tsv(select(unique, dataset)) == "?s\n<urn:a>\n"
+}
+
+test "SPARQL blank-node patterns are existential and do not become columns" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> <urn:b> . <urn:b> <urn:q> \"yes\" . <urn:a> <urn:p> <urn:c> .", "")?
+    let query = parse("SELECT * { ?s <urn:p> _:join . _:join <urn:q> ?v }", "")?
+    assert tsv(select(query, dataset)) == "?s\t?v\n<urn:a>\t\"yes\"\n"
+    let anonymous = parse("SELECT ?v { [] <urn:q> ?v }", "")?
+    assert tsv(select(anonymous, dataset)) == "?v\n\"yes\"\n"
+}
+
+test "SPARQL collection and blank-node property patterns expand to joins" {
+    let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :a :items (:b [ :name \"name\" ]) . :z :items (:b [ :name \"wrong\" ] :extra) .", "")?
+    let query = parse("PREFIX : <urn:ex:> SELECT * { ?s :items (:b [ :name ?name ]) }", "")?
+    assert tsv(select(query, dataset)) == "?s\t?name\n<urn:ex:a>\t\"name\"\n"
+}
+
+test "SPARQL TSV uses numeric shorthand only when it preserves the RDF term" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> +01, 1.0, \"1\"^^<http://www.w3.org/2001/XMLSchema#double> .", "")?
+    let query = parse("SELECT ?n { <urn:a> <urn:p> ?n }", "")?
+    assert tsv(select(query, dataset)) == "?n\n+01\n1.0\n\"1\"^^<http://www.w3.org/2001/XMLSchema#double>\n"
+}
+
+test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
+    for text in [
+        "ASK { ?s ?p ?o }",
+        "SELECT ?s { ?s ?p ?o FILTER (?o = 'x') }",
+        "SELECT * { GRAPH <urn:g> { _:x ?p ?o } _:x ?p ?o }",
+        "SELECT * FROM <urn:remote> WHERE { ?s ?p ?o }",
+        "SELECT * { SERVICE <urn:remote> { ?s ?p ?o } }",
+        "SELECT * { ?s <urn:p>/<urn:q> ?o }",
+        "SELECT ?s { ?s ?p ?o } ORDER BY ?s",
+    ] {
+        let accepted = try {
+            let _ = parse(text, "")?
+            true
+        } catch { semantic.turtle.ParseError { .. } => false }
+        assert !accepted
+    }
+}

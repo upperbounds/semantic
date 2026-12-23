@@ -1,0 +1,144 @@
+namespace semantic.sparql
+
+pub struct Result {
+    pub columns: Vec<str>,
+    pub rows: Vec<Vec<Option<semantic.rdf.Object>>>,
+}
+
+priv struct GraphIndex {
+    triples: Vec<[semantic.rdf.Object; 3]>,
+    predicates: Map<str, Vec<u64>>,
+}
+
+priv struct DatasetIndex {
+    default_graph: GraphIndex,
+    named_graphs: Map<semantic.rdf.Node, GraphIndex>,
+}
+
+priv struct Solutions {
+    rows: Vec<Vec<Option<semantic.rdf.Object>>>,
+    seen: Set<Vec<Option<semantic.rdf.Object>>>,
+}
+
+priv fn index_graph(triples: Vec<semantic.rdf.Triple>) -> GraphIndex {
+    let seen: Set<semantic.rdf.Triple> = Set.new()
+    let graph = GraphIndex { triples: [], predicates: Map.new() }
+    for triple in triples {
+        if seen.insert(triple.clone()) {
+            let index = graph.predicates.ensure_str(triple.predicate, [])
+            graph.predicates.push_at(index, graph.triples.len())
+            graph.triples.push([.Resource(triple.subject.clone()), .Resource(.Iri(triple.predicate.clone())), triple.object.clone()])
+        }
+    }
+    move graph
+}
+
+priv fn index_dataset(dataset: semantic.rdf.Dataset) -> DatasetIndex {
+    let named: Map<semantic.rdf.Node, GraphIndex> = Map.new()
+    let names = dataset.named_graphs.keys_view()
+    let graphs = dataset.named_graphs.values_view()
+    for i in 0..names.len() { named.insert(names[i].clone(), index_graph(graphs[i])) }
+    DatasetIndex { default_graph: index_graph(dataset.default_graph), named_graphs: move named }
+}
+
+priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<semantic.rdf.Object>>) {
+    let row: Vec<Option<semantic.rdf.Object>> = []
+    for column in query.columns { row.push(bindings[column.slot].clone()) }
+    if !query.distinct || solutions.seen.insert(row.clone()) { solutions.rows.push(move row) }
+}
+
+priv fn match_triples(mut solutions: Solutions, dataset: DatasetIndex, query: Query, index: GraphIndex,
+slots: [semantic.matching.Slot; 3], mut bindings: Vec<Option<semantic.rdf.Object>>, next: u64) {
+    let candidates: Option<view Vec<u64>> = if semantic.matching.bound(slots[1], bindings) is .Some(predicate) {
+        let .Resource(.Iri(iri)) = predicate else { return }
+        let .Some(indices) = index.predicates.get_view_str(iri) else { return }
+        .Some(indices)
+    } else {
+        .None
+    }
+    let count = if candidates is .Some(indices) { indices.len() } else { index.triples.len() }
+    let added: Vec<u64> = []
+    for i in 0..count {
+        let triple = if candidates is .Some(indices) { indices[i] } else { i }
+        if semantic.matching.triple(slots, index.triples[triple], mut bindings, mut added) {
+            solve(mut solutions, dataset, query, mut bindings, next)
+        }
+        semantic.matching.undo(mut bindings, mut added)
+    }
+}
+
+priv fn match_graph(mut solutions: Solutions, dataset: DatasetIndex, query: Query,
+name: semantic.matching.Slot, mut bindings: Vec<Option<semantic.rdf.Object>>, next: u64) {
+    if semantic.matching.bound(name, bindings) is .Some(value) {
+        if value is .Resource(node) && dataset.named_graphs.contains(node) {
+            solve(mut solutions, dataset, query, mut bindings, next)
+        }
+        return
+    }
+    let added: Vec<u64> = []
+    for node in dataset.named_graphs.keys_view() {
+        if semantic.matching.bind(name, .Resource(node.clone()), mut bindings, mut added) {
+            solve(mut solutions, dataset, query, mut bindings, next)
+        }
+        semantic.matching.undo(mut bindings, mut added)
+    }
+}
+
+priv fn solve(mut solutions: Solutions, dataset: DatasetIndex, query: Query,
+mut bindings: Vec<Option<semantic.rdf.Object>>, step: u64) {
+    if step == query.steps.len() {
+        project(mut solutions, query, bindings)
+        return
+    }
+    match query.steps[step] {
+        .NamedGraph(name) => match_graph(mut solutions, dataset, query, name, mut bindings, step + 1),
+        .Triple { graph, slots } => match graph {
+            .Default => match_triples(mut solutions, dataset, query, dataset.default_graph, slots, mut bindings, step + 1),
+            .Named(name) => {
+                if semantic.matching.bound(name, bindings) is .Some(value) && value is .Resource(node) &&
+                    dataset.named_graphs.get_view(node) is .Some(index) {
+                    match_triples(mut solutions, dataset, query, index, slots, mut bindings, step + 1)
+                }
+            },
+        },
+    }
+}
+
+/// Evaluates a supported query without mutating the input dataset.
+pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result {
+    let index = index_dataset(dataset)
+    let solutions = Solutions { rows: [], seen: Set.new() }
+    let bindings: Vec<Option<semantic.rdf.Object>> = []
+    for i in 0..query.slots { bindings.push(.None) }
+    solve(mut solutions, index, query, mut bindings, 0)
+    let columns: Vec<str> = []
+    for column in query.columns { columns.push(column.name.clone()) }
+    Result { columns: move columns, rows: move solutions.rows }
+}
+
+priv fn write_tsv_value(mut out: str, value: semantic.rdf.Object) {
+    if value is .Value(literal) && literal.kind is .Datatype(datatype) &&
+        semantic.turtle.numeric_shorthand(literal.lexical, datatype) {
+        out.push(literal.lexical)
+    } else {
+        semantic.ntriples.write_object(mut out, value)
+    }
+}
+
+/// Encodes SELECT results as SPARQL TSV. An empty field denotes an unbound variable.
+pub fn tsv(result: Result) -> str {
+    let out = ""
+    for i in 0..result.columns.len() {
+        if i > 0 { out.push("\t") }
+        out.push("?${result.columns[i]}")
+    }
+    out.push("\n")
+    for row in result.rows {
+        for i in 0..row.len() {
+            if i > 0 { out.push("\t") }
+            if row[i] is .Some(value) { write_tsv_value(mut out, value) }
+        }
+        out.push("\n")
+    }
+    move out
+}

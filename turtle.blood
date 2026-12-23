@@ -338,6 +338,24 @@ pub fn read_variable(mut p: Reader, text: str) -> str fails { ParseError } {
     text[start..p.at].clone()
 }
 
+/// Reads the SPARQL VARNAME production (either '?' or '$').
+pub fn read_query_variable(mut p: Reader, text: str) -> str fails { ParseError } {
+    if !consume(mut p, text, '?') { expect(mut p, text, '$', "expected a query variable")? }
+    let start = p.at
+    if start == text.len() { fail error(p, text, "expected a query variable name") }
+    let first = std.text.decode_char(text, p.at)
+    if !name_base(first.c) && !digit(first.c) && first.c != 95 {
+        fail error(p, text, "expected a query variable name")
+    }
+    p.at += first.len
+    while p.at < text.len() {
+        let d = std.text.decode_char(text, p.at)
+        if !name_tail(d.c) || d.c == 45 { break }
+        p.at += d.len
+    }
+    text[start..p.at].clone()
+}
+
 priv fn emit(mut p: Parser, subject: semantic.rdf.Node, predicate: str, move object: semantic.rdf.Object) {
     let triple = semantic.rdf.Triple {
         subject: subject.clone(), predicate: predicate.clone(), object: move object,
@@ -378,6 +396,16 @@ priv fn read_numeric(mut p: Reader, text: str) -> semantic.rdf.Literal fails { P
     typed(text[start..end].clone(), "$XSD$datatype")
 }
 
+/// Whether a numeric term can use shorthand without changing its RDF datatype or lexical form.
+pub fn numeric_shorthand(lexical: str, datatype: str) -> bool {
+    if datatype != "${XSD}integer" && datatype != "${XSD}decimal" && datatype != "${XSD}double" { return false }
+    try {
+        let reader = Reader.new("", lexical)?
+        let value = read_numeric(mut reader, lexical)?
+        reader.at == lexical.len() && value.kind is .Datatype(id) && id == datatype
+    } catch { ParseError { .. } => false }
+}
+
 priv fn typed(lexical: str, datatype: str) -> semantic.rdf.Literal {
     semantic.rdf.Literal { lexical: lexical.clone(), kind: .Datatype(datatype.clone()) }
 }
@@ -415,6 +443,12 @@ priv fn read_literal(mut p: Reader, text: str) -> semantic.rdf.Literal fails { P
 
 pub fn keyword(p: Reader, text: str, word: str) -> bool {
     starts(p, text, word) && keyword_boundary(p, text, word.len())
+}
+
+pub fn query_keyword(p: Reader, text: str, upper: str) -> bool {
+    let end = p.at + upper.len()
+    end <= text.len() && text.is_char_boundary(end) &&
+        text[p.at..end].upper() == upper && keyword_boundary(p, text, upper.len())
 }
 
 priv fn keyword_boundary(p: Reader, text: str, width: u64) -> bool {

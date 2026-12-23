@@ -1,0 +1,40 @@
+namespace semantic.matching
+
+pub enum Slot {
+    Constant(semantic.rdf.Object),
+    Variable(u64),
+}
+
+pub fn bound(slot: Slot, bindings: Vec<Option<semantic.rdf.Object>>) -> Option<semantic.rdf.Object> {
+    match slot {
+        .Constant(term) => .Some(term.clone()),
+        .Variable(index) => bindings[index].clone(),
+    }
+}
+
+/// Records newly bound slots so the caller can undo a match or a partial match.
+pub fn bind(slot: Slot, term: semantic.rdf.Object, mut bindings: Vec<Option<semantic.rdf.Object>>,
+mut added: Vec<u64>) -> bool {
+    match slot {
+        .Constant(expected) => expected == term,
+        .Variable(index) => {
+            if bindings[index] is .Some(expected) { return expected == term }
+            bindings[index] = .Some(term.clone())
+            added.push(index)
+            true
+        },
+    }
+}
+
+pub fn triple(slots: [Slot; 3], terms: [semantic.rdf.Object; 3],
+mut bindings: Vec<Option<semantic.rdf.Object>>, mut added: Vec<u64>) -> bool {
+    for i in 0..3 {
+        if !bind(slots[i], terms[i], mut bindings, mut added) { return false }
+    }
+    true
+}
+
+pub fn undo(mut bindings: Vec<Option<semantic.rdf.Object>>, mut added: Vec<u64>) {
+    for slot in added { bindings[slot] = .None }
+    added.clear()
+}

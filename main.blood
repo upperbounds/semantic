@@ -1,6 +1,6 @@
 namespace semantic
 
-priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n       semantic infer [--explain] [--base IRI] FILE.n3\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\nInfer writes newly derived facts as N3, or a derivation report with --explain.\n"
+priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n       semantic infer [--explain] [--base IRI] FILE.n3\n       semantic query DATASET QUERY.rq\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\nInfer writes newly derived facts as N3, or a derivation report with --explain.\nQuery supports SELECT graph patterns and writes results as TSV.\n"
 
 priv fn file_base(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let absolute = std.sys.Fs.resolve(path)?
@@ -203,6 +203,30 @@ priv fn infer_file(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
+priv fn query_file(data_path: str, query_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text(query_path)?
+        let query = semantic.sparql.parse(text, file_base(query_path)?)?
+        let .Some(dataset) = read_dataset(data_path, .None) else { return 1 }
+        let result = semantic.sparql.select(query, dataset)
+        std.sys.Stdio.write_out(semantic.sparql.tsv(result))?
+        0
+    } catch {
+        semantic.turtle.ParseError { line, column, message } => {
+            std.sys.Stdio.eprintln("$query_path:$line:$column: $message")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("$query_path: invalid UTF-8")
+            1
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("$query_path: I/O error")
+            1
+        },
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -213,6 +237,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
     if args.len() >= 2 && args[0] == "validate" { return validate_or_convert(args, false) }
     if args.len() >= 1 && args[0] == "infer" { return infer_file(args) }
+    if args.len() == 3 && args[0] == "query" { return query_file(args[1], args[2]) }
     if args.len() >= 4 && args[1] == "--to" && valid_target(args[2]) {
         if args[0] == "convert" { return validate_or_convert(args, true) }
         if args[0] == "merge" {

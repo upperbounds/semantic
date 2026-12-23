@@ -289,15 +289,19 @@ pub fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
 pub fn write_line(mut out: str, triple: semantic.rdf.Triple, graph_name: Option<semantic.rdf.Node>) {
     write_node(mut out, triple.subject)
     out.push(" <${triple.predicate}> ")
-    match triple.object {
-        .Resource(node) => write_node(mut out, node),
-        .Value(literal) => write_literal(mut out, literal),
-    }
+    write_object(mut out, triple.object)
     if graph_name is .Some(name) {
         out.push(" ")
         write_node(mut out, name)
     }
     out.push(" .\n")
+}
+
+pub fn write_object(mut out: str, object: semantic.rdf.Object) {
+    match object {
+        .Resource(node) => write_node(mut out, node),
+        .Value(literal) => write_literal(mut out, literal),
+    }
 }
 
 /// Writes one triple per line. Terms must contain valid IRIs, labels and tags.
