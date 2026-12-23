@@ -1,0 +1,435 @@
+namespace semantic.jsonld
+
+pub struct Error {
+    pub message: str,
+}
+
+priv struct Parser {
+    dataset: semantic.rdf.Dataset,
+    document_base: str,
+    labels: Map<str, str>,
+    next_blank: u64,
+    graph: Option<u64>,
+}
+
+priv const RDF: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+priv const XSD: str = "http://www.w3.org/2001/XMLSchema#"
+
+priv fn blank(mut parser: Parser) -> str {
+    let label = "b${parser.next_blank}"
+    parser.next_blank += 1
+    move label
+}
+
+priv fn valid_iri(value: str) -> bool {
+    if !semantic.iri.is_absolute(value) { return false }
+    let fragment = false
+    for cp in value.chars() {
+        if cp <= 32 || cp == 34 || cp == 60 || cp == 62 || cp == 92 || cp == 94 ||
+            cp == 96 || cp == 123 || cp == 124 || cp == 125 {
+            return false
+        }
+        if cp == 35 {
+            if fragment { return false }
+            fragment = true
+        }
+    }
+    true
+}
+
+priv fn iri(value: str) -> str fails { Error } {
+    if !valid_iri(value) { fail Error { message: "invalid absolute IRI '$value'" } }
+    value.clone()
+}
+
+priv fn node(mut parser: Parser, context: semantic.jsonld_context.Context, value: str, vocab: bool)
+-> semantic.rdf.Node fails { Error } {
+    let position: semantic.jsonld_context.IriPosition = if vocab { .VocabReference } else { .DocumentReference }
+    let .Some(id) = semantic.jsonld_context.expand(context, value, position) else {
+        fail Error { message: "relative identifier '$value' requires a base IRI" }
+    }
+    if !id.starts_with("_:") { return .Iri(iri(id)?) }
+    if id.len() == 2 { fail Error { message: "empty blank node identifier" } }
+    if parser.labels.lookup(id) is .Some(label) { return .Blank(move label) }
+    let label = blank(mut parser)
+    parser.labels.insert(move id, label.clone())
+    .Blank(move label)
+}
+
+priv fn emit(mut parser: Parser, subject: semantic.rdf.Node, predicate: str, move object: semantic.rdf.Object) {
+    let triple = semantic.rdf.Triple { subject: subject.clone(), predicate: predicate.clone(), object: move object }
+    if parser.graph is .Some(index) {
+        parser.dataset.named_graphs.push_at(index, move triple)
+    } else {
+        parser.dataset.default_graph.push(move triple)
+    }
+}
+
+priv fn typed(lexical: str, datatype: str) -> semantic.rdf.Object {
+    .Value(semantic.rdf.Literal { lexical: lexical.clone(), kind: .Datatype(datatype.clone()) })
+}
+
+priv fn tagged(lexical: str, language: str) -> semantic.rdf.Object {
+    .Value(semantic.rdf.Literal { lexical: lexical.clone(), kind: .Language(language.clone()) })
+}
+
+// Format a JSON number in XML Schema's integer or scientific lexical form.
+priv fn numeric(text: str, datatype: Option<str>) -> semantic.rdf.Object fails { Error } {
+    let value = std.num.parse_f64(text) catch {
+        std.Malformed { .. } => fail Error { message: "unsupported JSON number '$text'" },
+    }
+    if !std.f64.is_finite(value) { fail Error { message: "JSON-LD number is outside the finite double range" } }
+    let use_double = (datatype ?? "") == "${XSD}double" || std.f64.floor(value) != value || std.f64.abs(value) >= 1e21
+    if value == 0.0 {
+        let lexical = if use_double { "0.0E0" } else { "0" }
+        return typed(lexical, datatype ?? (if use_double { "${XSD}double" } else { "${XSD}integer" }))
+    }
+
+    let spelling = std.json.Value.from_f64(value).encode()
+    let negative = spelling.starts_with("-")
+    let start: u64 = if negative { 1 } else { 0 }
+    let e = spelling.find("e") ?? (spelling.find("E") ?? spelling.len())
+    let exponent: i64 = if e == spelling.len() { 0 } else {
+        std.num.parse_i64(spelling[e + 1..spelling.len()]) ?? 0
+    }
+    let mantissa = spelling[start..e].clone()
+    let whole = mantissa.find(".") ?? mantissa.len()
+    let digits = mantissa.replace(".", "")
+    let first: u64 = 0
+    while first < digits.len() && digits.byte(first) == '0' { first += 1 }
+    let end = digits.len()
+    while end > first + 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    let power = whole.to_i64() + exponent - first.to_i64() - 1
+    let sign = if negative { "-" } else { "" }
+    if use_double {
+        let fraction = if end == first + 1 { "0" } else { digits[first + 1..end].clone() }
+        return typed("${sign}${digits[first..first + 1]}.${fraction}E$power", datatype ?? "${XSD}double")
+    }
+    let integer = "$sign${digits[first..end]}"
+    let missing = power + 1 - (end - first).to_i64()
+    if missing > 0 {
+        for i in 0..missing.to_u64() { integer.push("0") }
+    }
+    typed(integer, datatype ?? "${XSD}integer")
+}
+
+priv fn scalar(value: std.json.Value, datatype: Option<str>, language: Option<str>) -> Vec<semantic.rdf.Object>
+fails { Error } {
+    let object = match value {
+        .Null => return [],
+        .Str { value: lexical } => {
+            if datatype is .Some(id) {
+                typed(lexical, iri(id)?)
+            } else if language is .Some(tag) {
+                tagged(lexical, tag)
+            } else {
+                typed(lexical, semantic.rdf.STRING)
+            }
+        },
+        .Bool { value: boolean } => {
+            let lexical = if boolean { "true" } else { "false" }
+            typed(lexical, datatype ?? "${XSD}boolean")
+        },
+        .Number { value: number } => numeric(number.text, datatype)?,
+        _ => fail Error { message: "@value must be a JSON scalar" },
+    }
+    [move object]
+}
+
+priv fn list(mut parser: Parser, values: Vec<semantic.rdf.Object>) -> semantic.rdf.Object {
+    let next: semantic.rdf.Node = .Iri("${RDF}nil")
+    let i = values.len()
+    while i > 0 {
+        i -= 1
+        let cell = semantic.rdf.Node.Blank(blank(mut parser))
+        emit(mut parser, cell, "${RDF}first", values[i].clone())
+        emit(mut parser, cell, "${RDF}rest", .Resource(move next))
+        next = move cell
+    }
+    .Resource(move next)
+}
+
+priv fn read_list(mut parser: Parser, context: semantic.jsonld_context.Context, value: std.json.Value,
+datatype: Option<str>, language: Option<str>) -> semantic.rdf.Object fails { Error } {
+    let members: Vec<semantic.rdf.Object> = []
+    if value is .List { items } {
+        for item in items.view_of() {
+            if item.is_array() {
+                members.push(read_list(mut parser, context, item, datatype, language)?)
+            } else {
+                for member in read_values(mut parser, context, item, datatype, language)? {
+                    members.push(member.clone())
+                }
+            }
+        }
+    } else {
+        members = read_values(mut parser, context, value, datatype, language)?
+    }
+    list(mut parser, members)
+}
+
+priv fn field(fields: Map<str, u64>, values: [std.json.Value], key: str) -> Option<view std.json.Value> from { values } {
+    if fields.lookup(key) is .Some(index) { .Some(values[index]) } else { .None }
+}
+
+priv fn value_object(context: semantic.jsonld_context.Context, fields: Map<str, u64>, values: [std.json.Value], value: std.json.Value)
+-> Vec<semantic.rdf.Object> fails { Error } {
+    for key in fields.keys_view() {
+        if key != "@value" && key != "@type" && key != "@language" && key != "@index" {
+            fail Error { message: "invalid '$key' on a JSON-LD value object" }
+        }
+    }
+    let datatype: Option<str> = if field(fields, values, "@type") is .Some(kind) {
+        let name = semantic.jsonld_context.string(kind, "@type")?
+        let .Some(expanded) = semantic.jsonld_context.expand(context, name, .Term) else {
+            fail Error { message: "undefined JSON-LD datatype '$name'" }
+        }
+        .Some(iri(expanded)?)
+    } else {
+        .None
+    }
+    let language: Option<str> = if field(fields, values, "@language") is .Some(tag) {
+        if !value.is_str() || datatype.is_some() {
+            fail Error { message: "@language requires a string value without @type" }
+        }
+        .Some(semantic.jsonld_context.language(tag)?)
+    } else {
+        .None
+    }
+    scalar(value, datatype, language)?
+}
+
+priv fn emit_types(mut parser: Parser, context: semantic.jsonld_context.Context, subject: semantic.rdf.Node,
+types: std.json.Value) fails { Error } {
+    if types is .List { items } {
+        for item in items.view_of() {
+            let label = semantic.jsonld_context.string(item, "@type")?
+            let object = node(mut parser, context, label, true)?
+            emit(mut parser, subject, "${RDF}type", .Resource(move object))
+        }
+    } else {
+        let label = semantic.jsonld_context.string(types, "@type")?
+        let object = node(mut parser, context, label, true)?
+        emit(mut parser, subject, "${RDF}type", .Resource(move object))
+    }
+}
+
+priv fn visit(mut parser: Parser, context: semantic.jsonld_context.Context, value: std.json.Value, root: bool)
+fails { Error } {
+    match value {
+        .Null => {},
+        .List { items } => for item in items.view_of() { visit(mut parser, context, item, false)? },
+        .Object { keys, values } => {
+            let _ = read_object(mut parser, context, value, keys.view_of(), values.view_of(), root, true, .None, context.language)?
+        },
+        _ => {},
+    }
+}
+
+priv fn read_object(mut parser: Parser, inherited: semantic.jsonld_context.Context, value: std.json.Value,
+keys: [str], values: [std.json.Value], root: bool, top_level: bool,
+coercion: Option<str>, language: Option<str>) -> Vec<semantic.rdf.Object> fails { Error } {
+    if value.get_view("@context") is .Some(local) {
+        let context = inherited.clone()
+        semantic.jsonld_context.apply(mut context, local, parser.document_base)?
+        return read_members(mut parser, context, keys, values, root, top_level, coercion, language)?
+    }
+    read_members(mut parser, inherited, keys, values, root, top_level, coercion, language)?
+}
+
+priv fn read_members(mut parser: Parser, context: semantic.jsonld_context.Context, keys: [str], values: [std.json.Value],
+root: bool, top_level: bool, coercion: Option<str>, language: Option<str>) -> Vec<semantic.rdf.Object> fails { Error } {
+    let fields: Map<str, u64> = Map.new()
+    let seen: Set<str> = Set.new()
+    for i in 0..keys.len {
+        let key = keys[i]
+        if !seen.insert(key.clone()) { fail Error { message: "duplicate JSON-LD member '$key'" } }
+        if key != "@context" && semantic.jsonld_context.expand(context, key, .Term) is .Some(name) {
+            if name.starts_with("@") && !semantic.jsonld_context.keyword(name) {
+                fail Error { message: "unsupported JSON-LD keyword '$name'" }
+            }
+            if fields.contains(name) && name.starts_with("@") {
+                fail Error { message: "duplicate JSON-LD keyword '$name'" }
+            }
+            fields.insert(move name, i)
+        }
+    }
+    if field(fields, values, "@index") is .Some(index) && !index.is_str() {
+        fail Error { message: "@index must be a string" }
+    }
+    if field(fields, values, "@value") is .Some(literal) {
+        let result = value_object(context, fields, values, literal)?
+        return if top_level { [] } else { move result }
+    }
+    if fields.contains_str("@language") {
+        if fields.len() == 1 || (fields.len() == 2 && fields.contains_str("@index")) { return [] }
+        fail Error { message: "@language requires a JSON-LD value object" }
+    }
+    if field(fields, values, "@list") is .Some(items) {
+        if fields.len() > (if fields.contains_str("@index") { 2 } else { 1 }) {
+            fail Error { message: "unexpected member on a JSON-LD list object" }
+        }
+        if top_level { return [] }
+        return [read_list(mut parser, context, items, coercion, language)?]
+    }
+    if field(fields, values, "@set") is .Some(items) {
+        if fields.len() > (if fields.contains_str("@index") { 2 } else { 1 }) {
+            fail Error { message: "unexpected member on a JSON-LD set object" }
+        }
+        if top_level {
+            visit(mut parser, context, items, root)?
+            return []
+        }
+        return read_values(mut parser, context, items, coercion, language)?
+    }
+    if root && fields.len() == 1 && field(fields, values, "@graph") is .Some(contents) {
+        visit(mut parser, context, contents, false)?
+        return []
+    }
+    let subject: semantic.rdf.Node = if field(fields, values, "@id") is .Some(id) {
+        node(mut parser, context, semantic.jsonld_context.string(id, "@id")?, false)?
+    } else {
+        .Blank(blank(mut parser))
+    }
+    if field(fields, values, "@graph") is .Some(contents) {
+        let outer = parser.graph
+        parser.graph = .Some(parser.dataset.named_graphs.ensure(subject.clone(), []))
+        visit(mut parser, context, contents, false)?
+        parser.graph = outer
+    }
+    if field(fields, values, "@included") is .Some(contents) {
+        visit(mut parser, context, contents, false)?
+    }
+    if field(fields, values, "@type") is .Some(types) {
+        emit_types(mut parser, context, subject, types)?
+    }
+    // Visit the original members: different terms may expand to the same predicate.
+    for i in 0..keys.len {
+        let key = keys[i]
+        if key == "@context" { continue }
+        if semantic.jsonld_context.expand(context, key, .Term) is .Some(predicate) && valid_iri(predicate) {
+            let definition = context.terms.lookup_str(key)
+            let datatype: Option<str> = if definition is .Some(term) { term.coercion.clone() } else { .None }
+            let lang = effective_language(context, definition)
+            if definition is .Some(term) && term.list && !is_list_object(context, values[i]) {
+                if !values[i].is_null() {
+                    let head = read_list(mut parser, context, values[i], datatype, lang)?
+                    emit(mut parser, subject, predicate, move head)
+                }
+            } else {
+                let objects = read_values(mut parser, context, values[i], datatype, lang)?
+                for object in objects { emit(mut parser, subject, predicate, object.clone()) }
+            }
+        }
+    }
+    [.Resource(move subject)]
+}
+
+priv fn effective_language(context: semantic.jsonld_context.Context, definition: Option<semantic.jsonld_context.Definition>)
+-> Option<str> {
+    if definition is .Some(term) && term.language is .Some(language) { return language.clone() }
+    context.language.clone()
+}
+
+priv fn is_list_object(context: semantic.jsonld_context.Context, value: std.json.Value) -> bool {
+    if value is .Object { keys, values: _ } {
+        for key in keys.view_of() {
+            if semantic.jsonld_context.expand(context, key, .Term) is .Some(name) && name == "@list" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn read_values(mut parser: Parser, context: semantic.jsonld_context.Context, value: std.json.Value,
+datatype: Option<str>, language: Option<str>) -> Vec<semantic.rdf.Object> fails { Error } {
+    match value {
+        .List { items } => {
+            let objects: Vec<semantic.rdf.Object> = []
+            for item in items.view_of() {
+                for object in read_values(mut parser, context, item, datatype, language)? {
+                    objects.push(object.clone())
+                }
+            }
+            move objects
+        },
+        .Object { keys, values } =>
+            read_object(mut parser, context, value, keys.view_of(), values.view_of(), false, false, datatype, language)?,
+        _ => {
+            let coercion = datatype ?? ""
+            if coercion == "@id" || coercion == "@vocab" {
+                if value.as_str() is .Some(id) {
+                    return [.Resource(node(mut parser, context, id, coercion == "@vocab")?)]
+                }
+                return scalar(value, .None, language)?
+            }
+            scalar(value, datatype, language)?
+        },
+    }
+}
+
+/// Reads expanded JSON-LD and a subset of JSON-LD 1.1 with inline contexts.
+pub fn parse(text: str, base: str) -> semantic.rdf.Dataset fails { Error, std.json.Bad } {
+    if !base.is_empty() { let _ = iri(base)? }
+    let value = std.json.Value.parse(text)?
+    let parser = Parser {
+        dataset: semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() },
+        document_base: base.clone(), labels: Map.new(), next_blank: 0, graph: .None,
+    }
+    let context = semantic.jsonld_context.Context.new(base)
+    visit(mut parser, context, value, true)?
+    move parser.dataset
+}
+
+priv fn node_id(node: semantic.rdf.Node) -> str {
+    match node {
+        .Iri(id) => id.clone(),
+        .Blank(label) => "_:$label",
+    }
+}
+
+priv fn write_value(mut writer: std.json.Writer, object: semantic.rdf.Object) {
+    writer.object { mut writer =>
+        match object {
+            .Resource(node) => writer.field_str("@id", node_id(node)),
+            .Value(literal) => {
+                writer.field_str("@value", literal.lexical)
+                match literal.kind {
+                    .Language(tag) => writer.field_str("@language", tag),
+                    .Datatype(iri) => if iri != semantic.rdf.STRING { writer.field_str("@type", iri) },
+                }
+            },
+        }
+    }
+}
+
+priv fn write_triples(mut writer: std.json.Writer, triples: Vec<semantic.rdf.Triple>) {
+    for triple in triples {
+        writer.object { mut writer =>
+            writer.field_str("@id", node_id(triple.subject))
+            writer.field_array(triple.predicate) { mut writer =>
+                write_value(mut writer, triple.object)
+            }
+        }
+    }
+}
+
+/// Writes expanded JSON-LD with explicit identifiers, types, and named graphs.
+pub fn serialize(dataset: semantic.rdf.Dataset) -> str {
+    let writer = std.json.Writer.new()
+    writer.array { mut writer =>
+        write_triples(mut writer, dataset.default_graph)
+        let names = dataset.named_graphs.keys_view()
+        let graphs = dataset.named_graphs.values_view()
+        for i in 0..names.len() {
+            writer.object { mut writer =>
+                writer.field_str("@id", node_id(names[i]))
+                writer.field_array("@graph") { mut writer =>
+                    write_triples(mut writer, graphs[i])
+                }
+            }
+        }
+    }
+    "${std.json.Writer.finish(move writer)}\n"
+}

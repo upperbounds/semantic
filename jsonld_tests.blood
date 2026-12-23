@@ -1,0 +1,54 @@
+namespace semantic.jsonld
+
+test "JSON-LD resolves inline aliases, nested contexts, base IRIs and coercion" {
+    let source = "{\"@context\":{\"name\":\"ex:name\",\"ex\":\"https://example.test/vocab#\",\"id\":\"@id\",\"friend\":{\"@id\":\"ex:friend\",\"@type\":\"@id\"},\"@language\":\"EN\"},\"id\":\"alice\",\"name\":\"Alice\",\"friend\":\"bob\",\"ex:details\":{\"@context\":{\"name\":{\"@id\":\"ex:name\",\"@language\":null}},\"id\":\"alice-info\",\"name\":\"Alice\"}}"
+    let dataset = parse(source, "https://example.test/people/")?
+    let expected = semantic.nquads.parse(
+        "<https://example.test/people/alice> <https://example.test/vocab#name> \"Alice\"@en .\n<https://example.test/people/alice> <https://example.test/vocab#friend> <https://example.test/people/bob> .\n<https://example.test/people/alice-info> <https://example.test/vocab#name> \"Alice\" .\n<https://example.test/people/alice> <https://example.test/vocab#details> <https://example.test/people/alice-info> .",
+    )?
+    assert semantic.compare.isomorphic(dataset, expected)
+}
+
+test "expanded JSON-LD preserves empty graphs, shared blank nodes, lists and typed lexical forms" {
+    let input = "{\"@context\":{\"ex\":\"urn:ex:\",\"ordered\":{\"@id\":\"ex:items\",\"@container\":\"@list\",\"@type\":\"@id\"}},\"@graph\":[{\"@id\":\"_:item\",\"ordered\":{\"@list\":[\"ex:item\"]}},{\"@id\":\"ex:g\",\"@graph\":[{\"@id\":\"_:item\",\"ex:count\":{\"@value\":\"01\",\"@type\":\"http://www.w3.org/2001/XMLSchema#integer\"}}]},{\"@id\":\"ex:empty\",\"@graph\":[]}]}"
+    let dataset = parse(input, "")?
+    let expected = semantic.trig.parse(
+        "@prefix ex: <urn:ex:> . _:shared ex:items (ex:item) . ex:g { _:shared ex:count \"01\"^^<http://www.w3.org/2001/XMLSchema#integer> } ex:empty {}",
+        "",
+    )?
+    assert semantic.compare.isomorphic(dataset, expected)
+    assert semantic.compare.isomorphic(dataset, parse(serialize(dataset), "")?)
+}
+
+test "JSON-LD preserves lexical forms of already typed strings and canonicalizes native scalars" {
+    let input = "{\"@id\":\"urn:s\",\"urn:p\":[-0e0,5.3,1e21,true,{\"@value\":\"01\",\"@type\":\"http://www.w3.org/2001/XMLSchema#integer\"}]}"
+    let dataset = parse(input, "")?
+    let output = semantic.nquads.serialize(dataset)?
+    assert output.contains("\"0\"^^<http://www.w3.org/2001/XMLSchema#integer>")
+    assert output.contains("\"5.3E0\"^^<http://www.w3.org/2001/XMLSchema#double>")
+    assert output.contains("\"1.0E21\"^^<http://www.w3.org/2001/XMLSchema#double>")
+    assert output.contains("\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>")
+    assert output.contains("\"01\"^^<http://www.w3.org/2001/XMLSchema#integer>")
+}
+
+test "JSON-LD list containers keep nested arrays as separate lists" {
+    let input = "{\"@context\":{\"items\":{\"@id\":\"urn:items\",\"@container\":\"@list\"}},\"@id\":\"urn:s\",\"items\":[[],[\"x\"],\"y\"]}"
+    let expected = semantic.trig.parse("<urn:s> <urn:items> (() (\"x\") \"y\") .", "")?
+    assert semantic.compare.isomorphic(parse(input, "")?, expected)
+}
+
+test "JSON-LD reports remote contexts, unsupported features and cyclic terms" {
+    for input in [
+        "{\"@context\":\"https://example.test/context.jsonld\"}",
+        "{\"@context\":{\"items\":{\"@id\":\"urn:items\",\"@container\":\"@language\"}}}",
+        "{\"@context\":{\"a\":\"b\",\"b\":\"a\"}}",
+        "{\"@id\":\"urn:s\",\"@id\":\"urn:t\"}",
+        "{\"@id\":\"urn:s\",\"urn:p\":{\"@value\":\"x\",\"@direction\":\"rtl\"}}",
+    ] {
+        let accepted = try {
+            let _ = parse(input, "")?
+            true
+        } catch { Error { .. } => false, std.json.Bad { .. } => false }
+        assert !accepted
+    }
+}

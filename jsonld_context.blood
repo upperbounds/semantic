@@ -1,0 +1,230 @@
+namespace semantic.jsonld_context
+
+pub struct Definition {
+    pub id: str,
+    pub coercion: Option<str>,
+    pub language: Option<Option<str>>,
+    pub list: bool,
+    pub prefix: bool,
+}
+
+pub struct Context {
+    pub base: str,
+    pub vocab: str,
+    pub language: Option<str>,
+    pub terms: Map<str, Definition>,
+}
+
+@derive(Copy, Eq)
+pub enum IriPosition {
+    Term,
+    VocabReference,
+    DocumentReference,
+}
+
+pub fn Context.new(base: str) -> Context {
+    Context { base: base.clone(), vocab: "", language: .None, terms: Map.new() }
+}
+
+pub fn keyword(value: str) -> bool {
+    value == "@id" || value == "@type" || value == "@graph" || value == "@value" ||
+        value == "@language" || value == "@list" || value == "@set" || value == "@index" ||
+        value == "@included"
+}
+
+pub fn string(value: std.json.Value, key: str) -> str fails { semantic.jsonld.Error } {
+    if value.as_str() is .Some(text) { return move text }
+    fail semantic.jsonld.Error { message: "$key must be a string" }
+}
+
+pub fn language(value: std.json.Value) -> str fails { semantic.jsonld.Error } {
+    let tag = string(value, "@language")?
+    let parts = tag.split("-")
+    let first = true
+    for part in parts {
+        if part.is_empty() { fail semantic.jsonld.Error { message: "invalid language tag '$tag'" } }
+        for c in part.chars() {
+            let alpha = c >= 65 && c <= 90 || c >= 97 && c <= 122
+            if !alpha && (first || c < 48 || c > 57) {
+                fail semantic.jsonld.Error { message: "invalid language tag '$tag'" }
+            }
+        }
+        first = false
+    }
+    tag.lower()
+}
+
+pub fn expand(context: Context, value: str, position: IriPosition) -> Option<str> {
+    let vocab = position != .DocumentReference
+    if value.starts_with("@") || value.starts_with("_:") { return .Some(value.clone()) }
+    if vocab && context.terms.get_view_str(value) is .Some(definition) {
+        if definition.id.is_empty() { return .None }
+        return .Some(definition.id.clone())
+    }
+    if (try value.find(":")) is .Ok(colon) {
+        let suffix = value[colon + 1..value.len()]
+        if !suffix.starts_with("//") && context.terms.get_view_str(value[0..colon]) is .Some(prefix) && prefix.prefix {
+            return .Some("${prefix.id}$suffix")
+        }
+        if semantic.iri.is_absolute(value) { return .Some(value.clone()) }
+    }
+    if vocab && !context.vocab.is_empty() { return .Some("${context.vocab}$value") }
+    if position != .Term && !context.base.is_empty() {
+        return .Some(semantic.iri.resolve(context.base, value))
+    }
+    .None
+}
+
+priv fn definition_iri(mut context: Context, pending: Map<str, std.json.Value>, mut active: Set<str>, key: str, value: str)
+-> str fails { semantic.jsonld.Error } {
+    if value != key && !value.starts_with("@") && pending.contains(value) {
+        define(mut context, pending, mut active, value)?
+    }
+    if (try value.find(":")) is .Ok(colon) {
+        let prefix = value[0..colon]
+        let suffix = value[colon + 1..value.len()]
+        if !suffix.starts_with("//") {
+            if pending.contains_str(prefix) {
+                let prefix_name = prefix.clone()
+                define(mut context, pending, mut active, prefix_name)?
+            }
+            // A compact-IRI term can use its prefix's mapping even when that
+            // definition does not enable prefix expansion in document values.
+            if value == key && context.terms.get_view_str(prefix) is .Some(parent) && !parent.id.is_empty() {
+                return "${parent.id}$suffix"
+            }
+        }
+    }
+    let .Some(id) = expand(context, value, .Term) else {
+        fail semantic.jsonld.Error { message: "context term '$key' has no IRI mapping" }
+    }
+    move id
+}
+
+priv fn prefix_default(id: str) -> bool {
+    id.ends_with(":") || id.ends_with("/") || id.ends_with("#") || id.ends_with("?") ||
+        id.ends_with("[") || id.ends_with("]") || id.ends_with("@")
+}
+
+priv fn define(mut context: Context, pending: Map<str, std.json.Value>, mut active: Set<str>, key: str)
+fails { semantic.jsonld.Error } {
+    if context.terms.contains_str(key) { return }
+    if active.len() >= 256 { fail semantic.jsonld.Error { message: "JSON-LD term dependencies exceed 256 levels" } }
+    if !active.insert(key.clone()) { fail semantic.jsonld.Error { message: "cyclic JSON-LD term '$key'" } }
+    let .Some(value) = pending.get_view_str(key) else {
+        fail semantic.jsonld.Error { message: "undefined JSON-LD term '$key'" }
+    }
+    let definition = Definition { id: "", coercion: .None, language: .None, list: false, prefix: false }
+    match value {
+        .Null => {},
+        .Str { value: mapping } => {
+            let id = mapping.clone()
+            definition.id = definition_iri(mut context, pending, mut active, key, id)?
+            definition.prefix = !key.contains(":") && !key.contains("/") && prefix_default(definition.id)
+        },
+        .Object { keys, values: _ } => {
+            for field in keys.view_of() {
+                if !(field == "@id" || field == "@type" || field == "@language" || field == "@prefix" || field == "@container") {
+                    fail semantic.jsonld.Error { message: "unsupported JSON-LD term definition entry '$field'" }
+                }
+            }
+            if value.get_view("@id") is .Some(id) {
+                if !id.is_null() {
+                    definition.id = definition_iri(mut context, pending, mut active, key, string(id, "@id")?)?
+                }
+            } else {
+                definition.id = definition_iri(mut context, pending, mut active, key, key)?
+            }
+            if value.get_view("@type") is .Some(datatype) {
+                let iri = definition_iri(mut context, pending, mut active, key, string(datatype, "@type")?)?
+                if iri != "@id" && iri != "@vocab" && !semantic.iri.is_absolute(iri) {
+                    fail semantic.jsonld.Error { message: "unsupported JSON-LD type coercion '$iri'" }
+                }
+                definition.coercion = .Some(move iri)
+            }
+            if value.get_view("@language") is .Some(tag) {
+                definition.language = .Some(if tag.is_null() { .None } else { .Some(language(tag)?) })
+            }
+            if value.get_view("@prefix") is .Some(flag) {
+                let .Some(enabled) = flag.as_bool() else {
+                    fail semantic.jsonld.Error { message: "@prefix must be a boolean" }
+                }
+                if enabled && (key.contains(":") || key.contains("/") || !semantic.iri.is_absolute(definition.id)) {
+                    fail semantic.jsonld.Error { message: "invalid JSON-LD prefix '$key'" }
+                }
+                definition.prefix = enabled
+            }
+            if value.get_view("@container") is .Some(container) {
+                let mode = string(container, "@container")?
+                if mode != "@set" && mode != "@list" {
+                    fail semantic.jsonld.Error { message: "unsupported JSON-LD container '$mode'" }
+                }
+                definition.list = mode == "@list"
+            }
+        },
+        _ => fail semantic.jsonld.Error { message: "invalid JSON-LD definition for '$key'" },
+    }
+    if definition.id.starts_with("@") && !keyword(definition.id) {
+        fail semantic.jsonld.Error { message: "unsupported JSON-LD keyword '${definition.id}'" }
+    }
+    context.terms.insert(key.clone(), move definition)
+    let _ = active.remove(key)
+}
+
+priv fn apply_object(mut context: Context, value: std.json.Value, keys: [str], values: [std.json.Value])
+fails { semantic.jsonld.Error } {
+    if value.get_view("@base") is .Some(base) {
+        if base.is_null() {
+            context.base = ""
+        } else {
+            let iri = string(base, "@base")?
+            if !semantic.iri.is_absolute(iri) && context.base.is_empty() {
+                fail semantic.jsonld.Error { message: "relative @base requires a document base IRI" }
+            }
+            context.base = semantic.iri.resolve(context.base, iri)
+        }
+    }
+    if value.get_view("@vocab") is .Some(vocab) {
+        if vocab.is_null() {
+            context.vocab = ""
+        } else {
+            let iri = string(vocab, "@vocab")?
+            let .Some(expanded) = expand(context, iri, .VocabReference) else {
+                fail semantic.jsonld.Error { message: "@vocab requires an IRI" }
+            }
+            context.vocab = move expanded
+        }
+    }
+    if value.get_view("@language") is .Some(tag) {
+        context.language = if tag.is_null() { .None } else { .Some(language(tag)?) }
+    }
+    let pending: Map<str, std.json.Value> = Map.new()
+    let seen: Set<str> = Set.new()
+    for i in 0..keys.len {
+        let key = keys[i]
+        if !seen.insert(key.clone()) { fail semantic.jsonld.Error { message: "duplicate context entry '$key'" } }
+        if key == "@version" {
+            if (values[i].as_f64() ?? 0.0) != 1.1 {
+                fail semantic.jsonld.Error { message: "@version must be 1.1" }
+            }
+        } else if key != "@base" && key != "@vocab" && key != "@language" {
+            if key.starts_with("@") || key.is_empty() {
+                fail semantic.jsonld.Error { message: "unsupported JSON-LD context entry '$key'" }
+            }
+            let _ = context.terms.remove(key)
+            pending.insert(key.clone(), values[i].clone())
+        }
+    }
+    let active: Set<str> = Set.new()
+    for key in pending.keys_view() { define(mut context, pending, mut active, key)? }
+}
+
+pub fn apply(mut context: Context, value: std.json.Value, document_base: str) fails { semantic.jsonld.Error } {
+    match value {
+        .Null => context = Context.new(document_base),
+        .Str { .. } => fail semantic.jsonld.Error { message: "remote JSON-LD contexts are not supported" },
+        .List { items } => for item in items.view_of() { apply(mut context, item, document_base)? },
+        .Object { keys, values } => apply_object(mut context, value, keys.view_of(), values.view_of())?,
+        _ => fail semantic.jsonld.Error { message: "@context must be an object, array, or null" },
+    }
+}
