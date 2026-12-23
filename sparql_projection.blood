@@ -59,13 +59,13 @@ order: Vec<SortKey>, trailing_values: Option<Values>, grouped: bool) fails { sem
     }
 }
 
-priv fn apply_assignments(mut rows: Vec<Vec<Option<semantic.rdf.Object>>>, assignments: Vec<Assignment>,
+priv fn apply_assignments(mut rows: Vec<Solution>, assignments: Vec<Assignment>,
 index: DatasetIndex, active: GraphIndex) {
     if assignments.is_empty() { return }
     for row in mut rows {
         for assignment in assignments {
             let value = evaluate_expression(assignment.expression, row, index, active)
-            row[assignment.target] = move value
+            row.bindings[assignment.target] = move value
         }
     }
 }

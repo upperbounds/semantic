@@ -40,6 +40,7 @@ pub struct Query {
     description: Option<Vec<semantic.rdf.Node>>,
     sources: Vec<DatasetSource>,
     has_paths: bool,
+    has_bnode: bool,
     columns: Vec<Column>,
     group: Group,
     slots: u64,
@@ -71,6 +72,7 @@ priv struct Parser {
     exists_depth: u64,
     subquery_depth: u64,
     has_paths: bool,
+    has_bnode: bool,
     in_template: bool,
 }
 
@@ -417,7 +419,8 @@ priv fn Parser.new(move reader: semantic.turtle.Reader) -> Parser {
     Parser {
         reader: move reader, variables: Map.new(), blanks: Map.new(),
         visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
-        aggregates: [], allow_aggregate: false, exists_depth: 0, subquery_depth: 0, has_paths: false, in_template: false,
+        aggregates: [], allow_aggregate: false, exists_depth: 0, subquery_depth: 0, has_paths: false,
+        has_bnode: false, in_template: false,
     }
 }
 
@@ -437,6 +440,7 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     }
     p.steps = nested.steps
     p.has_paths = p.has_paths || query.has_paths
+    p.has_bnode = p.has_bnode || query.has_bnode
     let targets: Vec<u64> = []
     for column in query.columns {
         let target = slot(mut p, column.name)
@@ -576,7 +580,7 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
     }
     Query {
         is_ask: form == .Ask, template: move template, description: move description, sources: move sources,
-        has_paths: p.has_paths, columns: move columns, group: move group, slots: p.slots, distinct,
+        has_paths: p.has_paths, has_bnode: p.has_bnode, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
         projections: move projections, trailing_values: move trailing_values,
     }

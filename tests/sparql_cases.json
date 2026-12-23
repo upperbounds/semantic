@@ -124,7 +124,7 @@
     "substring01", "substring01-non-bmp", "substring02", "substring02-non-bmp",
     "ucase01", "ucase01-non-bmp", "lcase01", "lcase01-non-bmp",
     "strbefore01a", "strbefore02", "strafter01a", "strafter02",
-    "iri01", "iri02", "encode01", "encode01-non-bmp",
+    "iri01", "iri02", "encode01", "encode01-non-bmp", "bnode01", "bnode02",
     "strdt01", "strdt02", "strdt03-rdf11", "strlang01", "strlang02", "strlang03-rdf11", "strlang04"
   ],
   "sparql11/exists": ["exists01", "exists02", "exists03", "exists04", "exists05", "exists-graph-variable"],

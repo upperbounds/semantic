@@ -53,6 +53,14 @@ priv fn reserve_graph_blanks(mut reserved: Set<str>, triples: Vec<semantic.rdf.T
     }
 }
 
+priv fn dataset_blanks(dataset: semantic.rdf.Dataset) -> Set<str> {
+    let reserved: Set<str> = Set.new()
+    reserve_graph_blanks(mut reserved, dataset.default_graph)
+    for name in dataset.named_graphs.keys_view() { reserve_blank(mut reserved, name) }
+    for graph in dataset.named_graphs.values_view() { reserve_graph_blanks(mut reserved, graph) }
+    move reserved
+}
+
 priv fn fresh_template_blank(mut next_blank: u64, reserved: Set<str>) -> semantic.rdf.Object {
     let label = "construct$next_blank"
     next_blank += 1
@@ -82,7 +90,7 @@ needs { std.sys.Clock } fails { MissingGraph } {
 priv fn construct_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> needs { std.sys.Clock } {
     let .Some(template) = query.template else { return [] }
     if query.modifiers.limit == 0 || template.triples.is_empty() { return [] }
-    let index = index_dataset(dataset, query.has_paths)
+    let index = index_dataset(dataset, query)
     let rows = query_rows(query, index, index.default_graph)
     let start = std.num.min(query.modifiers.offset, rows.len())
     let end = start + std.num.min(query.modifiers.limit, rows.len() - start)
@@ -90,18 +98,13 @@ priv fn construct_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<sema
     let order = query.modifiers.order
     let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index, index.default_graph) }
 
-    let reserved: Set<str> = Set.new()
-    if !template.blanks.is_empty() {
-        reserve_graph_blanks(mut reserved, dataset.default_graph)
-        for name in dataset.named_graphs.keys_view() { reserve_blank(mut reserved, name) }
-        for graph in dataset.named_graphs.values_view() { reserve_graph_blanks(mut reserved, graph) }
-    }
+    let reserved = if template.blanks.is_empty() { Set.new<str>() } else { dataset_blanks(dataset) }
     let next_blank: u64 = 0
     let seen: Set<semantic.rdf.Triple> = Set.new()
     let triples: Vec<semantic.rdf.Triple> = []
     for i in start..end {
         let index = if order.is_empty() { i } else { sorted[i] }
-        let bindings = rows[index].clone()
+        let bindings = rows[index].bindings.clone()
         for slot in template.blanks {
             bindings[slot] = .Some(fresh_template_blank(mut next_blank, reserved))
         }

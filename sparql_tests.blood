@@ -1376,6 +1376,108 @@ test "SPARQL term constructors feed CONSTRUCT and preserve lexical forms" {
     assert ask_fixed(errors, dataset)?
 }
 
+test "SPARQL BNODE label identity is local to each solution, including duplicate rows" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        SELECT ?first (BNODE(?label) AS ?again) (BNODE() AS ?fresh) (BNODE() AS ?other)
+        WHERE {
+            VALUES ?label { "a /😀" "a /😀" }
+            BIND(BNODE(?label) AS ?first)
+            BIND(BNODE("a /😀"^^xsd:string) AS ?second)
+            FILTER(sameTerm(?first, ?second) && sameTerm(?first, BNODE(?label)))
+            FILTER(!sameTerm(BNODE(""), BNODE(?label)))
+            FILTER(COALESCE(BNODE("x"@en), BNODE(1), BNODE(<urn:iri>), BNODE(?unbound), true))
+        }
+        """,
+        "",
+    )?
+    let rows = select_fixed(query, dataset)?.rows
+    assert rows.len() == 2
+    let seen: Set<semantic.rdf.Object> = Set.new()
+    for row in rows {
+        assert row[0] == row[1]
+        for column in [0u64, 2, 3] {
+            if row[column] is .Some(.Resource(.Blank(label))) {
+                assert seen.insert(.Resource(.Blank(label.clone())))
+            } else {
+                assert false
+            }
+        }
+    }
+}
+
+test "SPARQL BNODE shares allocation across subqueries without sharing their label scope" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        ASK {
+            { SELECT (BNODE("same") AS ?inner) (BNODE() AS ?fresh) {} }
+            BIND(BNODE("same") AS ?outer)
+            FILTER(isBlank(?inner) && isBlank(?outer) && isBlank(?fresh))
+            FILTER(!sameTerm(?inner, ?outer) && !sameTerm(?fresh, BNODE()))
+            FILTER EXISTS { FILTER(!sameTerm(?outer, BNODE("same"))) }
+        }
+        """,
+        "",
+    )?
+    assert ask_fixed(query, dataset)?
+    let subquery_only = parse("ASK { { SELECT (BNODE() AS ?inner) {} } FILTER isBlank(?inner) }", "")?
+    assert ask_fixed(subquery_only, dataset)?
+    let grouped = parse(
+        "SELECT (COUNT(DISTINCT BNODE('same')) AS ?n) { VALUES ?x { 1 1 } }",
+        "",
+    )?
+    assert tsv(select_fixed(grouped, dataset)?) == "?n\n2\n"
+}
+
+test "SPARQL CONSTRUCT keeps function, template, and dataset blank nodes distinct" {
+    let existing = semantic.rdf.Node.Blank("bnode0_f2")
+    let existing_template_name = semantic.rdf.Node.Blank("construct0")
+    let dataset = semantic.rdf.Dataset {
+        default_graph: [
+            semantic.rdf.Triple {
+                subject: existing.clone(), predicate: "urn:has", object: .Resource(existing_template_name.clone()),
+            },
+        ],
+        named_graphs: Map.new(),
+    }
+    let query = parse(
+        """
+        CONSTRUCT {
+            ?existing <urn:template> _:template ;
+                      <urn:fresh> ?fresh ;
+                      <urn:labeled> ?labeled ;
+                      <urn:again> ?again ;
+                      <urn:original> ?original .
+        }
+        WHERE {
+            ?existing <urn:has> ?original
+            BIND(BNODE() AS ?fresh)
+            BIND(BNODE("template") AS ?labeled)
+            BIND(BNODE("template") AS ?again)
+        }
+        """,
+        "",
+    )?
+    let triples = construct_fixed(query, dataset)?
+    assert triples.len() == 5
+    let nodes: Map<str, semantic.rdf.Object> = Map.new()
+    for triple in triples {
+        assert triple.subject == existing
+        assert triple.object is .Resource(.Blank(_))
+        nodes.insert(triple.predicate.clone(), triple.object.clone())
+    }
+    assert nodes.lookup("urn:original") == .Some(.Resource(existing_template_name.clone()))
+    assert nodes.lookup("urn:labeled") == nodes.lookup("urn:again")
+    let distinct: Set<semantic.rdf.Object> = Set.new()
+    assert distinct.insert(.Resource(existing.clone()))
+    for predicate in ["urn:original", "urn:template", "urn:fresh", "urn:labeled"] {
+        if nodes.lookup(predicate) is .Some(node) { assert distinct.insert(move node) } else { assert false }
+    }
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "DESCRIBE WHERE { ?s ?p ?o }",
@@ -1472,6 +1574,8 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (URI(1, 2) AS ?x) {}",
         "SELECT (ENCODE_FOR_URI() AS ?x) {}",
         "SELECT (STRLANG('text') AS ?x) {}",
+        "SELECT (BNODE('one', 'two') AS ?x) {}",
+        "SELECT (BNODE(?label) AS ?x) { ?s ?p ?label } GROUP BY ?s",
         "SELECT (STRDT(?text, ?type) AS ?x) { ?s ?type ?text } GROUP BY ?text",
         "SELECT (SUBSTR(?s, ?start, ?length) AS ?x) { ?s ?p ?length } GROUP BY ?s ?start",
         "SELECT (YEAR() AS ?x) {}",

@@ -70,7 +70,7 @@ priv fn substring_bound(number: std.bigint.BigInt) -> u64 {
     number.to_u64_checked() catch { std.Overflow { .. } => std.u64.MAX }
 }
 
-priv fn evaluate_substring(arguments: Vec<Expression>, bindings: Vec<Option<semantic.rdf.Object>>,
+priv fn evaluate_substring(arguments: Vec<Expression>, bindings: Solution,
 dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
     let .Some(source) = evaluate_string(arguments[0], bindings, dataset, active) else { return .None }
     let .Some(start) = substring_integer(evaluate_expression(arguments[1], bindings, dataset, active)) else {

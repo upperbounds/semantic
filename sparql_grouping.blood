@@ -169,11 +169,11 @@ priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semant
 priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
     match expression {
         .Term(.Variable(slot)) | .Bound(slot) => { let _ = slots.insert(slot) },
-        .Term(.Constant(_)) | .Exists { .. } | .Now => (),
+        .Term(.Constant(_)) | .Exists { .. } | .Now | .FreshBnode => (),
         .Not(inner) | .Datatype(inner) | .Lang(inner) | .Str(inner) | .StrLen(inner) |
         .TermTest { argument: inner, .. } | .Cast { argument: inner, .. } | .DateTimePart { argument: inner, .. } |
         .NumericFunction { argument: inner, .. } | .StringCase { argument: inner, .. } |
-        .MakeIri { argument: inner, .. } | .EncodeForUri(inner) |
+        .MakeIri { argument: inner, .. } | .EncodeForUri(inner) | .LabeledBnode(inner) |
         .NumericSign { operand: inner, .. } => expression_slots(mut slots, inner),
         .Relational { left, right, .. } | .StringBinary { left, right, .. } | .SameTerm { left, right } => {
             expression_slots(mut slots, left)
@@ -223,7 +223,7 @@ priv fn group_key(row: Vec<Option<semantic.rdf.Object>>, slots: Vec<u64>) -> Vec
     move key
 }
 
-priv fn group_count(input: Option<Expression>, distinct: bool, members: Vec<u64>, rows: Vec<Vec<Option<semantic.rdf.Object>>>,
+priv fn group_count(input: Option<Expression>, distinct: bool, members: Vec<u64>, rows: Vec<Solution>,
 visible_slots: Vec<u64>, dataset: DatasetIndex, active: GraphIndex) -> u64 {
     if input is .Some(expression) {
         let seen: Set<semantic.rdf.Object> = Set.new()
@@ -238,12 +238,12 @@ visible_slots: Vec<u64>, dataset: DatasetIndex, active: GraphIndex) -> u64 {
     }
     if !distinct { return members.len() }
     let seen: Set<Vec<Option<semantic.rdf.Object>>> = Set.new()
-    for index in members { let _ = seen.insert(group_key(rows[index], visible_slots)) }
+    for index in members { let _ = seen.insert(group_key(rows[index].bindings, visible_slots)) }
     seen.len()
 }
 
 priv fn group_sum_or_avg(expression: Expression, distinct: bool, average: bool, members: Vec<u64>,
- rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+ rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
     let seen: Set<semantic.rdf.Literal> = Set.new()
     let total = numeric_literal("0", 1)
     let count: u64 = 0
@@ -270,7 +270,7 @@ priv fn group_sum_or_avg(expression: Expression, distinct: bool, average: bool, 
 }
 
 priv fn group_extreme(expression: Expression, preferred: Ordering, distinct: bool, members: Vec<u64>,
- rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+ rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
     let best: Option<semantic.rdf.Object> = .None
     let best_key: OrderValue = .Unbound
     let seen: Set<semantic.rdf.Object> = Set.new()
@@ -287,7 +287,7 @@ priv fn group_extreme(expression: Expression, preferred: Ordering, distinct: boo
 }
 
 priv fn group_concat(expression: Expression, separator: str, distinct: bool, members: Vec<u64>,
-rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
     let seen: Set<semantic.rdf.Literal> = Set.new()
     let out = ""
     let first = true
@@ -301,7 +301,7 @@ rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex, active: Grap
     .Some(string_term(out))
 }
 
-priv fn group_sample(expression: Expression, members: Vec<u64>, rows: Vec<Vec<Option<semantic.rdf.Object>>>,
+priv fn group_sample(expression: Expression, members: Vec<u64>, rows: Vec<Solution>,
 dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
     // Removing duplicates cannot change whether the first successful value is an allowed sample.
     for index in members {
@@ -311,25 +311,25 @@ dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
     .None
 }
 
-priv fn group_rows(rows: Vec<Vec<Option<semantic.rdf.Object>>>, grouping: Grouping,
+priv fn group_rows(rows: Vec<Solution>, grouping: Grouping,
  empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>, dataset: DatasetIndex, active: GraphIndex)
- -> Vec<Vec<Option<semantic.rdf.Object>>> {
+ -> Vec<Solution> {
     let groups: Map<Vec<Option<semantic.rdf.Object>>, Vec<u64>> = Map.new()
     // An implicit group exists even if WHERE produced no rows.
     if grouping.keys.is_empty() { groups.insert([], []) }
     for i in 0..rows.len() {
-        let key = group_key(rows[i], grouping.keys)
+        let key = group_key(rows[i].bindings, grouping.keys)
         let index = groups.ensure(move key, [])
         groups.push_at(index, i)
     }
     let keys = groups.keys_view()
     let members = groups.values_view()
-    let output: Vec<Vec<Option<semantic.rdf.Object>>> = []
+    let output: Vec<Solution> = []
     for i in 0..keys.len() {
-        let row = empty.clone()
-        for j in 0..grouping.keys.len() { row[grouping.keys[j]] = keys[i][j].clone() }
+        let row = solution(dataset, empty.clone())
+        for j in 0..grouping.keys.len() { row.bindings[grouping.keys[j]] = keys[i][j].clone() }
         for aggregate in grouping.aggregates {
-            row[aggregate.slot] = match aggregate.input {
+            row.bindings[aggregate.slot] = match aggregate.input {
                 .Count(input) => {
                     let total = group_count(input, aggregate.distinct, members[i], rows, grouping.visible_slots, dataset, active)
                     .Some(.Value(numeric_literal(std.text.show(total), 1)))
@@ -345,10 +345,10 @@ priv fn group_rows(rows: Vec<Vec<Option<semantic.rdf.Object>>>, grouping: Groupi
         }
         // HAVING uses an implicit SAMPLE for variables that are not grouping keys.
         for slot in grouping.sample_slots {
-            row[slot] = group_sample(.Term(.Variable(slot)), members[i], rows, dataset, active)
+            row.bindings[slot] = group_sample(.Term(.Variable(slot)), members[i], rows, dataset, active)
         }
         if !passes(having, row, dataset, active) { continue }
-        for slot in grouping.sample_slots { row[slot] = .None }
+        for slot in grouping.sample_slots { row.bindings[slot] = .None }
         output.push(move row)
     }
     move output

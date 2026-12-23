@@ -168,47 +168,49 @@ priv fn path_from(graph: GraphIndex, path: Path, start: semantic.rdf.Object, rev
     }
 }
 
-priv fn match_path_from(mut rows: Vec<Vec<Option<semantic.rdf.Object>>>, graph: GraphIndex, path: Path,
+priv fn match_path_from(mut rows: Vec<Solution>, dataset: DatasetIndex, graph: GraphIndex, path: Path,
 from: semantic.matching.Slot, to: semantic.matching.Slot, start: semantic.rdf.Object, reverse: bool,
 mut bindings: Vec<Option<semantic.rdf.Object>>) {
     let added: Vec<u64> = []
     if !semantic.matching.bind(from, start, mut bindings, mut added) { return }
     let end_bindings: Vec<u64> = []
     for end in path_from(graph, path, start, reverse) {
-        if semantic.matching.bind(to, end, mut bindings, mut end_bindings) { rows.push(bindings.clone()) }
+        if semantic.matching.bind(to, end, mut bindings, mut end_bindings) {
+            rows.push(solution(dataset, bindings.clone()))
+        }
         semantic.matching.undo(mut bindings, mut end_bindings)
     }
     semantic.matching.undo(mut bindings, mut added)
 }
 
-priv fn match_paths(left: Vec<Vec<Option<semantic.rdf.Object>>>, graph: GraphIndex, path: Path,
+priv fn match_paths(left: Vec<Solution>, dataset: DatasetIndex, graph: GraphIndex, path: Path,
 subject: semantic.matching.Slot, object: semantic.matching.Slot, seed: Vec<Option<semantic.rdf.Object>>)
--> Vec<Vec<Option<semantic.rdf.Object>>> {
-    let rows: Vec<Vec<Option<semantic.rdf.Object>>> = []
+-> Vec<Solution> {
+    let rows: Vec<Solution> = []
     // Only a constant or a substitution from EXISTS can supply a zero-length node outside the graph.
     let from = semantic.matching.bound(subject, seed)
     let to = semantic.matching.bound(object, seed)
     for row in left {
-        let bindings = row.clone()
+        let bindings = row.bindings.clone()
         if from is .Some(start) {
-            match_path_from(mut rows, graph, path, subject, object, start, false, mut bindings)
+            match_path_from(mut rows, dataset, graph, path, subject, object, start, false, mut bindings)
         } else if to is .Some(end) {
-            match_path_from(mut rows, graph, path, object, subject, end, true, mut bindings)
-        } else if semantic.matching.bound(subject, row) is .Some(start) {
+            match_path_from(mut rows, dataset, graph, path, object, subject, end, true, mut bindings)
+        } else if semantic.matching.bound(subject, row.bindings) is .Some(start) {
             if graph.outgoing.contains(start) || graph.incoming.contains(start) {
-                match_path_from(mut rows, graph, path, subject, object, start, false, mut bindings)
+                match_path_from(mut rows, dataset, graph, path, subject, object, start, false, mut bindings)
             }
-        } else if semantic.matching.bound(object, row) is .Some(end) {
+        } else if semantic.matching.bound(object, row.bindings) is .Some(end) {
             if graph.outgoing.contains(end) || graph.incoming.contains(end) {
-                match_path_from(mut rows, graph, path, object, subject, end, true, mut bindings)
+                match_path_from(mut rows, dataset, graph, path, object, subject, end, true, mut bindings)
             }
         } else {
             for node in graph.outgoing.keys_view() {
-                match_path_from(mut rows, graph, path, subject, object, node, false, mut bindings)
+                match_path_from(mut rows, dataset, graph, path, subject, object, node, false, mut bindings)
             }
             for node in graph.incoming.keys_view() {
                 if !graph.outgoing.contains(node) {
-                    match_path_from(mut rows, graph, path, subject, object, node, false, mut bindings)
+                    match_path_from(mut rows, dataset, graph, path, subject, object, node, false, mut bindings)
                 }
             }
         }

@@ -44,7 +44,7 @@ priv fn describe_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<seman
         if visited.insert(node.clone()) { pending.push(node.clone()) }
     }
     if !query.columns.is_empty() && query.modifiers.limit != 0 {
-        let index = index_dataset(dataset, query.has_paths)
+        let index = index_dataset(dataset, query)
         for row in select_rows(query, index, index.default_graph) {
             for value in row {
                 if value is .Some(.Resource(node)) && visited.insert(node.clone()) {

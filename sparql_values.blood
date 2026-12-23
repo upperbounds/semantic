@@ -64,12 +64,12 @@ priv fn parse_values(mut p: Parser, text: str) -> Values fails { semantic.turtle
     Values { columns: move columns, rows: move rows }
 }
 
-priv fn join_values(left: Vec<Vec<Option<semantic.rdf.Object>>>, table: Values) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+priv fn join_values(left: Vec<Solution>, table: Values, dataset: DatasetIndex) -> Vec<Solution> {
     if table.rows.is_empty() { return [] }
-    let rows: Vec<Vec<Option<semantic.rdf.Object>>> = []
+    let rows: Vec<Solution> = []
     let added: Vec<u64> = []
-    for solution in left {
-        let bindings = solution.clone()
+    for input in left {
+        let bindings = input.bindings.clone()
         for row in table.rows {
             let compatible = for i in 0..table.columns.len() {
                 if row[i] is .Some(value) &&
@@ -79,7 +79,7 @@ priv fn join_values(left: Vec<Vec<Option<semantic.rdf.Object>>>, table: Values) 
             } else {
                 true
             }
-            if compatible { rows.push(bindings.clone()) }
+            if compatible { rows.push(solution(dataset, bindings.clone())) }
             semantic.matching.undo(mut bindings, mut added)
         }
     }

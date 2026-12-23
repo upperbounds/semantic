@@ -273,7 +273,7 @@ priv fn replace_matches(input: semantic.rdf.Literal, pattern: regex.Pike, replac
     .Some(.Value(semantic.rdf.Literal { lexical: move out, kind: input.kind.clone() }))
 }
 
-priv fn evaluate_regex_call(arguments: Vec<Expression>, replace: bool, bindings: Vec<Option<semantic.rdf.Object>>,
+priv fn evaluate_regex_call(arguments: Vec<Expression>, replace: bool, bindings: Solution,
 dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
     let .Some(input) = evaluate_string(arguments[0], bindings, dataset, active) else { return .None }
     let args: Vec<str> = []
