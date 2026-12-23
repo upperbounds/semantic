@@ -216,7 +216,7 @@ visible_slots: Vec<u64>) -> u64 {
 }
 
 priv fn group_sum_or_avg(expression: Expression, distinct: bool, average: bool, members: Vec<u64>,
-rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex) -> Option<semantic.rdf.Object> {
+ rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
     let seen: Set<semantic.rdf.Literal> = Set.new()
     let total = numeric_literal("0", 1)
     let count: u64 = 0
@@ -224,7 +224,7 @@ rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex) -> Option<se
     for offset in 0..members.len() {
         // SUM adds the first value to the sum of the rest of the group.
         let index = members[members.len() - 1 - offset]
-        let .Some(term) = evaluate_expression(expression, rows[index], dataset, dataset.default_graph) else {
+        let .Some(term) = evaluate_expression(expression, rows[index], dataset, active) else {
             if !average { return .None }
             argument_error = true
             continue
@@ -243,12 +243,12 @@ rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex) -> Option<se
 }
 
 priv fn group_extreme(expression: Expression, preferred: Ordering, distinct: bool, members: Vec<u64>,
-rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex) -> Option<semantic.rdf.Object> {
+ rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
     let best: Option<semantic.rdf.Object> = .None
     let best_key: OrderValue = .Unbound
     let seen: Set<semantic.rdf.Object> = Set.new()
     for index in members {
-        let .Some(value) = evaluate_expression(expression, rows[index], dataset, dataset.default_graph) else { return .None }
+        let .Some(value) = evaluate_expression(expression, rows[index], dataset, active) else { return .None }
         if distinct && !seen.insert(value.clone()) { continue }
         let key = order_term(value)
         if best.is_none() || compare_ascending(key, best_key) == preferred {
@@ -260,7 +260,8 @@ rows: Vec<Vec<Option<semantic.rdf.Object>>>, dataset: DatasetIndex) -> Option<se
 }
 
 priv fn group_rows(rows: Vec<Vec<Option<semantic.rdf.Object>>>, grouping: Grouping,
-empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>, dataset: DatasetIndex) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+ empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>, dataset: DatasetIndex, active: GraphIndex)
+ -> Vec<Vec<Option<semantic.rdf.Object>>> {
     let groups: Map<Vec<Option<semantic.rdf.Object>>, Vec<u64>> = Map.new()
     // An implicit group exists even if WHERE produced no rows.
     if grouping.keys.is_empty() { groups.insert([], []) }
@@ -281,10 +282,10 @@ empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>, dataset: Datas
                     let total = group_count(input, aggregate.distinct, members[i], rows, grouping.visible_slots)
                     .Some(.Value(numeric_literal(std.text.show(total), 1)))
                 },
-                .Sum(expression) => group_sum_or_avg(expression, aggregate.distinct, false, members[i], rows, dataset),
-                .Avg(expression) => group_sum_or_avg(expression, aggregate.distinct, true, members[i], rows, dataset),
+                .Sum(expression) => group_sum_or_avg(expression, aggregate.distinct, false, members[i], rows, dataset, active),
+                .Avg(expression) => group_sum_or_avg(expression, aggregate.distinct, true, members[i], rows, dataset, active),
                 .Extreme { expression, preferred } =>
-                    group_extreme(expression, preferred, aggregate.distinct, members[i], rows, dataset),
+                    group_extreme(expression, preferred, aggregate.distinct, members[i], rows, dataset, active),
             }
         }
         // HAVING uses an implicit SAMPLE for variables that are not grouping keys.
@@ -296,7 +297,7 @@ empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>, dataset: Datas
                 }
             }
         }
-        if !passes(having, row, dataset, dataset.default_graph) { continue }
+        if !passes(having, row, dataset, active) { continue }
         for slot in grouping.sample_slots { row[slot] = .None }
         output.push(move row)
     }

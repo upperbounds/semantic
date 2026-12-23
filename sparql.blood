@@ -4,6 +4,7 @@ priv enum Step {
     Triple([semantic.matching.Slot; 3]),
     Path { subject: semantic.matching.Slot, path: Path, object: semantic.matching.Slot },
     Group(Group),
+    Subquery { query: Query, targets: Vec<u64> },
     Union(Vec<Group>),
     Values(Values),
     Bind { expression: Expression, target: u64 },
@@ -65,6 +66,7 @@ priv struct Parser {
     aggregates: Vec<Aggregate>,
     allow_aggregate: bool,
     exists_depth: u64,
+    subquery_depth: u64,
     has_paths: bool,
     in_template: bool,
 }
@@ -203,7 +205,7 @@ priv fn verb(mut p: Parser, text: str) -> Verb fails { semantic.turtle.ParseErro
 }
 
 priv fn unsupported(p: Parser, text: str) -> Option<str> {
-    for word in ["MINUS", "SERVICE", "SELECT"] {
+    for word in ["MINUS", "SERVICE"] {
         if semantic.turtle.query_keyword(p.reader, text, word) { return .Some(word.clone()) }
     }
     .None
@@ -296,6 +298,10 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
     if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL group nesting exceeds 256 levels") }
     semantic.turtle.expect(mut p.reader, text, '{', "expected '{' to open a SPARQL group")?
     semantic.turtle.skip(mut p.reader, text)
+    if take_keyword(mut p, text, "SELECT") {
+        let step = parse_subquery(mut p, text, depth)?
+        return Group { steps: [move step], filters: [] }
+    }
     let group = next_group(mut p)
     // Only variable occurrences since this group opened count toward its BIND scope.
     let group_start = p.visibility_position
@@ -378,7 +384,7 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
         order.push(order_key(mut p, text)?)
         while p.reader.at < text.len() && !semantic.turtle.query_keyword(p.reader, text, "LIMIT") &&
             !semantic.turtle.query_keyword(p.reader, text, "OFFSET") &&
-            !semantic.turtle.query_keyword(p.reader, text, "VALUES") {
+            !semantic.turtle.query_keyword(p.reader, text, "VALUES") && semantic.turtle.peek(p.reader, text) != '}' {
             order.push(order_key(mut p, text)?)
         }
     }
@@ -398,13 +404,42 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
     Modifiers { order: move order, offset: offset ?? 0, limit: limit ?? std.u64.MAX }
 }
 
+priv fn Parser.new(move reader: semantic.turtle.Reader) -> Parser {
+    Parser {
+        reader: move reader, variables: Map.new(), blanks: Map.new(),
+        visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
+        aggregates: [], allow_aggregate: false, exists_depth: 0, subquery_depth: 0, has_paths: false, in_template: false,
+    }
+}
+
+priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { semantic.turtle.ParseError } {
+    if p.subquery_depth == 64 {
+        fail semantic.turtle.error(p.reader, text, "SPARQL subquery nesting exceeds 64 levels")
+    }
+    // Share the prologue and query limits, but assign variables in a separate scope.
+    let nested = Parser.new(semantic.turtle.Reader.nested(p.reader))
+    nested.steps = p.steps + 1
+    nested.exists_depth = p.exists_depth
+    nested.subquery_depth = p.subquery_depth + 1
+    let query = parse_query_body(mut nested, text, depth + 1, false, .None)?
+    semantic.turtle.Reader.resume(mut p.reader, nested.reader)
+    if !symbol(mut p, text, "}") {
+        fail semantic.turtle.error(p.reader, text, "expected '}' after the SELECT subquery")
+    }
+    p.steps = nested.steps
+    p.has_paths = p.has_paths || query.has_paths
+    let targets: Vec<u64> = []
+    for column in query.columns {
+        let target = slot(mut p, column.name)
+        mark_visible(mut p, target)
+        targets.push(target)
+    }
+    .Subquery { query: move query, targets: move targets }
+}
+
 /// Reads SELECT, ASK, and explicit-template CONSTRUCT queries over the local dataset.
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
-    let p = Parser {
-        reader: semantic.turtle.Reader.new(base, text)?, variables: Map.new(), blanks: Map.new(),
-        visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
-        aggregates: [], allow_aggregate: false, exists_depth: 0, has_paths: false, in_template: false,
-    }
+    let p = Parser.new(semantic.turtle.Reader.new(base, text)?)
     semantic.turtle.skip(mut p.reader, text)
     while semantic.turtle.query_keyword(p.reader, text, "PREFIX") ||
         semantic.turtle.query_keyword(p.reader, text, "BASE") {
@@ -414,11 +449,16 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     }
     let is_ask = take_keyword(mut p, text, "ASK")
     let is_construct = !is_ask && take_keyword(mut p, text, "CONSTRUCT")
-    let is_select = !is_ask && !is_construct
-    if is_select && !take_keyword(mut p, text, "SELECT") {
+    if !is_ask && !is_construct && !take_keyword(mut p, text, "SELECT") {
         fail semantic.turtle.error(p.reader, text, "only SPARQL SELECT, ASK, and CONSTRUCT queries are supported")
     }
     let template: Option<Template> = if is_construct { .Some(parse_template(mut p, text)?) } else { .None }
+    parse_query_body(mut p, text, 0, is_ask, move template)?
+}
+
+priv fn parse_query_body(mut p: Parser, text: str, depth: u64, is_ask: bool, move template: Option<Template>)
+-> Query fails { semantic.turtle.ParseError } {
+    let is_select = !is_ask && template.is_none()
     let distinct = is_select && take_keyword(mut p, text, "DISTINCT")
     let wildcard = is_select && semantic.turtle.consume(mut p.reader, text, '*')
     let columns: Vec<Column> = []
@@ -445,7 +485,7 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
         fail semantic.turtle.error(p.reader, text, "SPARQL FROM is unsupported; supply the dataset as a file")
     }
     let _ = take_keyword(mut p, text, "WHERE")
-    let group = graph_group(mut p, text, 0)?
+    let group = graph_group(mut p, text, depth)?
     semantic.turtle.skip(mut p.reader, text)
     let (keys, key_assignments) = group_keys(mut p, text)?
     let having = parse_having(mut p, text)?
@@ -460,7 +500,7 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     } else {
         .None
     }
-    if p.reader.at != text.len() {
+    if p.subquery_depth == 0 && p.reader.at != text.len() {
         fail semantic.turtle.error(p.reader, text, "unsupported SPARQL syntax after the WHERE group")
     }
     if p.steps > 256 {
@@ -473,7 +513,7 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     }
     let grouping: Option<Grouping> = if grouped {
         .Some(Grouping {
-            keys: move keys, key_assignments: move key_assignments, aggregates: move p.aggregates,
+            keys: move keys, key_assignments: move key_assignments, aggregates: std.mem.take(mut p.aggregates),
             visible_slots: move visible_slots, sample_slots: move sample_slots,
         })
     } else {

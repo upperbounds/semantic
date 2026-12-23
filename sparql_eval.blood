@@ -163,6 +163,18 @@ apply_filters: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
                 let right = evaluate_group(dataset, active, nested, empty, true)
                 rows = join(rows, right, [], false, dataset, active)
             },
+            .Subquery { query, targets } => {
+                let right: Vec<Vec<Option<semantic.rdf.Object>>> = []
+                // Evaluate once in the active graph; only projected bindings enter the join.
+                let projected = select_rows(query, dataset, active)
+                for result in projected {
+                    let bindings: Vec<Option<semantic.rdf.Object>> = []
+                    for i in 0..empty.len() { bindings.push(.None) }
+                    for i in 0..targets.len() { bindings[targets[i]] = result[i].clone() }
+                    right.push(move bindings)
+                }
+                rows = join(rows, right, [], false, dataset, active)
+            },
             .Path { subject, path, object } => rows = match_paths(rows, active, path, subject, object, empty),
             .Union(branches) => {
                 let right: Vec<Vec<Option<semantic.rdf.Object>>> = []
@@ -197,25 +209,40 @@ apply_filters: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
     move rows
 }
 
-priv fn query_rows(query: Query, index: DatasetIndex) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec<Vec<Option<semantic.rdf.Object>>> {
     let empty: Vec<Option<semantic.rdf.Object>> = []
     for i in 0..query.slots { empty.push(.None) }
-    let rows = evaluate_group(index, index.default_graph, query.group, empty, true)
+    let rows = evaluate_group(index, active, query.group, empty, true)
     if query.grouping is .Some(grouping) {
-        apply_assignments(mut rows, grouping.key_assignments, index)
-        rows = group_rows(rows, grouping, empty, query.having, index)
+        apply_assignments(mut rows, grouping.key_assignments, index, active)
+        rows = group_rows(rows, grouping, empty, query.having, index, active)
     } else if !query.having.is_empty() {
-        rows.retain { row => passes(query.having, row, index, index.default_graph) }
+        rows.retain { row => passes(query.having, row, index, active) }
     }
     if query.trailing_values is .Some(table) { rows = join_values(rows, table) }
-    apply_assignments(mut rows, query.projections, index)
+    apply_assignments(mut rows, query.projections, index, active)
     move rows
 }
 
 /// Tests whether an ASK query has a solution after its modifiers.
 pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool {
     if query.modifiers.limit == 0 { return false }
-    query_rows(query, index_dataset(dataset, query.has_paths)).len() > query.modifiers.offset
+    let index = index_dataset(dataset, query.has_paths)
+    query_rows(query, index, index.default_graph).len() > query.modifiers.offset
+}
+
+priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+    if query.modifiers.limit == 0 { return [] }
+    let solutions = Solutions { rows: [], seen: Set.new(), offset: query.modifiers.offset }
+    let rows = query_rows(query, index, active)
+    let order = query.modifiers.order
+    let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index, active) }
+    for i in 0..rows.len() {
+        let row = if order.is_empty() { i } else { sorted[i] }
+        project(mut solutions, query, rows[row])
+        if solutions.rows.len() == query.modifiers.limit { break }
+    }
+    move solutions.rows
 }
 
 /// Evaluates a SELECT query without mutating the input dataset.
@@ -223,18 +250,8 @@ pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result {
     let columns: Vec<str> = []
     for column in query.columns { columns.push(column.name.clone()) }
     if query.modifiers.limit == 0 { return Result { columns: move columns, rows: [] } }
-
-    let solutions = Solutions { rows: [], seen: Set.new(), offset: query.modifiers.offset }
     let index = index_dataset(dataset, query.has_paths)
-    let rows = query_rows(query, index)
-    let order = query.modifiers.order
-    let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index) }
-    for i in 0..rows.len() {
-        let row = if order.is_empty() { i } else { sorted[i] }
-        project(mut solutions, query, rows[row])
-        if solutions.rows.len() == query.modifiers.limit { break }
-    }
-    Result { columns: move columns, rows: move solutions.rows }
+    Result { columns: move columns, rows: select_rows(query, index, index.default_graph) }
 }
 
 priv fn write_tsv_value(mut out: str, value: semantic.rdf.Object) {

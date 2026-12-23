@@ -74,12 +74,12 @@ pub fn construct(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rd
     let .Some(template) = query.template else { return [] }
     if query.modifiers.limit == 0 || template.triples.is_empty() { return [] }
     let index = index_dataset(dataset, query.has_paths)
-    let rows = query_rows(query, index)
+    let rows = query_rows(query, index, index.default_graph)
     let start = std.num.min(query.modifiers.offset, rows.len())
     let end = start + std.num.min(query.modifiers.limit, rows.len() - start)
     if start == end { return [] }
     let order = query.modifiers.order
-    let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index) }
+    let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index, index.default_graph) }
 
     let reserved: Set<str> = Set.new()
     if !template.blanks.is_empty() {

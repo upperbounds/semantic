@@ -129,6 +129,7 @@ priv fn parse_exists(mut p: Parser, text: str, negated: bool) -> Expression fail
     let allow_aggregate = p.allow_aggregate
     p.allow_aggregate = false
     let group = graph_group(mut p, text, 0)?
+    semantic.turtle.skip(mut p.reader, text)
     p.visible = move visible
     p.allow_aggregate = allow_aggregate
     p.exists_depth -= 1

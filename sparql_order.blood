@@ -96,12 +96,13 @@ priv fn compare_keys(left: Vec<OrderValue>, right: Vec<OrderValue>, order: Vec<S
     .Equal
 }
 
-priv fn sorted_indices(rows: Vec<Vec<Option<semantic.rdf.Object>>>, order: Vec<SortKey>, index: DatasetIndex) -> Vec<u64> {
+priv fn sorted_indices(rows: Vec<Vec<Option<semantic.rdf.Object>>>, order: Vec<SortKey>, index: DatasetIndex,
+active: GraphIndex) -> Vec<u64> {
     let keys: Vec<Vec<OrderValue>> = []
     let indices: Vec<u64> = []
     for i in 0..rows.len() {
         let values: Vec<OrderValue> = []
-        for key in order { values.push(order_value(evaluate_expression(key.expression, rows[i], index, index.default_graph))) }
+        for key in order { values.push(order_value(evaluate_expression(key.expression, rows[i], index, active))) }
         keys.push(move values)
         indices.push(i)
     }

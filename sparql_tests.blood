@@ -630,10 +630,52 @@ test "SPARQL CONSTRUCT gives template blanks a fresh scope for each solution" {
         "_:construct1 <urn:about> _:construct0 .\n_:construct1 <urn:self> _:construct1 .\n_:construct2 <urn:about> _:construct0 .\n_:construct2 <urn:self> _:construct2 .\n"
 }
 
+test "SPARQL subqueries export only projected variables and preserve duplicate solutions" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT * {
+            VALUES ?hidden { 9 }
+            { SELECT ?x { VALUES (?x ?hidden ?local) { (1 2 3) (1 4 5) } } }
+        }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?hidden\t?x\n9\t1\n9\t1\n"
+}
+
+test "SPARQL subquery expressions and paths use the active named graph" {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        :g { :a :edge :b . :b :edge :c . :c :marked true . }
+        """,
+        "",
+    )?
+    let query = parse(
+        """
+        PREFIX : <urn:ex:>
+        SELECT * {
+            GRAPH :g {
+                SELECT ?x (EXISTS { ?x :marked true } AS ?marked)
+                { :a :edge+ ?x }
+                ORDER BY DESC(EXISTS { ?x :marked true }) LIMIT 1
+            }
+        }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?x\t?marked\n<urn:ex:c>\t\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "DESCRIBE ?s WHERE { ?s ?p ?o }",
         "CONSTRUCT WHERE { ?s ?p ?o }",
+        "SELECT * { SELECT ?s { ?s ?p ?o }",
+        "SELECT * { SELECT ?s { ?s ?p ?o } ?s ?p ?o }",
+        "SELECT * { ?s ?p ?o . SELECT ?s {} }",
+        "SELECT * { { SELECT ?s FROM <urn:g> {} } }",
         "CONSTRUCT { ?s (<urn:p>) ?o } WHERE { ?s ?p ?o }",
         "CONSTRUCT { ?s <urn:p>/<urn:q> ?o } WHERE { ?s ?p ?o }",
         "CONSTRUCT { GRAPH <urn:g> { ?s ?p ?o } } WHERE { ?s ?p ?o }",
