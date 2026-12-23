@@ -22,12 +22,34 @@ priv struct Rule {
     premise: Vec<Pattern>,
     conclusion: Vec<Pattern>,
     variables: u64,
+    names: Vec<str>,
+    source: u64,
 }
 
 priv struct Facts {
     ordered: Vec<Fact>,
     seen: Set<Fact>,
     by_predicate: Map<semantic.rdf.Object, Vec<u64>>,
+}
+
+priv struct Proof {
+    rule: u64,
+    premises: Vec<u64>,
+    bindings: Vec<Option<semantic.rdf.Object>>,
+}
+
+priv struct Pending {
+    facts: Set<Fact>,
+    // Only allocated in explanation mode. Set iteration preserves insertion order.
+    proofs: Vec<Proof>,
+    explain: bool,
+}
+
+priv struct Evaluation {
+    facts: Vec<Fact>,
+    asserted: u64,
+    rules: Vec<Rule>,
+    proofs: Vec<Proof>,
 }
 
 priv fn constant(term: semantic.n3.Term) -> semantic.rdf.Object fails { Error } {
@@ -90,14 +112,19 @@ priv fn compile_patterns(mut variables: Map<str, u64>, statements: Vec<semantic.
     move patterns
 }
 
-priv fn compile_rule(premise: semantic.n3.Term, conclusion: semantic.n3.Term) -> Rule fails { Error } {
+priv fn compile_rule(premise: semantic.n3.Term, conclusion: semantic.n3.Term, source: u64, explain: bool)
+-> Rule fails { Error } {
     let .Formula(body) = premise else { fail Error { message: "a forward rule requires a quoted premise formula" } }
     let .Formula(head) = conclusion else { fail Error { message: "a forward rule requires a quoted conclusion formula" } }
     if body.len() > 256 { fail Error { message: "rule premise exceeds 256 triples" } }
     let variables: Map<str, u64> = Map.new()
     let premises = compile_patterns(mut variables, body, false)?
     let conclusions = compile_patterns(mut variables, head, true)?
-    Rule { premise: move premises, conclusion: move conclusions, variables: variables.len() }
+    let names: Vec<str> = []
+    if explain {
+        for name in variables.keys_view() { names.push(name.clone()) }
+    }
+    Rule { premise: move premises, conclusion: move conclusions, variables: variables.len(), names: move names, source }
 }
 
 priv fn insert(mut facts: Facts, move fact: Fact) {
@@ -134,7 +161,8 @@ mut added: Vec<u64>) -> bool {
     true
 }
 
-priv fn conclude(mut pending: Set<Fact>, facts: Facts, rule: Rule, bindings: Vec<Option<semantic.rdf.Object>>)
+priv fn conclude(mut pending: Pending, facts: Facts, rule: Rule, bindings: Vec<Option<semantic.rdf.Object>>,
+premises: Vec<u64>, rule_index: u64)
 fails { Error } {
     // Compilation ensures every conclusion slot was bound by a premise.
     for pattern in rule.conclusion {
@@ -143,22 +171,25 @@ fails { Error } {
             bound(pattern.slots[2], bindings) is .Some(object) {
             if predicate is .Resource(.Iri(iri)) { check_builtin(iri)? }
             let fact = Fact { terms: [move subject, move predicate, move object] }
-            if !facts.seen.contains(fact) { let _ = pending.insert(move fact) }
+            if !facts.seen.contains(fact) && pending.facts.insert(move fact) && pending.explain {
+                pending.proofs.push(Proof { rule: rule_index, premises: premises.clone(), bindings: bindings.clone() })
+            }
         }
     }
 }
 
 @derive(Copy)
 priv struct Search {
+    rule: u64,
     depth: u64,
     frontier: u64,
     used_new_fact: bool,
 }
 
-priv fn match_rule(mut pending: Set<Fact>, facts: Facts, rule: Rule, mut bindings: Vec<Option<semantic.rdf.Object>>,
-search: Search) fails { Error } {
+priv fn match_rule(mut pending: Pending, facts: Facts, rule: Rule, mut bindings: Vec<Option<semantic.rdf.Object>>,
+mut premises: Vec<u64>, search: Search) fails { Error } {
     if search.depth == rule.premise.len() {
-        if search.used_new_fact { conclude(mut pending, facts, rule, bindings)? }
+        if search.used_new_fact { conclude(mut pending, facts, rule, bindings, premises, search.rule)? }
         return
     }
     let pattern = rule.premise[search.depth]
@@ -175,7 +206,10 @@ search: Search) fails { Error } {
         let used_new_fact = search.used_new_fact || index >= search.frontier
         if !used_new_fact && search.depth + 1 == rule.premise.len() { continue }
         if match_pattern(pattern, facts.ordered[index], mut bindings, mut added) {
-            match_rule(mut pending, facts, rule, mut bindings, Search { depth: search.depth + 1, frontier: search.frontier, used_new_fact })?
+            if pending.explain { premises.push(index) }
+            let next = Search { rule: search.rule, depth: search.depth + 1, frontier: search.frontier, used_new_fact }
+            match_rule(mut pending, facts, rule, mut bindings, mut premises, next)?
+            if pending.explain { premises.truncate(search.depth) }
         }
         for slot in added { bindings[slot] = .None }
         added.clear()
@@ -189,17 +223,15 @@ priv fn term(value: semantic.rdf.Object) -> semantic.n3.Term {
     }
 }
 
-/// Computes new facts for range-restricted, forward N3 rules. Rule firings use
-/// only existing terms; built-ins, quoted facts, and fresh existentials are unsupported.
-pub fn infer(document: semantic.n3.Document) -> semantic.n3.Document fails { Error } {
+priv fn evaluate(document: semantic.n3.Document, explain: bool) -> Evaluation fails { Error } {
     let facts = Facts { ordered: [], seen: Set.new(), by_predicate: Map.new() }
     let rules: Vec<Rule> = []
-    for statement in document.statements {
-        let .Triple { subject, predicate, object } = statement else {
+    for i in 0..document.statements.len() {
+        let .Triple { subject, predicate, object } = document.statements[i] else {
             fail Error { message: "inference expects asserted triples or forward rules" }
         }
         if predicate is .Resource(.Iri(iri)) && iri == semantic.n3.IMPLIES {
-            rules.push(compile_rule(subject, object)?)
+            rules.push(compile_rule(subject, object, i, explain)?)
         } else {
             if predicate is .Resource(.Iri(iri)) {
                 if iri == semantic.n3.IMPLIED_BY {
@@ -213,23 +245,101 @@ pub fn infer(document: semantic.n3.Document) -> semantic.n3.Document fails { Err
     let asserted = facts.ordered.len()
     let frontier: u64 = 0
     let first = true
+    let proofs: Vec<Proof> = []
     while true {
-        let pending: Set<Fact> = Set.new()
-        for rule in rules {
+        let pending = Pending { facts: Set.new(), proofs: [], explain }
+        for index in 0..rules.len() {
+            let rule = rules[index]
             let bindings: Vec<Option<semantic.rdf.Object>> = []
             for i in 0..rule.variables { bindings.push(.None) }
-            let search = Search { depth: 0, frontier, used_new_fact: first && rule.premise.is_empty() }
-            match_rule(mut pending, facts, rule, mut bindings, search)?
+            let premises: Vec<u64> = []
+            let search = Search { rule: index, depth: 0, frontier, used_new_fact: first && rule.premise.is_empty() }
+            match_rule(mut pending, facts, rule, mut bindings, mut premises, search)?
         }
-        if pending.is_empty() { break }
+        if pending.facts.is_empty() { break }
         frontier = facts.ordered.len()
-        for fact in pending.items_view() { insert(mut facts, fact.clone()) }
+        for fact in pending.facts.items_view() { insert(mut facts, fact.clone()) }
+        proofs.append_move(move pending.proofs)
         first = false
     }
+    Evaluation { facts: move facts.ordered, asserted, rules: move rules, proofs: move proofs }
+}
+
+/// Computes new facts for range-restricted, forward N3 rules. Rule firings use
+/// only existing terms; built-ins, quoted facts, and fresh existentials are unsupported.
+pub fn infer(document: semantic.n3.Document) -> semantic.n3.Document fails { Error } {
+    let result = evaluate(document, false)?
     let inferred: Vec<semantic.n3.Statement> = []
-    for i in asserted..facts.ordered.len() {
-        let fact = facts.ordered[i]
+    for i in result.asserted..result.facts.len() {
+        let fact = result.facts[i]
         inferred.push(.Triple { subject: term(fact.terms[0]), predicate: term(fact.terms[1]), object: term(fact.terms[2]) })
     }
     semantic.n3.Document { statements: move inferred }
+}
+
+priv fn write_object(mut out: str, value: semantic.rdf.Object) {
+    match value {
+        .Resource(node) => semantic.ntriples.write_node(mut out, node),
+        .Value(literal) => semantic.ntriples.write_literal(mut out, literal),
+    }
+}
+
+priv fn write_fact(mut out: str, facts: Vec<Fact>, index: u64) {
+    out.push("[${index + 1}] ")
+    for i in 0..3 {
+        write_object(mut out, facts[index].terms[i])
+        out.push(" ")
+    }
+    out.push(".\n")
+}
+
+/// Explains the first discovered derivation for each new fact. Rule and fact
+/// numbers refer to this report; every premise precedes the fact it supports.
+pub fn explain(document: semantic.n3.Document) -> str fails { Error } {
+    let result = evaluate(document, true)?
+    if result.proofs.is_empty() { return "No new facts inferred.\n" }
+    let out = "Rules used:\n"
+    let rules: Set<u64> = Set.new()
+    let asserted: Set<u64> = Set.new()
+    for proof in result.proofs {
+        let _ = rules.insert(proof.rule)
+        for premise in proof.premises {
+            if premise < result.asserted { let _ = asserted.insert(premise) }
+        }
+    }
+    for i in 0..result.rules.len() {
+        if rules.contains(i) {
+            out.push("Rule ${i + 1}:\n")
+            let statement = document.statements[result.rules[i].source].clone()
+            out.push(semantic.n3.serialize(semantic.n3.Document { statements: [move statement] }))
+        }
+    }
+    if !asserted.is_empty() {
+        out.push("\nAsserted premises:\n")
+        for i in 0..result.asserted {
+            if asserted.contains(i) { write_fact(mut out, result.facts, i) }
+        }
+    }
+    out.push("\nInferred facts:\n")
+    for i in 0..result.proofs.len() {
+        let proof = result.proofs[i]
+        let rule = result.rules[proof.rule]
+        write_fact(mut out, result.facts, result.asserted + i)
+        out.push("  Rule ${proof.rule + 1}\n")
+        if !proof.premises.is_empty() {
+            out.push("  Premises:")
+            for fact in proof.premises { out.push(" [${fact + 1}]") }
+            out.push("\n")
+        } else {
+            out.push("  Premises: none (empty antecedent)\n")
+        }
+        for j in 0..rule.names.len() {
+            if proof.bindings[j] is .Some(value) {
+                out.push("  ${rule.names[j]} = ")
+                write_object(mut out, value)
+                out.push("\n")
+            }
+        }
+    }
+    move out
 }
