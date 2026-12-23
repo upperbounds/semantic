@@ -87,6 +87,26 @@ test "SPARQL invalid numeric and boolean literals have false effective boolean v
     assert tsv(select(query, dataset)) == "?s\n<urn:s>\n"
 }
 
+test "SPARQL orders by unprojected keys and slices after DISTINCT" {
+    let dataset = semantic.trig.parse("<urn:c> <urn:p> 2 . <urn:b> <urn:p> 2 . <urn:a> <urn:p> 1, 0 .", "")?
+    let text = "SELECT DISTINCT ?s { ?s <urn:p> ?n } ORDER BY ASC(?n) DESC(?s)"
+    let ordered = parse(text, "")?
+    assert tsv(select(ordered, dataset)) == "?s\n<urn:a>\n<urn:c>\n<urn:b>\n"
+    let page = parse("$text OFFSET 1 LIMIT 1", "")?
+    assert tsv(select(page, dataset)) == "?s\n<urn:c>\n"
+    let empty = parse("$text LIMIT 0 OFFSET 18446744073709551615", "")?
+    assert tsv(select(empty, dataset)) == "?s\n"
+}
+
+test "SPARQL ordering expressions handle unbound values and retain SELECT star scope" {
+    let dataset = semantic.trig.parse("<urn:b> <urn:p> 2 . <urn:a> <urn:p> 1 ; <urn:v> 3 .", "")?
+    let query = parse(
+        "SELECT * { ?s <urn:p> ?n OPTIONAL { ?s <urn:v> ?v } } ORDER BY DESC(BOUND(?missing)) (?v > 1) ?s",
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?s\t?n\t?v\n<urn:b>\t2\t\n<urn:a>\t1\t3\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -95,7 +115,14 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT * FROM <urn:remote> WHERE { ?s ?p ?o }",
         "SELECT * { SERVICE <urn:remote> { ?s ?p ?o } }",
         "SELECT * { ?s <urn:p>/<urn:q> ?o }",
-        "SELECT ?s { ?s ?p ?o } ORDER BY ?s",
+        "SELECT ?s { ?s ?p ?o } ORDER BY",
+        "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
+        "SELECT ?s { ?s ?p ?o } ORDER BY (?o + 1)",
+        "SELECT ?s { ?s ?p ?o } LIMIT -1",
+        "SELECT ?s { ?s ?p ?o } OFFSET 1.5",
+        "SELECT ?s { ?s ?p ?o } LIMIT 18446744073709551616",
+        "SELECT ?s { ?s ?p ?o } LIMIT 1 LIMIT 2",
+        "SELECT ?s { ?s ?p ?o } OFFSET 1 OFFSET 2",
     ] {
         let accepted = try {
             let _ = parse(text, "")?

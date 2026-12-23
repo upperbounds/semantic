@@ -18,6 +18,7 @@ priv struct DatasetIndex {
 priv struct Solutions {
     rows: Vec<Vec<Option<semantic.rdf.Object>>>,
     seen: Set<Vec<Option<semantic.rdf.Object>>>,
+    offset: u64,
 }
 
 priv fn index_graph(triples: Vec<semantic.rdf.Triple>) -> GraphIndex {
@@ -44,7 +45,12 @@ priv fn index_dataset(dataset: semantic.rdf.Dataset) -> DatasetIndex {
 priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<semantic.rdf.Object>>) {
     let row: Vec<Option<semantic.rdf.Object>> = []
     for column in query.columns { row.push(bindings[column.slot].clone()) }
-    if !query.distinct || solutions.seen.insert(row.clone()) { solutions.rows.push(move row) }
+    if query.distinct && !solutions.seen.insert(row.clone()) { return }
+    if solutions.offset > 0 {
+        solutions.offset -= 1
+    } else {
+        solutions.rows.push(move row)
+    }
 }
 
 priv fn match_basic(mut rows: Vec<Vec<Option<semantic.rdf.Object>>>, index: GraphIndex, steps: Vec<Step>,
@@ -166,15 +172,22 @@ apply_filters: bool) -> Vec<Vec<Option<semantic.rdf.Object>>> {
 
 /// Evaluates a supported query without mutating the input dataset.
 pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result {
-    let index = index_dataset(dataset)
-    let solutions = Solutions { rows: [], seen: Set.new() }
-    let empty: Vec<Option<semantic.rdf.Object>> = []
-    for i in 0..query.slots { empty.push(.None) }
-    for row in evaluate_group(index, index.default_graph, query.group, empty, true) {
-        project(mut solutions, query, row)
-    }
     let columns: Vec<str> = []
     for column in query.columns { columns.push(column.name.clone()) }
+    if query.modifiers.limit == 0 { return Result { columns: move columns, rows: [] } }
+
+    let index = index_dataset(dataset)
+    let solutions = Solutions { rows: [], seen: Set.new(), offset: query.modifiers.offset }
+    let empty: Vec<Option<semantic.rdf.Object>> = []
+    for i in 0..query.slots { empty.push(.None) }
+    let rows = evaluate_group(index, index.default_graph, query.group, empty, true)
+    let order = query.modifiers.order
+    let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order) }
+    for i in 0..rows.len() {
+        let row = if order.is_empty() { i } else { sorted[i] }
+        project(mut solutions, query, rows[row])
+        if solutions.rows.len() == query.modifiers.limit { break }
+    }
     Result { columns: move columns, rows: move solutions.rows }
 }
 

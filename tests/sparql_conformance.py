@@ -40,14 +40,23 @@ def from_result(result):
 def expected_result(path, url):
     if path.suffix == ".srx":
         with path.open("rb") as source:
-            return from_result(Result.parse(source, format="xml"))
+            return from_result(Result.parse(source, format="xml")), False
     graph = rdf.Graph().parse(path, publicID=url)
     result = next(graph.subjects(rdf.RDF.type, RS.ResultSet))
-    return list(map(str, graph.objects(result, RS.resultVariable))), [
+    columns = list(map(str, graph.objects(result, RS.resultVariable)))
+    nodes = list(graph.objects(result, RS.solution))
+    indices = [graph.value(row, RS["index"]) for row in nodes]
+    ordered = any(index is not None for index in indices)
+    if ordered:
+        if None in indices or len(set(indices)) != len(indices):
+            raise ValueError(f"invalid result indices in {path}")
+        nodes = [node for _, node in sorted(zip(map(int, indices), nodes))]
+    rows = [
         {str(graph.value(binding, RS.variable)): graph.value(binding, RS.value)
          for binding in graph.objects(row, RS.binding)}
-        for row in graph.objects(result, RS.solution)
+        for row in nodes
     ]
+    return (columns, rows), ordered
 
 
 def tsv_term(value):
@@ -75,7 +84,7 @@ def parse_tsv(text):
     return columns, solutions
 
 
-def result_graph(result):
+def result_graph(result, ordered=False):
     # A separate node per row keeps multiplicity. Isomorphism allows a single
     # consistent blank-node renaming across all bindings without sorting rows.
     columns, rows = result
@@ -83,9 +92,11 @@ def result_graph(result):
     root = rdf.URIRef("urn:result:root")
     for name in columns:
         graph.add((root, rdf.URIRef("urn:result:column"), rdf.Literal(name)))
-    for row in rows:
+    for position, row in enumerate(rows):
         node = rdf.BNode()
         graph.add((root, rdf.URIRef("urn:result:row"), node))
+        if ordered:
+            graph.add((node, rdf.URIRef("urn:result:position"), rdf.Literal(position)))
         for name, value in row.items():
             if isinstance(value, rdf.Literal):
                 tag = value.language.lower() if value.language else None
@@ -125,11 +136,12 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib):
     result = command(binary, "query", data_path, query_path)
     if result.returncode:
         return "failed", result.stderr.strip() or f"exit {result.returncode}"
-    actual = result_graph(parse_tsv(result.stdout))
-    want = result_graph(expected_result(suite / result_url.removeprefix(base), result_url))
+    expected, ordered = expected_result(suite / result_url.removeprefix(base), result_url)
+    actual = result_graph(parse_tsv(result.stdout), ordered)
+    want = result_graph(expected, ordered)
     if not isomorphic(actual, want):
         return "failed", "TSV did not match W3C expected bindings"
-    if compare_rdflib and not isomorphic(actual, result_graph(from_result(dataset.query(query)))):
+    if compare_rdflib and not isomorphic(actual, result_graph(from_result(dataset.query(query)), ordered)):
         return "peer difference", "RDFLib differed from the W3C result"
     return "passed", None
 

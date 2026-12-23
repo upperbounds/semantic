@@ -17,11 +17,23 @@ priv struct Column {
     slot: u64,
 }
 
+priv struct SortKey {
+    expression: Expression,
+    descending: bool,
+}
+
+priv struct Modifiers {
+    order: Vec<SortKey>,
+    offset: u64,
+    limit: u64,
+}
+
 pub struct Query {
     columns: Vec<Column>,
     group: Group,
     slots: u64,
     distinct: bool,
+    modifiers: Modifiers,
 }
 
 @derive(Copy)
@@ -256,7 +268,61 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
     Group { steps: move steps, filters: move filters }
 }
 
-/// Reads SELECT queries over graph patterns with GRAPH, OPTIONAL, and basic FILTER expressions.
+priv fn order_key(mut p: Parser, text: str) -> SortKey fails { semantic.turtle.ParseError } {
+    let descending = take_keyword(mut p, text, "DESC")
+    let directed = descending || take_keyword(mut p, text, "ASC")
+    let next = semantic.turtle.peek(p.reader, text)
+    if (directed && next != '(') || (!directed && next != '(' && !is_variable(p, text) &&
+        !semantic.turtle.query_keyword(p.reader, text, "BOUND")) {
+        fail semantic.turtle.error(p.reader, text, "ORDER BY expects a variable, parenthesized expression, BOUND(...), ASC(...), or DESC(...)")
+    }
+    SortKey { expression: filter_primary(mut p, text, 0)?, descending }
+}
+
+priv fn slice_count(mut p: Parser, text: str, clause: str) -> u64 fails { semantic.turtle.ParseError } {
+    let start = p.reader.at
+    while p.reader.at < text.len() {
+        let byte = text.byte(p.reader.at)
+        if byte < '0' || byte > '9' { break }
+        p.reader.at += 1
+    }
+    let count = std.num.parse_u64(text[start..p.reader.at]) catch {
+        std.Malformed { .. } => fail semantic.turtle.error(p.reader, text, "$clause expects a non-negative integer"),
+        std.Overflow { .. } => fail semantic.turtle.error(p.reader, text, "$clause is too large"),
+    }
+    semantic.turtle.skip(mut p.reader, text)
+    count
+}
+
+priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle.ParseError } {
+    let order: Vec<SortKey> = []
+    if take_keyword(mut p, text, "ORDER") {
+        if !take_keyword(mut p, text, "BY") {
+            fail semantic.turtle.error(p.reader, text, "expected BY after ORDER")
+        }
+        order.push(order_key(mut p, text)?)
+        while p.reader.at < text.len() && !semantic.turtle.query_keyword(p.reader, text, "LIMIT") &&
+            !semantic.turtle.query_keyword(p.reader, text, "OFFSET") {
+            order.push(order_key(mut p, text)?)
+        }
+    }
+    let limit: Option<u64> = .None
+    let offset: Option<u64> = .None
+    while p.reader.at < text.len() {
+        if take_keyword(mut p, text, "LIMIT") {
+            if limit.is_some() { fail semantic.turtle.error(p.reader, text, "duplicate LIMIT clause") }
+            limit = .Some(slice_count(mut p, text, "LIMIT")?)
+        } else if take_keyword(mut p, text, "OFFSET") {
+            if offset.is_some() { fail semantic.turtle.error(p.reader, text, "duplicate OFFSET clause") }
+            offset = .Some(slice_count(mut p, text, "OFFSET")?)
+        } else {
+            fail semantic.turtle.error(p.reader, text, "unsupported SPARQL syntax after the WHERE group")
+        }
+    }
+    Modifiers { order: move order, offset: offset ?? 0, limit: limit ?? std.u64.MAX }
+}
+
+/// Reads SELECT queries with graph patterns, basic filters, ordering, and pagination.
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
     let p = Parser {
         reader: semantic.turtle.Reader.new(base, text)?, variables: Map.new(), blanks: Map.new(),
@@ -291,9 +357,7 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     let _ = take_keyword(mut p, text, "WHERE")
     let group = graph_group(mut p, text, 0)?
     semantic.turtle.skip(mut p.reader, text)
-    if p.reader.at != text.len() {
-        fail semantic.turtle.error(p.reader, text, "unsupported SPARQL syntax after the WHERE group")
-    }
+    let modifiers = modifiers(mut p, text)?
     if p.steps > 256 {
         fail semantic.turtle.error(p.reader, text, "SPARQL query exceeds 256 graph matching steps")
     }
@@ -304,5 +368,5 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
             if p.visible.contains(slots[i]) { columns.push(Column { name: names[i].clone(), slot: slots[i] }) }
         }
     }
-    Query { columns: move columns, group: move group, slots: p.slots, distinct }
+    Query { columns: move columns, group: move group, slots: p.slots, distinct, modifiers: move modifiers }
 }

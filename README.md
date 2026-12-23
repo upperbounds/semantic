@@ -94,6 +94,8 @@ The query engine supports:
 - Named `GRAPH` groups and graph-name variables
 - `OPTIONAL` groups and group-scoped `FILTER` expressions
 - `BOUND`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in filters
+- `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
+- `LIMIT` and `OFFSET` in either order
 - Turtle-style abbreviations such as `a`, `;`, and `,`
 - SPARQL TSV output, including empty fields for unbound variables
 
@@ -107,9 +109,13 @@ SELECT ?name ?email WHERE {
   OPTIONAL { ?person ex:email ?email . }
   FILTER (?name != "")
 }
+ORDER BY ?name ?email
+LIMIT 20
 ```
 
-Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Date/time comparisons, arithmetic, and other filter functions are outside this subset. `UNION`, `MINUS`, `BIND`, `VALUES`, `SERVICE`, property paths, `FROM`, solution modifiers such as `ORDER BY`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
+Sort keys can use variables that aren't projected. `DISTINCT` is applied before pagination. Include an `ORDER BY` with enough keys to break ties when you need repeatable pages.
+
+Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Date/time comparisons, arithmetic, and other functions are outside this subset. `UNION`, `MINUS`, `BIND`, `VALUES`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
 
 ## N3 inference
 
@@ -139,7 +145,7 @@ The CLI is a thin wrapper around modules that can also be used directly from Blo
 | `jsonld.blood`, `jsonld_context.blood` | JSON-LD expansion, contexts, and expanded output |
 | `n3.blood` | N3 document model, parser, serializer, and RDF projection |
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
-| `sparql.blood`, `sparql_eval.blood`, `sparql_filter.blood`, `matching.blood` | SPARQL parsing, graph matching, filter evaluation, and TSV output |
+| `sparql*.blood`, `matching.blood` | SPARQL parsing, graph matching, filtering, ordering, and TSV output |
 | `reasoner.blood` | Forward N3 inference and explanations |
 | `main.blood` | Command-line interface |
 

@@ -185,7 +185,15 @@ priv fn float_number(text: str, kind: u8) -> Option<f64> {
             std.num.parse_f64(lexical) catch { std.Malformed { .. } => return .None }
         },
     }
-    .Some(if kind == 3 { value.to_f32().to_f64() } else { value })
+    .Some(float_precision(value, kind == 3))
+}
+
+priv fn float_precision(number: f64, single_precision: bool) -> f64 {
+    if single_precision { number.to_f32().to_f64() } else { number }
+}
+
+priv fn compare_float(left: f64, right: f64) -> Ordering {
+    if left < right { .Less } else if left > right { .Greater } else { .Equal }
 }
 
 priv fn applies(op: Relation, order: Ordering) -> bool {
@@ -209,11 +217,10 @@ priv fn compare_numbers(op: Relation, left: str, left_kind: u8, right: str, righ
     }
     let .Some(a) = float_number(left, left_kind) else { return .None }
     let .Some(b) = float_number(right, right_kind) else { return .None }
-    let x = if kind == 3 { a.to_f32().to_f64() } else { a }
-    let y = if kind == 3 { b.to_f32().to_f64() } else { b }
+    let x = float_precision(a, kind == 3)
+    let y = float_precision(b, kind == 3)
     if std.f64.is_nan(x) || std.f64.is_nan(y) { return .Some(op == .NotEqual) }
-    let order: Ordering = if x < y { .Less } else if x > y { .Greater } else { .Equal }
-    .Some(applies(op, order))
+    .Some(applies(op, compare_float(x, y)))
 }
 
 priv fn boolean(text: str) -> Option<bool> {

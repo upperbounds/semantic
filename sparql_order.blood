@@ -1,0 +1,107 @@
+namespace semantic.sparql
+
+priv enum OrderValue {
+    Unbound,
+    Blank,
+    Iri(str),
+    ExactNumber { number: Decimal, approximate: f64 },
+    Float { number: f64, single_precision: bool },
+    Text(str),
+    Boolean(bool),
+    OtherLiteral,
+}
+
+priv fn order_literal(literal: semantic.rdf.Literal) -> OrderValue {
+    if literal.kind is .Datatype(datatype) {
+        if datatype == semantic.rdf.STRING { return .Text(literal.lexical.clone()) }
+        if datatype == "${XSD}boolean" && boolean(literal.lexical) is .Some(value) { return .Boolean(value) }
+        let kind = number_kind(datatype)
+        if kind == 1 || kind == 2 {
+            if decimal(literal.lexical, kind == 1) is .Some(number) {
+                let approximate = std.num.parse_f64(literal.lexical.trim()) catch {
+                    std.Malformed { .. } => return .OtherLiteral,
+                }
+                return .ExactNumber { number: move number, approximate }
+            }
+        } else if kind != 0 && float_number(literal.lexical, kind) is .Some(number) && !std.f64.is_nan(number) {
+            return .Float { number, single_precision: kind == 3 }
+        }
+    }
+    .OtherLiteral
+}
+
+priv fn order_value(value: Option<semantic.rdf.Object>) -> OrderValue {
+    match value {
+        .None => .Unbound,
+        .Some(.Resource(.Blank(_))) => .Blank,
+        .Some(.Resource(.Iri(id))) => .Iri(id.clone()),
+        .Some(.Value(literal)) => order_literal(literal),
+    }
+}
+
+priv fn order_rank(value: OrderValue) -> u8 {
+    // SPARQL fixes the order of term kinds; unlike literal types have no required relative order.
+    match value {
+        .Unbound => 0,
+        .Blank => 1,
+        .Iri(_) => 2,
+        .ExactNumber { .. } | .Float { .. } => 3,
+        .Text(_) => 4,
+        .Boolean(_) => 5,
+        .OtherLiteral => 6,
+    }
+}
+
+priv fn reverse_order(order: Ordering) -> Ordering {
+    match order {
+        .Less => .Greater,
+        .Equal => .Equal,
+        .Greater => .Less,
+    }
+}
+
+priv fn compare_ascending(left: OrderValue, right: OrderValue) -> Ordering {
+    if left is .Iri(a) && right is .Iri(b) { return std.text.cmp(a, b) }
+    if left is .Text(a) && right is .Text(b) { return std.text.cmp(a, b) }
+    if left is .Boolean(a) && right is .Boolean(b) {
+        return if a == b { .Equal } else if a { .Greater } else { .Less }
+    }
+    if left is .ExactNumber { number: a, approximate: x } {
+        if right is .ExactNumber { number: b, .. } { return compare_decimal(a, b) }
+        if right is .Float { number: y, single_precision } {
+            return compare_float(float_precision(x, single_precision), y)
+        }
+    }
+    if left is .Float { number: x, single_precision } {
+        if right is .Float { number: y, .. } { return compare_float(x, y) }
+        if right is .ExactNumber { approximate: y, .. } {
+            return compare_float(x, float_precision(y, single_precision))
+        }
+    }
+    let a = order_rank(left)
+    let b = order_rank(right)
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn compare_keys(left: Vec<OrderValue>, right: Vec<OrderValue>, order: Vec<SortKey>) -> Ordering {
+    for i in 0..order.len() {
+        let result = compare_ascending(left[i], right[i])
+        if result != .Equal {
+            return if order[i].descending { reverse_order(result) } else { result }
+        }
+    }
+    .Equal
+}
+
+priv fn sorted_indices(rows: Vec<Vec<Option<semantic.rdf.Object>>>, order: Vec<SortKey>) -> Vec<u64> {
+    let keys: Vec<Vec<OrderValue>> = []
+    let indices: Vec<u64> = []
+    for i in 0..rows.len() {
+        let values: Vec<OrderValue> = []
+        for key in order { values.push(order_value(evaluate_expression(key.expression, rows[i]))) }
+        keys.push(move values)
+        indices.push(i)
+    }
+    indices.sort_by { a, b => compare_keys(keys[a], keys[b], order) }
+    move indices
+}

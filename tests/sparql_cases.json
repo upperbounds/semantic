@@ -27,5 +27,14 @@
   "expr-equals": [
     "eq-1", "eq-2", "eq-3", "eq-4", "eq-5", "eq-2-1", "eq-2-2", "eq-graph-1",
     "eq-graph-2", "eq-graph-3", "eq-graph-4", "eq-graph-5", "eq-float", "eq-bool"
+  ],
+  "sort": [
+    "dawg-sort-1", "dawg-sort-2", "dawg-sort-3", "dawg-sort-4", "dawg-sort-5",
+    "dawg-sort-6", "dawg-sort-7", "dawg-sort-8", "dawg-sort-9", "dawg-sort-10",
+    "sort-not-projected"
+  ],
+  "solution-seq": [
+    "limit-1", "limit-2", "limit-3", "limit-4", "offset-1", "offset-2", "offset-3",
+    "offset-4", "slice-1", "slice-2", "slice-3", "slice-4", "slice-5"
   ]
 }
