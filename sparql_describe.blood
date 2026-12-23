@@ -29,13 +29,14 @@ fails { semantic.turtle.ParseError } {
 pub fn is_describe(query: Query) -> bool { query.description.is_some() }
 
 /// Describes resources using outgoing triples and blank-node links in the default graph.
-pub fn describe(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> fails { MissingGraph } {
+pub fn describe(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple>
+needs { std.sys.Clock } fails { MissingGraph } {
     let selected = selected_dataset(query, dataset)?
     if selected is .Some(data) { return describe_graph(query, data) }
     describe_graph(query, dataset)
 }
 
-priv fn describe_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> {
+priv fn describe_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> needs { std.sys.Clock } {
     let .Some(explicit) = query.description else { return [] }
     let visited: Set<semantic.rdf.Node> = Set.new()
     let pending: Vec<semantic.rdf.Node> = []

@@ -116,7 +116,9 @@
     "in01", "in02", "notin01", "notin02", "isnumeric01",
     "if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty",
     "concat01", "concat02", "concat-empty", "concat-single", "contains01", "starts01", "ends01",
-    "length01", "length01-non-bmp", "replace01", "replace02", "replace03", "replace-case-insensitive"
+    "length01", "length01-non-bmp", "replace01", "replace02", "replace03", "replace-case-insensitive",
+    "year", "month", "day", "hours", "minutes", {"id": "seconds", "numeric_values": ["x"]},
+    "tz", "timezone", "now01"
   ],
   "sparql11/exists": ["exists01", "exists02", "exists03", "exists04", "exists05", "exists-graph-variable"],
   "sparql11/negation": [

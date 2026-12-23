@@ -107,6 +107,7 @@ The query engine supports:
 - `BOUND`, `DATATYPE`, `LANG`, `LANGMATCHES`, `STR`, `COALESCE`, `IF`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in expressions
 - `IN`, `NOT IN`, `sameTerm`, `isIRI` (also `isURI`), `isBlank`, `isLiteral`, and `isNumeric`
 - XSD casts to `string`, `boolean`, `integer`, `decimal`, `float`, `double`, and `dateTime`
+- `YEAR`, `MONTH`, `DAY`, `HOURS`, `MINUTES`, `SECONDS`, `TZ`, `TIMEZONE`, and `NOW`
 - `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, and `STRLEN` for strings and language-tagged literals
 - `REGEX` and `REPLACE` for pattern matching and substitution
 - Numeric `+`, `-`, `*`, and `/`, including unary signs
@@ -165,6 +166,8 @@ Use `SELECT (?price / ?quantity AS ?unitPrice)` to compute a column. `SELECT` ex
 With the `xsd:` prefix declared, use `BIND(xsd:integer(?text) AS ?number)` to convert imported text. Invalid lexical forms and incompatible types raise expression errors, so `COALESCE(xsd:integer(?text), 0)` can supply a fallback. Casting a numeric value to `xsd:integer` truncates toward zero. Casting the string `"2.5"` to `xsd:integer` raises an error; cast it to `xsd:decimal` first to truncate it.
 
 `xsd:dateTime("2024-03-01T00:00:00+02:00")` creates a date-time literal. Comparisons and `ORDER BY` honor timezone offsets for `xsd:dateTime`, `xsd:date`, and `xsd:time` values of the same datatype. The implicit timezone is UTC, and fractional seconds are compared without rounding. Calendar years use XML Schema 1.0 numbering and support up to 16 year digits.
+
+Date/time extractors take an `xsd:dateTime` and use its local components. For example, `GROUP BY (MONTH(?stamp) AS ?month)` groups by local month, and `SECONDS(?stamp)` returns an exact decimal. `TZ` returns the timezone suffix (or `""` if absent); `TIMEZONE` returns an `xsd:dayTimeDuration` and raises an expression error if the offset is absent. `NOW()` returns the same UTC timestamp throughout one query execution, including subqueries.
 
 Use `FILTER LANGMATCHES(LANG(?label), "en")` to match `en` and its regional variants, and `STR(?label)` to extract the literal's text. Use `FILTER NOT EXISTS { ?person ex:email ?email }` to find people without an email. A path such as `?person ex:knows+ ?contact` follows one or more edges in the active graph and returns each reachable endpoint once per starting node.
 

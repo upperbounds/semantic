@@ -7,6 +7,18 @@ priv enum TemporalKind {
     Time,
 }
 
+@derive(Copy)
+priv enum DateTimePart {
+    Year,
+    Month,
+    Day,
+    Hours,
+    Minutes,
+    Seconds,
+    Tz,
+    Timezone,
+}
+
 priv const MAX_CALENDAR_YEAR: i64 = 9999999999999999
 
 priv struct TemporalValue {
@@ -172,6 +184,14 @@ priv fn next_date(date: CalendarDate) -> CalendarDate {
     CalendarDate { year: date.year + 1, month: 1, day: 1 }
 }
 
+priv fn local_date(parts: TemporalParts) -> CalendarDate {
+    if parts.seconds == 86400 { next_date(parts.date) } else { parts.date }
+}
+
+priv fn lexical_year(date: CalendarDate) -> i64 {
+    if date.year <= 0 { date.year - 1 } else { date.year }
+}
+
 priv fn padded_component(number: i64, width: u64) -> str {
     let digits = std.text.show(number)
     let pad = std.text.repeat("0", width - std.num.min(width, digits.len()))
@@ -180,16 +200,16 @@ priv fn padded_component(number: i64, width: u64) -> str {
 
 priv fn temporal_text(parts: TemporalParts, kind: TemporalKind) -> str {
     let text = ""
-    let midnight = parts.seconds == 86400
     if kind != .Time {
-        let date = if midnight { next_date(parts.date) } else { parts.date }
-        let sign = if date.year <= 0 { "-" } else { "" }
-        let year = padded_component(if date.year <= 0 { 1 - date.year } else { date.year }, 4)
+        let date = local_date(parts)
+        let signed_year = lexical_year(date)
+        let sign = if signed_year < 0 { "-" } else { "" }
+        let year = padded_component(if signed_year < 0 { -signed_year } else { signed_year }, 4)
         text.push("$sign$year-${padded_component(date.month, 2)}-${padded_component(date.day, 2)}")
     }
     if kind != .Date {
         if kind == .DateTime { text.push("T") }
-        let seconds = if midnight { 0 } else { parts.seconds }
+        let seconds = parts.seconds % 86400
         text.push("${padded_component(seconds / 3600, 2)}:${padded_component((seconds % 3600) / 60, 2)}:${padded_component(seconds % 60, 2)}")
         if !parts.fraction.is_empty() { text.push(".${parts.fraction}") }
     }
@@ -203,6 +223,63 @@ priv fn temporal_text(parts: TemporalParts, kind: TemporalKind) -> str {
         }
     }
     move text
+}
+
+priv fn date_time_function(p: Parser, text: str) -> Option<(DateTimePart, str)> {
+    if semantic.turtle.query_keyword(p.reader, text, "YEAR") { return .Some((.Year, "YEAR")) }
+    if semantic.turtle.query_keyword(p.reader, text, "MONTH") { return .Some((.Month, "MONTH")) }
+    if semantic.turtle.query_keyword(p.reader, text, "DAY") { return .Some((.Day, "DAY")) }
+    if semantic.turtle.query_keyword(p.reader, text, "HOURS") { return .Some((.Hours, "HOURS")) }
+    if semantic.turtle.query_keyword(p.reader, text, "MINUTES") { return .Some((.Minutes, "MINUTES")) }
+    if semantic.turtle.query_keyword(p.reader, text, "SECONDS") { return .Some((.Seconds, "SECONDS")) }
+    if semantic.turtle.query_keyword(p.reader, text, "TZ") { return .Some((.Tz, "TZ")) }
+    if semantic.turtle.query_keyword(p.reader, text, "TIMEZONE") { return .Some((.Timezone, "TIMEZONE")) }
+    .None
+}
+
+priv fn timezone_duration(offset: i64) -> semantic.rdf.Object {
+    let lexical = ""
+    if offset < 0 { lexical.push("-") }
+    lexical.push("PT")
+    let absolute = if offset < 0 { -offset } else { offset }
+    let hours = absolute / 3600
+    let minutes = (absolute % 3600) / 60
+    if hours != 0 { lexical.push("${hours}H") }
+    if minutes != 0 { lexical.push("${minutes}M") }
+    if absolute == 0 { lexical.push("0S") }
+    .Value(semantic.rdf.Literal { lexical: move lexical, kind: .Datatype("${XSD}dayTimeDuration") })
+}
+
+priv fn date_time_part(kind: DateTimePart, value: semantic.rdf.Object) -> Option<semantic.rdf.Object> {
+    let .Value(literal) = value else { return .None }
+    if literal.kind != .Datatype("${XSD}dateTime") { return .None }
+    let .Some(parts) = temporal_parts(literal.lexical, .DateTime) else { return .None }
+    let date = local_date(parts)
+    let seconds = parts.seconds % 86400
+    let integer = match kind {
+        .Year => lexical_year(date),
+        .Month => date.month,
+        .Day => date.day,
+        .Hours => seconds / 3600,
+        .Minutes => (seconds % 3600) / 60,
+        .Seconds => {
+            let fraction = if parts.fraction.is_empty() { "0" } else { parts.fraction.clone() }
+            return .Some(.Value(numeric_literal("${seconds % 60}.$fraction", 2)))
+        },
+        .Tz => {
+            if parts.offset.is_none() { return .Some(string_term("")) }
+            // TZ returns the lexical suffix, including original spellings of zero offsets.
+            let lexical = literal.lexical.trim()
+            if lexical.ends_with("Z") { return .Some(string_term("Z")) }
+            let suffix = lexical[lexical.len() - 6..lexical.len()].clone()
+            return .Some(string_term(suffix))
+        },
+        .Timezone => {
+            let .Some(offset) = parts.offset else { return .None }
+            return .Some(timezone_duration(offset))
+        },
+    }
+    .Some(.Value(numeric_literal(std.text.show(integer), 1)))
 }
 
 priv fn compare_temporal(left: TemporalValue, right: TemporalValue) -> Ordering {

@@ -4,6 +4,8 @@ priv enum Expression {
     Term(semantic.matching.Slot),
     Bound(u64),
     Cast { kind: CastKind, argument: Expression },
+    DateTimePart { kind: DateTimePart, argument: Expression },
+    Now,
     TermTest { kind: TermTest, argument: Expression },
     SameTerm { left: Expression, right: Expression },
     Membership { left: Expression, choices: Vec<Expression>, negated: bool },
@@ -137,6 +139,16 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     if take_keyword(mut p, text, "LANG") { return .Lang(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "STR") { return .Str(single_argument(mut p, text, depth)?) }
     if take_keyword(mut p, text, "STRLEN") { return .StrLen(single_argument(mut p, text, depth)?) }
+    if date_time_function(p, text) is .Some((kind, name)) {
+        let _ = take_keyword(mut p, text, name)
+        return .DateTimePart { kind, argument: single_argument(mut p, text, depth)? }
+    }
+    if take_keyword(mut p, text, "NOW") {
+        if !symbol(mut p, text, "(") || !symbol(mut p, text, ")") {
+            fail semantic.turtle.error(p.reader, text, "NOW expects empty parentheses")
+        }
+        return .Now
+    }
     if take_keyword(mut p, text, "CONCAT") { return .Concat(expression_list(mut p, text, depth + 1, "CONCAT")?) }
     if take_keyword(mut p, text, "REGEX") { return parse_regex_call(mut p, text, depth + 1, false)? }
     if take_keyword(mut p, text, "REPLACE") { return parse_regex_call(mut p, text, depth + 1, true)? }
@@ -311,6 +323,8 @@ priv fn builtin_call(p: Parser, text: str) -> bool {
         semantic.turtle.query_keyword(p.reader, text, "LANGMATCHES") ||
         semantic.turtle.query_keyword(p.reader, text, "STR") ||
         semantic.turtle.query_keyword(p.reader, text, "STRLEN") ||
+        date_time_function(p, text).is_some() ||
+        semantic.turtle.query_keyword(p.reader, text, "NOW") ||
         semantic.turtle.query_keyword(p.reader, text, "CONCAT") ||
         semantic.turtle.query_keyword(p.reader, text, "REGEX") ||
         semantic.turtle.query_keyword(p.reader, text, "REPLACE") ||
@@ -625,6 +639,11 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
             let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
             cast_term(value, kind)
         },
+        .DateTimePart { kind, argument } => {
+            let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
+            date_time_part(kind, value)
+        },
+        .Now => .Some(dataset.now.clone()),
         .TermTest { kind, argument } => {
             let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
             let matches = match kind {

@@ -169,9 +169,9 @@ priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semant
 priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
     match expression {
         .Term(.Variable(slot)) | .Bound(slot) => { let _ = slots.insert(slot) },
-        .Term(.Constant(_)) | .Exists { .. } => (),
+        .Term(.Constant(_)) | .Exists { .. } | .Now => (),
         .Not(inner) | .Datatype(inner) | .Lang(inner) | .Str(inner) | .StrLen(inner) |
-        .TermTest { argument: inner, .. } | .Cast { argument: inner, .. } |
+        .TermTest { argument: inner, .. } | .Cast { argument: inner, .. } | .DateTimePart { argument: inner, .. } |
         .NumericSign { operand: inner, .. } => expression_slots(mut slots, inner),
         .Relational { left, right, .. } | .StringTest { left, right, .. } | .SameTerm { left, right } => {
             expression_slots(mut slots, left)

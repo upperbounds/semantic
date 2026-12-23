@@ -15,6 +15,7 @@ priv struct GraphIndex {
 priv struct DatasetIndex {
     default_graph: GraphIndex,
     named_graphs: Map<semantic.rdf.Node, GraphIndex>,
+    now: semantic.rdf.Object,
 }
 
 priv struct Solutions {
@@ -43,12 +44,17 @@ priv fn index_graph(triples: Vec<semantic.rdf.Triple>, has_paths: bool) -> Graph
     move graph
 }
 
-priv fn index_dataset(dataset: semantic.rdf.Dataset, has_paths: bool) -> DatasetIndex {
+priv fn index_dataset(dataset: semantic.rdf.Dataset, has_paths: bool) -> DatasetIndex needs { std.sys.Clock } {
+    // Every group and subquery evaluates against this one wall-clock reading.
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
     let named: Map<semantic.rdf.Node, GraphIndex> = Map.new()
     let names = dataset.named_graphs.keys_view()
     let graphs = dataset.named_graphs.values_view()
     for i in 0..names.len() { named.insert(names[i].clone(), index_graph(graphs[i], has_paths)) }
-    DatasetIndex { default_graph: index_graph(dataset.default_graph, has_paths), named_graphs: move named }
+    DatasetIndex {
+        default_graph: index_graph(dataset.default_graph, has_paths), named_graphs: move named,
+        now: .Value(semantic.rdf.Literal { lexical: move now, kind: .Datatype("${XSD}dateTime") }),
+    }
 }
 
 priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<semantic.rdf.Object>>) {
@@ -243,7 +249,7 @@ priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec
 }
 
 /// Tests whether an ASK query has a solution after its modifiers.
-pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool fails { MissingGraph } {
+pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool needs { std.sys.Clock } fails { MissingGraph } {
     let selected = selected_dataset(query, dataset)?
     if query.modifiers.limit == 0 { return false }
     let index = if selected is .Some(data) { index_dataset(data, query.has_paths) } else {
@@ -267,7 +273,7 @@ priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Ve
 }
 
 /// Evaluates a SELECT query without mutating the input dataset.
-pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result fails { MissingGraph } {
+pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result needs { std.sys.Clock } fails { MissingGraph } {
     let selected = selected_dataset(query, dataset)?
     let columns: Vec<str> = []
     for column in query.columns { columns.push(column.name.clone()) }
