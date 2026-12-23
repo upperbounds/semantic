@@ -46,8 +46,17 @@
     "inline1", "graph", "graph-no-var",
     "values1", "values2", "values3", "values4", "values5", "values6", "values7", "values8",
     {"id": "values-order-by", "ordered": true}, "values-offset-limit", "values-distinct",
-    "values-select-star", "values-no-vars-no-rows", "values-no-vars-two-rows"
+    "values-select-star", "values-no-vars-no-rows", "values-no-vars-two-rows",
+    "values-group-by-projection", "values-group-by-join"
   ],
   "sparql11/bind": ["bind01", "bind02", "bind03", "bind04", "bind05", "bind06", "bind07", "bind08", "bind10", "bind11"],
-  "sparql11/syntax-query": ["test_55", "test_56", "test_57", "test_58", "test_59", "test_60", "test_61a", "test_62a"]
+  "sparql11/aggregates": [
+    "agg01", "agg02", "agg04", "agg05", "agg09", "agg10", "agg-count-distinct",
+    "agg-count-rows-distinct", "agg-empty-group-count-1", "agg-empty-group-count-2"
+  ],
+  "sparql11/grouping": ["group01", "group05", "group06"],
+  "sparql11/syntax-query": [
+    "test_43", "test_44", "test_55", "test_56", "test_57", "test_58", "test_59",
+    "test_60", "test_61a", "test_62a", "test_group_by_values_scope_01", "test_group_by_values_scope_03"
+  ]
 }

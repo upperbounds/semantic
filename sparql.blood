@@ -37,6 +37,7 @@ pub struct Query {
     slots: u64,
     distinct: bool,
     modifiers: Modifiers,
+    grouping: Option<Grouping>,
     trailing_values: Option<Values>,
 }
 
@@ -379,7 +380,7 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
     Modifiers { order: move order, offset: offset ?? 0, limit: limit ?? std.u64.MAX }
 }
 
-/// Reads SELECT queries with graph patterns, basic filters, ordering, and pagination.
+/// Reads SELECT queries with graph patterns, basic filters, grouping, ordering, and pagination.
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
     let p = Parser {
         reader: semantic.turtle.Reader.new(base, text)?, variables: Map.new(), blanks: Map.new(),
@@ -398,14 +399,23 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     let distinct = take_keyword(mut p, text, "DISTINCT")
     let wildcard = semantic.turtle.consume(mut p.reader, text, '*')
     let columns: Vec<Column> = []
+    let counts: Vec<Count> = []
     semantic.turtle.skip(mut p.reader, text)
     if !wildcard {
-        while is_variable(p, text) {
-            columns.push(variable(mut p, text)?)
-            semantic.turtle.skip(mut p.reader, text)
+        while true {
+            if is_variable(p, text) {
+                columns.push(variable(mut p, text)?)
+                semantic.turtle.skip(mut p.reader, text)
+            } else if symbol(mut p, text, "(") {
+                let (column, count) = parse_count(mut p, text)?
+                columns.push(move column)
+                counts.push(move count)
+            } else {
+                break
+            }
         }
         if columns.is_empty() {
-            fail semantic.turtle.error(p.reader, text, "SELECT supports variable projections or '*'")
+            fail semantic.turtle.error(p.reader, text, "SELECT expects variables, COUNT aliases, or '*'")
         }
     }
     if semantic.turtle.query_keyword(p.reader, text, "FROM") {
@@ -414,6 +424,11 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     let _ = take_keyword(mut p, text, "WHERE")
     let group = graph_group(mut p, text, 0)?
     semantic.turtle.skip(mut p.reader, text)
+    let keys = group_keys(mut p, text)?
+    let visible_slots: Vec<u64> = []
+    if (counts.any { count => count.distinct && count.input.is_none() }) {
+        for slot in p.visible.keys_view() { visible_slots.push(slot) }
+    }
     let modifiers = modifiers(mut p, text)?
     let trailing_values: Option<Values> = if take_keyword(mut p, text, "VALUES") {
         .Some(parse_values(mut p, text)?)
@@ -426,6 +441,13 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     if p.steps > 256 {
         fail semantic.turtle.error(p.reader, text, "SPARQL query exceeds 256 graph matching steps")
     }
+    let grouping: Option<Grouping> = if keys.is_empty() && counts.is_empty() {
+        .None
+    } else {
+        if wildcard { fail semantic.turtle.error(p.reader, text, "SELECT * is not allowed with GROUP BY") }
+        validate_grouped_select(p, text, keys, counts, columns, modifiers.order, trailing_values)?
+        .Some(Grouping { keys: move keys, counts: move counts, visible_slots: move visible_slots })
+    }
     if wildcard {
         let names = p.variables.keys_view()
         let slots = p.variables.values_view()
@@ -435,6 +457,6 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     }
     Query {
         columns: move columns, group: move group, slots: p.slots, distinct,
-        modifiers: move modifiers, trailing_values: move trailing_values,
+        modifiers: move modifiers, grouping: move grouping, trailing_values: move trailing_values,
     }
 }

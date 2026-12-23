@@ -98,6 +98,7 @@ The query engine supports:
 - `OPTIONAL` groups and group-scoped `FILTER` expressions
 - `BOUND`, `=`, `!=`, `<`, `<=`, `>`, `>=`, `!`, `&&`, and `||` in filters
 - Numeric `+`, `-`, and `*`, including unary signs
+- `GROUP BY` variable keys and `COUNT` projections, with optional `DISTINCT` inside `COUNT`
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
 - `LIMIT` and `OFFSET` in either order
 - Turtle-style abbreviations such as `a`, `;`, and `,`
@@ -124,6 +125,18 @@ To match alternatives, use `{ ?person ex:email ?contact } UNION { ?person ex:use
 Use `VALUES ?person { ex:alice ex:bob }` for a single column, or `VALUES (?person ?email) { (ex:alice UNDEF) (ex:bob <mailto:bob@example.com>) }` for tuples. `UNDEF` leaves a variable unbound in that row and doesn't overwrite an existing binding. A trailing `VALUES` clause joins with the results of `WHERE` before sorting, deduplication, and pagination.
 
 `BIND(?price * ?quantity AS ?total)` names a value for later patterns, filters, or output columns. The target must be new at that point in the current group. If the expression fails, the row remains and the target is unbound.
+
+To count resources by RDF class:
+
+```sparql
+SELECT ?class (COUNT(DISTINCT ?resource) AS ?total) WHERE {
+  ?resource a ?class .
+}
+GROUP BY ?class
+ORDER BY DESC(?total) ?class
+```
+
+`COUNT(*)` counts rows, while `COUNT(?variable)` counts only rows where that variable is bound. `DISTINCT` inside `COUNT` deduplicates terms or full solution mappings before counting. Without `GROUP BY`, a count over no matches returns zero; with explicit groups, no matches produce no rows. Grouped queries use explicit projections, and their sort keys can reference grouping variables, `COUNT` aliases, and trailing `VALUES` variables. `HAVING`, grouping by computed expressions, and other aggregates are unsupported.
 
 Value comparisons support strings, booleans, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Arithmetic stays exact for integers and decimals and promotes to floating point when required by the operand types. Division, date/time comparisons, and other functions are outside this subset. `MINUS`, `SERVICE`, property paths, `FROM`, and non-`SELECT` query forms are also unsupported. Supply the dataset as a local file.
 

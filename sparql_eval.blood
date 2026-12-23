@@ -195,6 +195,7 @@ pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result {
     let empty: Vec<Option<semantic.rdf.Object>> = []
     for i in 0..query.slots { empty.push(.None) }
     let rows = evaluate_group(index, index.default_graph, query.group, empty, true)
+    if query.grouping is .Some(grouping) { rows = group_rows(rows, grouping, empty) }
     if query.trailing_values is .Some(table) { rows = join_values(rows, table) }
     let order = query.modifiers.order
     let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order) }

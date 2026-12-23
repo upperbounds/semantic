@@ -238,6 +238,40 @@ test "SPARQL arithmetic promotes numerics and unbinds erroneous BIND expressions
         "?single\t?double\t?decimal\t?invalid\t?missing\n\"16777216.0\"^^<http://www.w3.org/2001/XMLSchema#float>\t16777217.0e0\t1.0\t\t\n"
 }
 
+test "SPARQL GROUP BY counts duplicates, bound terms, and distinct mappings separately" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?category (COUNT(*) AS ?all) (COUNT(?item) AS ?bound)
+            (COUNT(DISTINCT ?item) AS ?distinctItems) (COUNT(DISTINCT *) AS ?distinctRows)
+        WHERE {
+            VALUES (?category ?item) {
+                (<urn:a> <urn:x>) (<urn:a> <urn:x>) (<urn:a> UNDEF)
+                (<urn:b> UNDEF) (UNDEF <urn:x>) (UNDEF <urn:y>)
+            }
+        }
+        GROUP BY ?category ORDER BY DESC(?all) ?category
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) ==
+        "?category\t?all\t?bound\t?distinctItems\t?distinctRows\n<urn:a>\t3\t2\t1\t2\n\t2\t2\t2\t2\n<urn:b>\t1\t0\t0\t1\n"
+}
+
+test "SPARQL COUNT ignores existential slots for DISTINCT and joins trailing VALUES after aggregation" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> 1 . <urn:b> <urn:p> 1 . <urn:c> <urn:p> 2 .", "")?
+    let query = parse(
+        """
+        SELECT ?item ?rank (COUNT(*) AS ?all) (COUNT(DISTINCT *) AS ?distinctRows)
+        WHERE { [] <urn:p> ?item }
+        GROUP BY (?item) ORDER BY DESC(?all) ?rank LIMIT 2
+        VALUES (?item ?rank) { (1 5) (1 3) (2 1) }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?item\t?rank\t?all\t?distinctRows\n1\t3\t2\t1\n1\t5\t2\t1\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -260,6 +294,14 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT * { BIND(1 AS <urn:x>) }",
         "SELECT * { BIND(1 / 2 AS ?x) }",
         "SELECT * { _:x ?p ?o BIND(1 AS ?v) _:x ?p ?o }",
+        "SELECT ?s (COUNT(?o) AS ?n) { ?s ?p ?o }",
+        "SELECT ?s (COUNT(*) AS ?s) { ?s ?p ?o } GROUP BY ?s",
+        "SELECT (COUNT(*) AS ?n) (COUNT(?o) AS ?n) { ?s ?p ?o }",
+        "SELECT (COUNT(*) AS ?n) {} VALUES ?n { 0 }",
+        "SELECT (COUNT(?o + 1) AS ?n) { ?s ?p ?o }",
+        "SELECT (COUNT(*) AS ?n) {} GROUP BY",
+        "SELECT * { ?s ?p ?o } GROUP BY ?s",
+        "SELECT ?s (COUNT(*) AS ?n) { ?s ?p ?o } GROUP BY ?s ORDER BY ?o",
         "SELECT ?s { ?s ?p ?o } ORDER BY",
         "SELECT ?s { ?s ?p ?o } ORDER BY DESC ?s",
         "SELECT ?s { ?s ?p ?o } ORDER BY (?o / 1)",

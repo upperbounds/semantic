@@ -38,9 +38,9 @@ def from_result(result):
 
 
 def expected_result(path, url):
-    if path.suffix == ".srx":
+    if path.suffix in (".srx", ".srj"):
         with path.open("rb") as source:
-            return from_result(Result.parse(source, format="xml")), False
+            return from_result(Result.parse(source, format="xml" if path.suffix == ".srx" else "json")), False
     graph = rdf.Graph().parse(path, publicID=url)
     result = next(graph.subjects(rdf.RDF.type, RS.ResultSet))
     columns = list(map(str, graph.objects(result, RS.resultVariable)))
