@@ -3,6 +3,8 @@
 
 import argparse
 from collections import Counter
+from ctypes import c_float
+from decimal import Decimal
 import json
 from pathlib import Path
 import re
@@ -84,7 +86,24 @@ def parse_tsv(text):
     return columns, solutions
 
 
-def result_graph(result, ordered=False, double_values=()):
+def numeric_lexical(lexical, datatype):
+    if datatype == rdf.XSD.integer:
+        return str(int(lexical))
+    if datatype == rdf.XSD.decimal:
+        value = Decimal(lexical)
+        if not value:
+            return "0"
+        fixed = format(value, "f")
+        return fixed.rstrip("0").rstrip(".") if "." in fixed else fixed
+    if datatype in (rdf.XSD.float, rdf.XSD.double):
+        value = float(lexical)
+        if datatype == rdf.XSD.float:
+            value = c_float(value).value
+        return repr(value if value else 0.0)
+    return lexical
+
+
+def result_graph(result, ordered=False, numeric_values=()):
     # A separate node per row keeps multiplicity. Isomorphism allows a single
     # consistent blank-node renaming across all bindings without sorting rows.
     columns, rows = result
@@ -102,9 +121,9 @@ def result_graph(result, ordered=False, double_values=()):
                 tag = value.language.lower() if value.language else None
                 datatype = None if value.datatype == rdf.XSD.string else value.datatype
                 lexical = str(value)
-                if name in double_values and datatype == rdf.XSD.double:
-                    # Computed doubles can use different lexical forms for the same value.
-                    lexical = repr(float(lexical))
+                if name in numeric_values:
+                    # Computed numerics can use different lexical forms for the same value.
+                    lexical = numeric_lexical(lexical, datatype)
                 value = rdf.Literal(lexical, lang=tag, datatype=datatype, normalize=False)
             graph.add((node, rdf.URIRef("urn:result:binding:" + quote(name, safe="")), value))
     return graph
@@ -123,7 +142,7 @@ def write_dataset(path, dataset):
                 out.write("}\n")
 
 
-def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False, double_values=()):
+def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False, numeric_values=()):
     action = manifest.value(case, MF.action)
     positive_syntax = (case, rdf.RDF.type, MF.PositiveSyntaxTest11) in manifest
     negative_syntax = (case, rdf.RDF.type, MF.NegativeSyntaxTest11) in manifest
@@ -151,8 +170,8 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, o
     result_url = str(manifest.value(case, MF.result))
     expected, indexed = expected_result(suite / result_url.removeprefix(base), result_url)
     ordered = ordered or indexed
-    actual = result_graph(parse_tsv(result.stdout), ordered, double_values)
-    want = result_graph(expected, ordered, double_values)
+    actual = result_graph(parse_tsv(result.stdout), ordered, numeric_values)
+    want = result_graph(expected, ordered, numeric_values)
     if not isomorphic(actual, want):
         return "failed", "TSV did not match W3C expected bindings"
     if compare_rdflib:
@@ -160,7 +179,7 @@ def check_case(binary, manifest, case, suite, base, workspace, compare_rdflib, o
             peer = from_result(dataset.query(query))
         except AttributeError as error:
             return "peer difference", f"RDFLib could not evaluate the query: {error}"
-        if not isomorphic(actual, result_graph(peer, ordered, double_values)):
+        if not isomorphic(actual, result_graph(peer, ordered, numeric_values)):
             return "peer difference", "RDFLib differed from the W3C result"
     return "passed", None
 
@@ -193,7 +212,7 @@ def main():
                         raise ValueError(f"no case {case_id} in {folder}")
                     status, detail = check_case(
                         binary, manifest, cases[case_id], suite, base, workspace, args.compare_rdflib,
-                        ordered=options.get("ordered", False), double_values=options.get("double_values", ()),
+                        ordered=options.get("ordered", False), numeric_values=options.get("numeric_values", ()),
                     )
                     counts[status] += 1
                     if detail:

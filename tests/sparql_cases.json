@@ -32,7 +32,15 @@
     "eq-1", "eq-2", "eq-3", "eq-4", "eq-5", "eq-2-1", "eq-2-2", "eq-graph-1",
     "eq-graph-2", "eq-graph-3", "eq-graph-4", "eq-graph-5", "eq-float", "eq-bool"
   ],
-  "expr-ops": ["unplus-1", "unminus-1", "plus-1", "minus-1", "mul-1"],
+  "expr-ops": [
+    "unplus-1", "unminus-1", "plus-1", "minus-1", "mul-1", "unplus-2",
+    {"id": "unminus-2", "numeric_values": ["result"]},
+    {"id": "add-numbers-cast", "numeric_values": ["result"]},
+    {"id": "subtract-numbers-cast", "numeric_values": ["result"]},
+    {"id": "multiply-numbers-cast", "numeric_values": ["result"]},
+    {"id": "divide-numbers-cast", "numeric_values": ["result"]}
+  ],
+  "expr-builtin": ["dawg-datatype-1", "dawg-datatype-3"],
   "sort": [
     "dawg-sort-1", "dawg-sort-2", "dawg-sort-3", "dawg-sort-4", "dawg-sort-5",
     "dawg-sort-6", "dawg-sort-7", "dawg-sort-8", "dawg-sort-9", "dawg-sort-10",
@@ -51,20 +59,24 @@
   ],
   "sparql11/bind": ["bind01", "bind02", "bind03", "bind04", "bind05", "bind06", "bind07", "bind08", "bind10", "bind11"],
   "sparql11/aggregates": [
-    "agg01", "agg02", "agg03", "agg04", "agg05", "agg06", "agg07", "agg09", "agg10",
+    "agg01", "agg02", "agg03", "agg04", "agg05", "agg06", "agg07", "agg09", "agg10", "agg11",
     "agg-multiple-having", "agg-count-distinct",
     "agg-count-rows-distinct", "agg-empty-group-count-1", "agg-empty-group-count-2", "agg-sum-01",
-    {"id": "agg-sum-02", "double_values": ["sum"]},
-    {"id": "agg-sum-distinct", "double_values": ["sum"]},
+    {"id": "agg-sum-02", "numeric_values": ["sum"]},
+    {"id": "agg-sum-distinct", "numeric_values": ["sum"]},
     "agg-min-01", "agg-min-02", "agg-min-distinct", "agg-max-01", "agg-max-02", "agg-max-distinct",
     "agg-empty-group-max-1", "agg-empty-group-max-2", "agg-avg-01",
-    {"id": "agg-avg-02", "double_values": ["avg"]}, "agg-avg-03",
-    {"id": "agg-avg-distinct", "double_values": ["avg"]}
+    {"id": "agg-avg-02", "numeric_values": ["avg"]}, "agg-avg-03",
+    {"id": "agg-avg-distinct", "numeric_values": ["avg"]}
   ],
   "sparql11/grouping": ["group01", "group05", "group06"],
+  "sparql11/project-expression": [
+    "projexp01", "projexp02", "projexp03", {"id": "projexp04", "ordered": true},
+    "projexp05", "projexp06", "projexp07"
+  ],
   "sparql11/syntax-query": [
-    "test_10", "test_11", "test_12", "test_13", "test_14", "test_15", "test_16", "test_17",
-    "test_43", "test_44", "test_48", "test_55", "test_56", "test_57", "test_58", "test_59",
+    "test_1", "test_2", "test_3", "test_10", "test_11", "test_12", "test_13", "test_14", "test_15", "test_16", "test_17",
+    "test_43", "test_44", "test_45", "test_48", "test_55", "test_56", "test_57", "test_58", "test_59",
     "test_60", "test_61a", "test_62a", "test_group_by_values_scope_01", "test_group_by_values_scope_03"
   ]
 }

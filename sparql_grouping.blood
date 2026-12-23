@@ -22,12 +22,6 @@ priv struct Aggregate {
     distinct: bool,
 }
 
-@derive(Copy)
-priv struct AggregateAlias {
-    source: u64,
-    target: u64,
-}
-
 priv struct Grouping {
     keys: Vec<u64>,
     aggregates: Vec<Aggregate>,
@@ -88,21 +82,6 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
     slot
 }
 
-priv fn parse_aggregate_alias(mut p: Parser, text: str) -> (Column, AggregateAlias) fails { semantic.turtle.ParseError } {
-    let .Some(kind) = take_aggregate(mut p, text) else {
-        fail semantic.turtle.error(p.reader, text, "SELECT expressions support COUNT, SUM, AVG, MIN, or MAX with an AS alias")
-    }
-    let source = parse_aggregate_slot(mut p, text, kind)?
-    if !take_keyword(mut p, text, "AS") {
-        fail semantic.turtle.error(p.reader, text, "expected AS after aggregate")
-    }
-    let alias = variable(mut p, text)?
-    semantic.turtle.skip(mut p.reader, text)
-    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after aggregate alias") }
-    let target = alias.slot
-    (move alias, AggregateAlias { source, target })
-}
-
 priv fn group_keys(mut p: Parser, text: str) -> Vec<u64> fails { semantic.turtle.ParseError } {
     let keys: Vec<u64> = []
     if !take_keyword(mut p, text, "GROUP") { return move keys }
@@ -125,7 +104,7 @@ priv fn group_keys(mut p: Parser, text: str) -> Vec<u64> fails { semantic.turtle
 
 priv fn having_condition(p: Parser, text: str) -> bool {
     semantic.turtle.peek(p.reader, text) == '(' ||
-        semantic.turtle.query_keyword(p.reader, text, "BOUND") ||
+        builtin_call(p, text) ||
         semantic.turtle.query_keyword(p.reader, text, "COUNT") ||
         semantic.turtle.query_keyword(p.reader, text, "SUM") ||
         semantic.turtle.query_keyword(p.reader, text, "AVG") ||
@@ -137,7 +116,7 @@ priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semant
     let conditions: Vec<Expression> = []
     if !take_keyword(mut p, text, "HAVING") { return move conditions }
     if !having_condition(p, text) {
-        fail semantic.turtle.error(p.reader, text, "HAVING expects a parenthesized expression, BOUND, or an aggregate call")
+        fail semantic.turtle.error(p.reader, text, "HAVING expects a parenthesized expression or supported function call")
     }
     p.allow_aggregate = true
     while having_condition(p, text) { conditions.push(expression_primary(mut p, text, 0)?) }
@@ -145,46 +124,11 @@ priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semant
     move conditions
 }
 
-priv fn validate_grouped_select(p: Parser, text: str, keys: Vec<u64>, aggregate_aliases: Vec<AggregateAlias>, columns: Vec<Column>,
-order: Vec<SortKey>, trailing_values: Option<Values>) fails { semantic.turtle.ParseError } {
-    let available: Set<u64> = Set.new()
-    for key in keys { let _ = available.insert(key) }
-    if trailing_values is .Some(table) {
-        for slot in table.columns { let _ = available.insert(slot) }
-    }
-    let aliases: Set<u64> = Set.new()
-    for alias in aggregate_aliases {
-        if p.visible.contains(alias.target) || available.contains(alias.target) || !aliases.insert(alias.target) {
-            fail semantic.turtle.error(p.reader, text, "aggregate alias is already in scope")
-        }
-    }
-    let projected_aliases: Set<u64> = Set.new()
-    for column in columns {
-        if aliases.contains(column.slot) {
-            if !projected_aliases.insert(column.slot) {
-                fail semantic.turtle.error(p.reader, text, "aggregate alias ?${column.name} is projected more than once")
-            }
-        } else if !available.contains(column.slot) {
-            fail semantic.turtle.error(p.reader, text, "cannot project ungrouped variable ?${column.name}")
-        }
-    }
-    for slot in aliases.items_view() { let _ = available.insert(slot) }
-    for key in order {
-        let slots: Set<u64> = Set.new()
-        expression_slots(mut slots, key.expression)
-        for slot in slots.items_view() {
-            if !available.contains(slot) {
-                fail semantic.turtle.error(p.reader, text, "grouped ORDER BY requires group keys, aggregate aliases, or trailing VALUES variables")
-            }
-        }
-    }
-}
-
 priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
     match expression {
         .Term(.Variable(slot)) | .Bound(slot) => { let _ = slots.insert(slot) },
         .Term(.Constant(_)) => (),
-        .Not(inner) | .NumericSign { operand: inner, .. } => expression_slots(mut slots, inner),
+        .Not(inner) | .Datatype(inner) | .NumericSign { operand: inner, .. } => expression_slots(mut slots, inner),
         .Relational { left, right, .. } => {
             expression_slots(mut slots, left)
             expression_slots(mut slots, right)

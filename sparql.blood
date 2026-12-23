@@ -39,7 +39,7 @@ pub struct Query {
     modifiers: Modifiers,
     grouping: Option<Grouping>,
     having: Vec<Expression>,
-    aggregate_aliases: Vec<AggregateAlias>,
+    projections: Vec<Projection>,
     trailing_values: Option<Values>,
 }
 
@@ -333,9 +333,8 @@ priv fn order_key(mut p: Parser, text: str) -> SortKey fails { semantic.turtle.P
     let descending = take_keyword(mut p, text, "DESC")
     let directed = descending || take_keyword(mut p, text, "ASC")
     let next = semantic.turtle.peek(p.reader, text)
-    if (directed && next != '(') || (!directed && next != '(' && !is_variable(p, text) &&
-        !semantic.turtle.query_keyword(p.reader, text, "BOUND")) {
-        fail semantic.turtle.error(p.reader, text, "ORDER BY expects a variable, parenthesized expression, BOUND(...), ASC(...), or DESC(...)")
+    if (directed && next != '(') || (!directed && next != '(' && !is_variable(p, text) && !builtin_call(p, text)) {
+        fail semantic.turtle.error(p.reader, text, "ORDER BY expects a variable, parenthesized expression, or supported function call")
     }
     SortKey { expression: expression_primary(mut p, text, 0)?, descending }
 }
@@ -404,7 +403,7 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     let distinct = take_keyword(mut p, text, "DISTINCT")
     let wildcard = semantic.turtle.consume(mut p.reader, text, '*')
     let columns: Vec<Column> = []
-    let aggregate_aliases: Vec<AggregateAlias> = []
+    let projections: Vec<Projection> = []
     semantic.turtle.skip(mut p.reader, text)
     if !wildcard {
         while true {
@@ -412,15 +411,15 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
                 columns.push(variable(mut p, text)?)
                 semantic.turtle.skip(mut p.reader, text)
             } else if symbol(mut p, text, "(") {
-                let (column, alias) = parse_aggregate_alias(mut p, text)?
+                let (column, projection) = parse_projection(mut p, text)?
                 columns.push(move column)
-                aggregate_aliases.push(alias)
+                projections.push(move projection)
             } else {
                 break
             }
         }
         if columns.is_empty() {
-            fail semantic.turtle.error(p.reader, text, "SELECT expects variables, aggregate aliases, or '*'")
+            fail semantic.turtle.error(p.reader, text, "SELECT expects variables, (expression AS ?alias), or '*'")
         }
     }
     if semantic.turtle.query_keyword(p.reader, text, "FROM") {
@@ -448,14 +447,17 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     if p.steps > 256 {
         fail semantic.turtle.error(p.reader, text, "SPARQL query exceeds 256 graph matching steps")
     }
-    let grouping: Option<Grouping> = if keys.is_empty() && p.aggregates.is_empty() {
-        .None
-    } else {
+    let grouped = !keys.is_empty() || !p.aggregates.is_empty()
+    if grouped || !projections.is_empty() {
         if wildcard { fail semantic.turtle.error(p.reader, text, "SELECT * is not allowed in grouped queries") }
-        validate_grouped_select(p, text, keys, aggregate_aliases, columns, modifiers.order, trailing_values)?
+        validate_select(p, text, keys, projections, columns, modifiers.order, trailing_values, grouped)?
+    }
+    let grouping: Option<Grouping> = if grouped {
         .Some(Grouping {
             keys: move keys, aggregates: move p.aggregates, visible_slots: move visible_slots, sample_slots: move sample_slots,
         })
+    } else {
+        .None
     }
     if wildcard {
         let names = p.variables.keys_view()
@@ -467,6 +469,6 @@ pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError }
     Query {
         columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
-        aggregate_aliases: move aggregate_aliases, trailing_values: move trailing_values,
+        projections: move projections, trailing_values: move trailing_values,
     }
 }

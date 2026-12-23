@@ -429,6 +429,45 @@ test "SPARQL AVG shares division and uses the distinct input count" {
         "?g\t?avg\t?distinct\n1\t1.666666666666666666666666666666667\t2.0\n2\t2.5e0\t2.5e0\n3\t0\t0\n4\t\t\n5\t\t\n"
 }
 
+test "SPARQL SELECT expressions use aliases in order and retain rows with errors" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?id (?price / ?quantity AS ?unit) (?unit * 2 AS ?twice) (?later AS ?before) (1 AS ?later) {
+            VALUES (?id ?price ?quantity) { (<urn:b> 6 2) (<urn:a> 8 2) (<urn:c> 7 0) }
+            FILTER(!BOUND(?unit))
+        } ORDER BY DESC(?twice) ?id
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) ==
+        "?id\t?unit\t?twice\t?before\t?later\n<urn:a>\t4.0\t8.0\t\t1\n<urn:b>\t3.0\t6.0\t\t1\n<urn:c>\t\t\t\t1\n"
+}
+
+test "SPARQL grouped SELECT expressions combine aggregates and trailing VALUES after HAVING" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        SELECT ?g ((SUM(?v) + ?factor) / COUNT(*) AS ?score) (?score + 1 AS ?adjusted) {
+            VALUES (?g ?v) { (1 1) (1 3) (2 8) }
+        }
+        GROUP BY ?g
+        HAVING (!BOUND(?score) && !BOUND(?factor))
+        ORDER BY DESC(?adjusted)
+        VALUES (?g ?factor) { (1 2) (2 1) }
+        """,
+        "",
+    )?
+    assert tsv(select(query, dataset)) == "?g\t?score\t?adjusted\n2\t9.0\t10.0\n1\t3.0\t4.0\n"
+}
+
+test "SPARQL DATATYPE distinguishes plain and language-tagged strings" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse("SELECT (DATATYPE('text') AS ?plain) (DATATYPE('text'@en) AS ?tagged) {}", "")?
+    assert tsv(select(query, dataset)) ==
+        "?plain\t?tagged\n<http://www.w3.org/2001/XMLSchema#string>\t<http://www.w3.org/1999/02/22-rdf-syntax-ns#langString>\n"
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "ASK { ?s ?p ?o }",
@@ -455,6 +494,11 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT ?s (COUNT(*) AS ?s) { ?s ?p ?o } GROUP BY ?s",
         "SELECT (COUNT(*) AS ?n) (COUNT(?o) AS ?n) { ?s ?p ?o }",
         "SELECT (COUNT(*) AS ?n) {} VALUES ?n { 0 }",
+        "SELECT (1 AS ?n) (2 AS ?n) {}",
+        "SELECT (?n + 1 AS ?n) { VALUES ?n { 2 } }",
+        "SELECT (1 AS ?n) {} VALUES ?n { 2 }",
+        "SELECT (1 AS ?n) ?n {}",
+        "SELECT ?g (SUM(?v) + ?v AS ?n) { ?g ?p ?v } GROUP BY ?g",
         "SELECT (COUNT(?o + 1) AS ?n) { ?s ?p ?o }",
         "SELECT (COUNT(*) AS ?n) {} GROUP BY",
         "SELECT * { ?s ?p ?o } GROUP BY ?s",

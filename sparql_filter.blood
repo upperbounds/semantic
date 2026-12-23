@@ -3,6 +3,7 @@ namespace semantic.sparql
 priv enum Expression {
     Term(semantic.matching.Slot),
     Bound(u64),
+    Datatype(Expression),
     Not(Expression),
     All(Vec<Expression>),
     Any(Vec<Expression>),
@@ -44,6 +45,12 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
         if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after BOUND variable") }
         return .Bound(index)
     }
+    if take_keyword(mut p, text, "DATATYPE") {
+        if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after DATATYPE") }
+        let argument = expression_or(mut p, text, depth + 1)?
+        if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after DATATYPE argument") }
+        return .Datatype(move argument)
+    }
     if p.allow_aggregate && take_aggregate(mut p, text) is .Some(kind) {
         return .Term(.Variable(parse_aggregate_slot(mut p, text, kind)?))
     }
@@ -54,7 +61,7 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     } else {
         let id = semantic.turtle.read_iri(mut p.reader, text) catch {
             semantic.turtle.ParseError { .. } =>
-                fail semantic.turtle.error(p.reader, text, "unsupported expression operand; expected a variable, RDF constant, or BOUND"),
+                fail semantic.turtle.error(p.reader, text, "unsupported expression operand"),
         }
         iri(id)
     }
@@ -152,9 +159,13 @@ priv fn expression_or(mut p: Parser, text: str, depth: u64) -> Expression fails 
     .Any(move terms)
 }
 
+priv fn builtin_call(p: Parser, text: str) -> bool {
+    semantic.turtle.query_keyword(p.reader, text, "BOUND") || semantic.turtle.query_keyword(p.reader, text, "DATATYPE")
+}
+
 priv fn parse_filter(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
-    if semantic.turtle.peek(p.reader, text) != '(' && !semantic.turtle.query_keyword(p.reader, text, "BOUND") {
-        fail semantic.turtle.error(p.reader, text, "FILTER expects a parenthesized expression or BOUND(variable)")
+    if semantic.turtle.peek(p.reader, text) != '(' && !builtin_call(p, text) {
+        fail semantic.turtle.error(p.reader, text, "FILTER expects a parenthesized expression or supported function call")
     }
     expression_primary(mut p, text, 0)?
 }
@@ -355,6 +366,14 @@ priv fn evaluate_expression(expression: Expression, bindings: Vec<Option<semanti
     match expression {
         .Term(slot) => semantic.matching.bound(slot, bindings),
         .Bound(slot) => .Some(bool_term(bindings[slot].is_some())),
+        .Datatype(argument) => {
+            let .Some(.Value(literal)) = evaluate_expression(argument, bindings) else { return .None }
+            let datatype = match literal.kind {
+                .Datatype(id) => id.clone(),
+                .Language(_) => "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString",
+            }
+            .Some(.Resource(.Iri(move datatype)))
+        },
         .Not(term) => {
             let .Some(value) = truth(evaluate_expression(term, bindings)) else { return .None }
             .Some(bool_term(!value))
