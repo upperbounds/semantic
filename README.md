@@ -1,0 +1,163 @@
+# semantic
+
+An experimental RDF and Notation3 toolkit written in [Blood](https://github.com/anomalyco/blood). It provides both a command-line program and reusable Blood modules for parsing, serializing, merging, comparing, querying, and reasoning over semantic-web data.
+
+## Features
+
+- **RDF data model:** triples, literals, blank nodes, default graphs, and named graphs.
+- **RDF formats:** N-Triples, N-Quads, Turtle, TriG, and expanded JSON-LD.
+- **Notation3:** parsing and serialization of formulas, collections, quick variables, path expressions, and implications.
+- **Dataset operations:** merge independent blank-node scopes, remove duplicate quads, and compare datasets up to blank-node isomorphism.
+- **SPARQL:** evaluate a focused `SELECT` subset over local datasets and write SPARQL TSV results.
+- **Forward inference:** derive facts from range-restricted N3 rules, with optional derivation explanations.
+- **Conformance tooling:** runners for pinned W3C N3 syntax and JSON-LD `toRdf` suites.
+
+## Requirements
+
+- A [Blood toolchain](https://github.com/anomalyco/blood) and its native build prerequisites, including Clang 16 or newer.
+- Python 3 and Git for the optional W3C conformance runners. They also need network access unless given local suite checkouts.
+
+Blood is pre-alpha and does not promise backward compatibility before 1.0; a different compiler version may require source changes.
+
+## Build
+
+```sh
+blood build semantic.main -o semantic
+./semantic --help
+```
+
+The package has no external Blood dependencies.
+
+## Command-line usage
+
+```text
+semantic validate [--base IRI] FILE
+semantic convert --to FORMAT [--base IRI] FILE
+semantic merge --to FORMAT FILE [FILE ...]
+semantic compare LEFT RIGHT
+semantic infer [--explain] [--base IRI] FILE.n3
+semantic query DATASET QUERY.rq
+```
+
+For example:
+
+```sh
+# Check that a document parses.
+./semantic validate data.ttl
+
+# Convert a dataset, preserving its named graphs.
+./semantic convert --to nquads data.trig > data.nq
+
+# Merge files without accidentally identifying their blank nodes.
+./semantic merge --to trig first.ttl second.ttl > merged.trig
+
+# Compare datasets as RDF, ignoring blank-node labels.
+./semantic compare expected.nq actual.nq
+
+# Evaluate a local SPARQL SELECT query.
+./semantic query data.trig query.rq
+
+# Print only newly derived N3 facts, or explain their derivations.
+./semantic infer rules.n3
+./semantic infer --explain rules.n3
+```
+
+### Formats
+
+Input format is selected by filename extension:
+
+| Extension | Input format |
+| --- | --- |
+| `.ttl` | Turtle |
+| `.trig` | TriG |
+| `.jsonld` | JSON-LD |
+| `.n3` | Notation3 |
+| `.nq` | N-Quads |
+| Anything else | N-Triples |
+
+Output formats accepted by `--to` are `turtle` (or `ttl`), `trig`, `jsonld`, `n3`, `nquads`, and `ntriples`. Serializers emit expanded forms with explicit identifiers and datatypes rather than choosing prefixes or compacting output.
+
+Turtle, TriG, JSON-LD, and N3 inputs use the file's IRI as their default base. Pass `--base IRI` to override it. Other input formats do not accept `--base`.
+
+Named graphs can be written as TriG, JSON-LD, or N-Quads. Conversion to Turtle, N-Triples, or N3 is rejected when the dataset contains named graphs. N-Quads also cannot represent an empty named graph.
+
+`compare` prints `equal` or `different`. Its exit status is `0` for equal datasets, `1` for different datasets, and `2` on an error.
+
+## SPARQL support
+
+The query engine supports:
+
+- `SELECT` with explicit variable projections or `*`
+- `DISTINCT`
+- `PREFIX` and `BASE` declarations
+- Basic graph patterns and joins
+- Named `GRAPH` groups and graph-name variables
+- Turtle-style abbreviations such as `a`, `;`, and `,`
+- SPARQL TSV output, including empty fields for unbound variables
+
+For example:
+
+```sparql
+PREFIX ex: <https://example.com/>
+
+SELECT ?name WHERE {
+  ?person ex:name ?name .
+}
+```
+
+This is intentionally not a complete SPARQL implementation. It currently excludes `FILTER`, `OPTIONAL`, `UNION`, `MINUS`, `BIND`, `VALUES`, `SERVICE`, property paths, `FROM`, solution modifiers such as `ORDER BY`, and non-`SELECT` query forms. Supply the dataset as a local file rather than through the query.
+
+## N3 inference
+
+Inference handles forward `=>` rules whose conclusion variables all occur in their premises. It performs semi-naive forward chaining and uses only terms already present in the document.
+
+```n3
+@prefix : <urn:ex:> .
+
+:alice a :Person .
+{ ?x a :Person } => { ?x a :Agent } .
+```
+
+Running `semantic infer` prints newly derived facts without repeating asserted input. Running it with `--explain` also reports the rules, asserted premises, inferred premises, and variable bindings used for the first derivation found for each fact.
+
+Inference does not currently evaluate N3 built-ins, nested or backward rules, collections, quoted facts, or fresh blank nodes in conclusions.
+
+## Library layout
+
+The CLI is a thin wrapper around modules that can also be used directly from Blood:
+
+| File | Purpose |
+| --- | --- |
+| `rdf.blood` | RDF triple and dataset types |
+| `iri.blood` | Absolute-IRI checks and reference resolution |
+| `ntriples.blood`, `nquads.blood` | Line-oriented RDF parsing and serialization |
+| `turtle.blood`, `trig.blood` | Turtle-family reader and dataset serialization |
+| `jsonld.blood`, `jsonld_context.blood` | JSON-LD expansion, contexts, and expanded output |
+| `n3.blood` | N3 document model, parser, serializer, and RDF projection |
+| `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
+| `sparql.blood`, `sparql_eval.blood`, `matching.blood` | SPARQL parsing, graph matching, evaluation, and TSV output |
+| `reasoner.blood` | Forward N3 inference and explanations |
+| `main.blood` | Command-line interface |
+
+Use `blood map --docs` for public signatures and documentation, or `blood show --docs SYMBOL` for a particular definition.
+
+## Development and tests
+
+```sh
+blood test
+blood check
+blood lint
+```
+
+Run the pinned W3C suites against a built executable:
+
+```sh
+python3 tests/n3_conformance.py --binary ./semantic
+python3 tests/jsonld_conformance.py --binary ./semantic
+```
+
+Each runner fetches its pinned suite into a temporary directory unless `--suite PATH` supplies a checkout at the required revision. Use `--jobs N` to change parallelism. Known JSON-LD exclusions and gaps are recorded explicitly in `tests/jsonld_cases.json`; these runners are regression checks, not a claim of complete W3C conformance.
+
+## Current scope
+
+The project is experimental. In particular, JSON-LD support is limited to expanded documents and a subset of JSON-LD 1.1 with inline contexts. Remote contexts and features including `@reverse`, `@nest`, `@direction`, protected contexts, and several container modes are not implemented. N3-to-RDF conversion rejects variables, quoted formulas, literal subjects, non-IRI predicates, and other constructs that have no RDF dataset representation.
