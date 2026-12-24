@@ -4,7 +4,9 @@
 import argparse
 from collections import Counter
 from ctypes import c_float
+import csv
 from decimal import Decimal
+from io import StringIO
 import json
 from pathlib import Path
 import re
@@ -91,6 +93,28 @@ def parse_tsv(text):
     return columns, solutions
 
 
+def parse_csv(source):
+    columns, *rows = csv.reader(source, strict=True)
+    solutions = []
+    for row in rows:
+        if len(row) != len(columns):
+            raise ValueError(f"invalid CSV row: {row!r}")
+        solutions.append({
+            name: rdf.BNode(value[2:]) if value.startswith("_:") else rdf.Literal(value)
+            for name, value in zip(columns, row) if value
+        })
+    return columns, solutions
+
+
+def csv_peer(result):
+    columns, rows = result
+    return columns, [
+        {name: value if isinstance(value, rdf.BNode) else rdf.Literal(str(value))
+         for name, value in row.items() if str(value) or isinstance(value, rdf.BNode)}
+        for row in rows
+    ]
+
+
 def numeric_lexical(lexical, datatype):
     if datatype == rdf.XSD.integer:
         return str(int(lexical))
@@ -161,6 +185,7 @@ def write_dataset(path, dataset):
 
 def check_case(
     binary, manifest, case, suite, base, workspace, compare_rdflib, ordered=False, numeric_values=(), graph_result=False,
+    result_format=None,
 ):
     action = manifest.value(case, MF.action)
     types = set(manifest.objects(case, rdf.RDF.type))
@@ -178,7 +203,8 @@ def check_case(
     query_path, data_path = workspace / "query.rq", workspace / "data.trig"
     query_path.write_text(query, encoding="utf-8")
     write_dataset(data_path, dataset)
-    result = command(binary, "query", data_path, query_path)
+    flags = ("--format", result_format) if result_format else ()
+    result = command(binary, "query", *flags, data_path, query_path)
     if negative_syntax:
         if result.returncode == 1 and not result.stdout and result.stderr:
             return "passed", None
@@ -193,6 +219,10 @@ def check_case(
     if graph_result:
         expected = rdf.Graph().parse(result_path, publicID=result_url)
         indexed = False
+    elif result_format == "csv":
+        with result_path.open(encoding="utf-8", newline="") as source:
+            expected = parse_csv(source)
+        indexed = False
     else:
         expected, indexed = expected_result(result_path, result_url)
     ordered = ordered or indexed
@@ -202,13 +232,25 @@ def check_case(
         if not isomorphic(actual, expected):
             return "failed", "CONSTRUCT graph did not match the W3C expected graph"
     elif isinstance(expected, bool):
-        if result.stdout != ("true\n" if expected else "false\n"):
+        if result_format == "json":
+            actual = json.loads(result.stdout)
+            if actual != {"head": {}, "boolean": expected} or type(actual["boolean"]) is not bool:
+                return "failed", "ASK JSON did not match the W3C expected boolean"
+        elif result.stdout != ("true\n" if expected else "false\n"):
             return "failed", "ASK did not match the W3C expected boolean"
         actual = expected
     else:
-        actual = result_graph(parse_tsv(result.stdout), ordered, numeric_values, lax)
+        if result_format == "csv":
+            bindings = parse_csv(StringIO(result.stdout, newline=""))
+        elif result_format == "json":
+            bindings = from_result(Result.parse(StringIO(result.stdout), format="json"))
+        else:
+            bindings = parse_tsv(result.stdout)
+        if result_format and bindings[0] != expected[0]:
+            return "failed", f"{result_format.upper()} column names or order differed from the W3C result"
+        actual = result_graph(bindings, ordered, numeric_values, lax)
         if not isomorphic(actual, result_graph(expected, ordered, numeric_values, lax)):
-            return "failed", "TSV did not match W3C expected bindings"
+            return "failed", f"{(result_format or 'tsv').upper()} did not match W3C expected bindings"
     if not compare_rdflib:
         return "passed", None
     # RDFLib raises plain Exception for some unsupported paths.
@@ -225,7 +267,8 @@ def check_case(
     elif isinstance(peer, bool) or any(not isinstance(value, (rdf.URIRef, rdf.BNode, rdf.Literal))
                                       for row in peer[1] for value in row.values()):
         return "peer difference", "RDFLib did not return RDF bindings"
-    elif not isomorphic(actual, result_graph(peer, ordered, numeric_values, lax)):
+    elif not isomorphic(actual, result_graph(csv_peer(peer) if result_format == "csv" else peer,
+                                            ordered, numeric_values, lax)):
         return "peer difference", "RDFLib differed from the W3C result"
     return "passed", None
 
@@ -260,12 +303,12 @@ def main():
                     status, detail = check_case(
                         binary, manifest, cases[case_id], suite, base, workspace, args.compare_rdflib,
                         ordered=options.get("ordered", False), numeric_values=options.get("numeric_values", ()),
-                        graph_result=options.get("graph_result", False),
+                         graph_result=options.get("graph_result", False), result_format=options.get("format"),
                     )
                     counts[status] += 1
                     if detail:
                         print(f"{status}: {folder}/{case_id}: {detail}")
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, csv.Error, subprocess.SubprocessError) as error:
         parser.exit(1, f"SPARQL conformance: {error}\n")
     print(f"W3C SPARQL {SUITE_REVISION[:12]}: {counts['passed'] + counts['peer difference']} passed, "
           f"{counts['failed']} regressions, {counts['peer difference']} RDFLib differences")

@@ -8,7 +8,7 @@ An experimental RDF and Notation3 toolkit written in [Blood](https://github.com/
 - **RDF formats:** N-Triples, N-Quads, Turtle, TriG, and expanded JSON-LD.
 - **Notation3:** parsing and serialization of formulas, collections, quick variables, path expressions, and implications.
 - **Dataset operations:** merge independent blank-node scopes, remove duplicate quads, and compare datasets up to blank-node isomorphism.
-- **SPARQL:** evaluate a focused `SELECT` subset over local datasets and write SPARQL TSV results.
+- **SPARQL:** run read-only queries over local RDF datasets and export results as TSV, JSON, CSV, or Turtle, depending on the query form.
 - **Forward inference:** derive facts from range-restricted N3 rules, with optional derivation explanations.
 - **Conformance tooling:** runners for pinned W3C N3 syntax, JSON-LD `toRdf`, and SPARQL suites.
 
@@ -36,7 +36,7 @@ semantic convert --to FORMAT [--base IRI] FILE
 semantic merge --to FORMAT FILE [FILE ...]
 semantic compare LEFT RIGHT
 semantic infer [--explain] [--base IRI] FILE.n3
-semantic query DATASET QUERY.rq
+semantic query [--format tsv|json|csv] DATASET QUERY.rq
 ```
 
 For example:
@@ -56,6 +56,7 @@ For example:
 
 # Evaluate a local SPARQL SELECT query.
 ./semantic query data.trig query.rq
+./semantic query --format json data.trig query.rq
 
 # Print only newly derived N3 facts, or explain their derivations.
 ./semantic infer rules.n3
@@ -88,7 +89,7 @@ Named graphs can be written as TriG, JSON-LD, or N-Quads. Conversion to Turtle, 
 The query engine supports:
 
 - `SELECT` with variables, computed columns `(expression AS ?alias)`, or `*`
-- `ASK` for a boolean answer, printed as `true` or `false`
+- `ASK` for a boolean answer
 - `CONSTRUCT { ... } WHERE { ... }` and the `CONSTRUCT WHERE { ... }` shorthand to write a new RDF graph as Turtle
 - `DESCRIBE` to inspect IRIs or resources selected by query variables, returning Turtle
 - Nested `SELECT` queries, with their own projection, sorting, and pagination
@@ -118,7 +119,14 @@ The query engine supports:
 - `ORDER BY` with multiple keys, `ASC`/`DESC`, and basic expressions
 - `LIMIT` and `OFFSET` in either order
 - Turtle-style abbreviations such as `a`, `;`, and `,`
-- SPARQL TSV output, including empty fields for unbound variables
+
+### Query output
+
+By default, `SELECT` writes TSV, `ASK` prints `true` or `false`, and `CONSTRUCT` and `DESCRIBE` write Turtle.
+
+Use `--format json` for W3C SPARQL Results JSON from `SELECT` or `ASK`. JSON preserves RDF term kinds, lexical forms, datatypes, and language tags. Unbound variables are omitted from each row; a bound empty string is still present.
+
+Use `--format csv` for `SELECT` results with an unprefixed header and CRLF record endings. CSV uses bare IRIs and literal text, drops datatype and language information, and represents both unbound variables and empty strings as empty fields. `--format tsv` explicitly selects the default `SELECT` format. For graph queries, omit `--format`.
 
 For example:
 
@@ -257,7 +265,7 @@ The CLI is a thin wrapper around modules that can also be used directly from Blo
 | `jsonld.blood`, `jsonld_context.blood` | JSON-LD expansion, contexts, and expanded output |
 | `n3.blood` | N3 document model, parser, serializer, and RDF projection |
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
-| `sparql*.blood`, `matching.blood` | SPARQL parsing, graph matching, filtering, ordering, and TSV output |
+| `sparql*.blood`, `matching.blood` | SPARQL parsing, graph matching, filtering, ordering, and result formats |
 | `reasoner.blood` | Forward N3 inference and explanations |
 | `main.blood` | Command-line interface |
 

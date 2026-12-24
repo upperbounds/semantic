@@ -44,6 +44,51 @@ test "SPARQL SELECT joins triple patterns and projects TSV in query order" {
     assert tsv(results) == "?name\t?who\n\"Bea\\tB\"\t<urn:ex:a>\n\"Céline\"@fr\t<urn:ex:a>\n"
 }
 
+test "SPARQL JSON results preserve RDF terms and CSV results preserve field text" {
+    let result = Result {
+        columns: ["iri", "blank", "message", "number", "empty", "missing"],
+        rows: [[
+            .Some(.Resource(.Iri("urn:sample:é"))),
+            .Some(.Resource(.Blank("b0"))),
+            .Some(.Value(semantic.rdf.Literal { lexical: "a,\"b\"\r\né\rend", kind: .Language("fr") })),
+            .Some(.Value(semantic.rdf.Literal { lexical: "+007", kind: .Datatype("${XSD}integer") })),
+            .Some(string_term("")),
+            .None,
+        ]],
+    }
+    assert csv(result) == "iri,blank,message,number,empty,missing\r\nurn:sample:é,_:b0,\"a,\"\"b\"\"\r\né\rend\",+007,,\r\n"
+    let document = std.json.Value.parse(json(result))?
+    let vars = document.get("head")?.get("vars")?
+    assert vars.len() == 6 && vars.at(0)?.as_str() == .Some("iri") && vars.at(5)?.as_str() == .Some("missing")
+    let bindings = document.get("results")?.get("bindings")?
+    assert bindings.len() == 1
+    let row = bindings.at(0)?
+    assert row.get("iri")?.get("type")?.as_str() == .Some("uri")
+    assert row.get("iri")?.get("value")?.as_str() == .Some("urn:sample:é")
+    assert row.get("blank")?.get("type")?.as_str() == .Some("bnode")
+    assert row.get("blank")?.get("value")?.as_str() == .Some("b0")
+    assert row.get("message")?.get("xml:lang")?.as_str() == .Some("fr")
+    assert row.get("message")?.get("value")?.as_str() == .Some("a,\"b\"\r\né\rend")
+    assert row.get("number")?.get("datatype")?.as_str() == .Some("${XSD}integer")
+    assert row.get("number")?.get("value")?.as_str() == .Some("+007")
+    assert row.get("empty")?.get("value")?.as_str() == .Some("")
+    assert row.get_view("missing").is_none()
+}
+
+test "SPARQL results distinguish empty result sets from empty solutions" {
+    let dataset = semantic.trig.parse("", "")?
+    let empty = select_fixed(parse("SELECT ?none {} LIMIT 0", "")?, dataset)?
+    let unbound = select_fixed(parse("SELECT ?none {} VALUES ?x { 1 1 }", "")?, dataset)?
+    assert json(empty) == "{\"head\":{\"vars\":[\"none\"]},\"results\":{\"bindings\":[]}}\n"
+    assert json(unbound) == "{\"head\":{\"vars\":[\"none\"]},\"results\":{\"bindings\":[{},{}]}}\n"
+    assert csv(empty) == "none\r\n"
+    assert csv(unbound) == "none\r\n\"\"\r\n\"\"\r\n"
+    let blank = select_fixed(parse("SELECT ('' AS ?none) {}", "")?, dataset)?
+    assert csv(blank) == "none\r\n\"\"\r\n"
+    assert ask_json(true) == "{\"head\":{},\"boolean\":true}\n"
+    assert ask_json(false) == "{\"head\":{},\"boolean\":false}\n"
+}
+
 test "SPARQL separates the default graph and joins named graph names" {
     let dataset = semantic.trig.parse("@prefix : <urn:ex:> . :g :enabled true . :g { :s :p :o } :empty {} :other { :s :p :q }", "")?
     let query = parse("PREFIX : <urn:ex:> SELECT * { ?g :enabled true GRAPH ?g { ?s :p ?o } }", "")?

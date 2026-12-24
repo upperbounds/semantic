@@ -1,6 +1,14 @@
 namespace semantic
 
-priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n       semantic infer [--explain] [--base IRI] FILE.n3\n       semantic query DATASET QUERY.rq\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\nInfer writes newly derived facts as N3, or a derivation report with --explain.\nQuery writes TSV for SELECT, true/false for ASK, and Turtle for CONSTRUCT and DESCRIBE.\n"
+priv const USAGE: str = "usage: semantic validate [--base IRI] FILE\n       semantic convert --to FORMAT [--base IRI] FILE\n       semantic merge --to FORMAT FILE [FILE ...]\n       semantic compare LEFT RIGHT\n       semantic infer [--explain] [--base IRI] FILE.n3\n       semantic query [--format tsv|json|csv] DATASET QUERY.rq\n\nFormats: turtle (.ttl), trig (.trig), jsonld (.jsonld), n3 (.n3), nquads (.nq), ntriples (otherwise).\nCompare exits 0 for equal RDF datasets, 1 for different datasets, and 2 on error.\nInfer writes newly derived facts as N3, or a derivation report with --explain.\nQuery defaults to TSV for SELECT, true/false for ASK, and Turtle for CONSTRUCT and DESCRIBE.\nJSON supports SELECT and ASK; TSV and CSV support SELECT.\n"
+
+@derive(Copy, Eq)
+priv enum QueryFormat {
+    Default,
+    Tsv,
+    Json,
+    Csv,
+}
 
 priv fn file_base(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let absolute = std.sys.Fs.resolve(path)?
@@ -203,15 +211,26 @@ priv fn infer_file(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn query_file(data_path: str, query_path: str) -> u8
+priv fn query_file(data_path: str, query_path: str, format: QueryFormat) -> u8
 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     try {
         let text = std.sys.Fs.read_text(query_path)?
         let query = semantic.sparql.parse(text, file_base(query_path)?)?
+        if format != .Default {
+            if semantic.sparql.is_construct(query) || semantic.sparql.is_describe(query) {
+                std.sys.Stdio.eprintln("$query_path: --format is only supported for SELECT and ASK results")
+                return 1
+            }
+            if query.is_ask && format != .Json {
+                std.sys.Stdio.eprintln("$query_path: ASK supports --format json; omit --format for plain true/false")
+                return 1
+            }
+        }
         let .Some(dataset) = read_dataset(data_path, .None) else { return 1 }
         if query.is_ask {
             let answer = semantic.sparql.ask(query, dataset)?
-            std.sys.Stdio.write_out(if answer { "true\n" } else { "false\n" })?
+            let output = if format == .Json { semantic.sparql.ask_json(answer) } else if answer { "true\n" } else { "false\n" }
+            std.sys.Stdio.write_out(output)?
         } else if semantic.sparql.is_construct(query) {
             let graph = semantic.sparql.construct(query, dataset)?
             std.sys.Stdio.write_out(semantic.turtle.serialize(graph))?
@@ -220,7 +239,12 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
             std.sys.Stdio.write_out(semantic.turtle.serialize(graph))?
         } else {
             let result = semantic.sparql.select(query, dataset)?
-            std.sys.Stdio.write_out(semantic.sparql.tsv(result))?
+            let output = match format {
+                .Default | .Tsv => semantic.sparql.tsv(result),
+                .Json => semantic.sparql.json(result),
+                .Csv => semantic.sparql.csv(result),
+            }
+            std.sys.Stdio.write_out(output)?
         }
         0
     } catch {
@@ -253,7 +277,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     }
     if args.len() >= 2 && args[0] == "validate" { return validate_or_convert(args, false) }
     if args.len() >= 1 && args[0] == "infer" { return infer_file(args) }
-    if args.len() == 3 && args[0] == "query" { return query_file(args[1], args[2]) }
+    if args.len() == 3 && args[0] == "query" && args[1] != "--format" {
+        return query_file(args[1], args[2], .Default)
+    }
+    if args.len() == 5 && args[0] == "query" && args[1] == "--format" {
+        let format: QueryFormat = match args[2] {
+            "tsv" => .Tsv,
+            "json" => .Json,
+            "csv" => .Csv,
+            _ => {
+                std.sys.Stdio.eprintln("unknown query format '${args[2]}'; expected tsv, json, or csv")
+                return 2
+            },
+        }
+        return query_file(args[3], args[4], format)
+    }
     if args.len() >= 4 && args[1] == "--to" && valid_target(args[2]) {
         if args[0] == "convert" { return validate_or_convert(args, true) }
         if args[0] == "merge" {

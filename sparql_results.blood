@@ -1,0 +1,104 @@
+namespace semantic.sparql
+
+priv fn write_json_binding(mut writer: std.json.Writer, name: str, value: semantic.rdf.Object) {
+    writer.field_object(name) { mut binding =>
+        match value {
+            .Resource(.Iri(iri)) => {
+                binding.field_str("type", "uri")
+                binding.field_str("value", iri)
+            },
+            .Resource(.Blank(label)) => {
+                binding.field_str("type", "bnode")
+                binding.field_str("value", label)
+            },
+            .Value(literal) => {
+                binding.field_str("type", "literal")
+                binding.field_str("value", literal.lexical)
+                match literal.kind {
+                    .Language(tag) => binding.field_str("xml:lang", tag),
+                    .Datatype(iri) => if iri != semantic.rdf.STRING { binding.field_str("datatype", iri) },
+                }
+            },
+        }
+    }
+}
+
+/// Encodes SELECT results as W3C SPARQL Results JSON.
+pub fn json(result: Result) -> str {
+    // JSON bindings are keyed by name, even when SELECT projects a variable twice.
+    let seen: Set<str> = Set.new()
+    let columns: Vec<u64> = []
+    for i in 0..result.columns.len() {
+        if seen.insert(result.columns[i].clone()) { columns.push(i) }
+    }
+    let writer = std.json.Writer.new()
+    writer.object { mut document =>
+        document.field_object("head") { mut head =>
+            head.field_array("vars") { mut vars =>
+                for i in columns { vars.str(result.columns[i]) }
+            }
+        }
+        document.field_object("results") { mut results =>
+            results.field_array("bindings") { mut bindings =>
+                for row in result.rows {
+                    bindings.object { mut object =>
+                        for i in columns {
+                            if row[i] is .Some(value) {
+                                write_json_binding(mut object, result.columns[i], value)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    writer.newline()
+    std.json.Writer.finish(move writer)
+}
+
+/// Encodes an ASK result as W3C SPARQL Results JSON.
+pub fn ask_json(answer: bool) -> str {
+    let writer = std.json.Writer.new()
+    writer.object { mut document =>
+        document.field_object("head") { mut _head => () }
+        document.field_bool("boolean", answer)
+    }
+    writer.newline()
+    std.json.Writer.finish(move writer)
+}
+
+priv fn write_csv_field(mut out: str, text: str) {
+    if text.contains(",") || text.contains("\"") || text.contains("\r") || text.contains("\n") {
+        out.push("\"")
+        out.push(text.replace("\"", "\"\""))
+        out.push("\"")
+    } else {
+        out.push(text)
+    }
+}
+
+/// Encodes SELECT results as SPARQL CSV, which omits datatype and language metadata.
+pub fn csv(result: Result) -> str {
+    let out = ""
+    for i in 0..result.columns.len() {
+        if i > 0 { out.push(",") }
+        write_csv_field(mut out, result.columns[i])
+    }
+    out.push("\r\n")
+    for row in result.rows {
+        let start = out.len()
+        for i in 0..row.len() {
+            if i > 0 { out.push(",") }
+            match row[i] {
+                .Some(.Resource(.Iri(iri))) => write_csv_field(mut out, iri),
+                .Some(.Resource(.Blank(label))) => write_csv_field(mut out, "_:$label"),
+                .Some(.Value(literal)) => write_csv_field(mut out, literal.lexical),
+                .None => (),
+            }
+        }
+        // Keep a one-column empty record from being skipped as a blank line.
+        if row.len() == 1 && out.len() == start { out.push("\"\"") }
+        out.push("\r\n")
+    }
+    move out
+}

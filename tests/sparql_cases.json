@@ -112,6 +112,18 @@
     "agg-groupconcat-06", "agg-groupconcat-distinct", "agg-sample-01", "agg-sample-distinct"
   ],
   "sparql11/grouping": ["group01", "group03", "group04", "group05", "group06"],
+  "sparql11/json-res": [
+    {"id": "jsonres01", "format": "json", "ordered": true},
+    {"id": "jsonres02", "format": "json", "ordered": true},
+    {"id": "jsonres03", "format": "json"},
+    {"id": "jsonres04", "format": "json"}
+  ],
+  "sparql11/csv-tsv-res": [
+    {"id": "csv01", "format": "csv", "ordered": true},
+    {"id": "csv02", "format": "csv", "ordered": true},
+    {"id": "csv03", "format": "csv", "ordered": true},
+    {"id": "csv04", "format": "csv", "ordered": true}
+  ],
   "sparql11/functions": [
     "in01", "in02", "notin01", "notin02", "isnumeric01",
     "if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty",
