@@ -328,6 +328,28 @@ Engine source `082116b`, built with `blood build` on an AMD Ryzen 7 255 running 
 
 The selective join had the largest increase in elapsed time across these sizes. These measurements are a reference for comparison on the same machine, rather than pass/fail thresholds.
 
+#### More path starts and small result pages
+
+These opt-in workloads compare the original queries with a path seeded by up to 16 bound starting nodes and the same grouped sort with `LIMIT 10`:
+
+```sh
+python3 tests/sparql_benchmark.py --sizes 1000 4000 10000 --repeats 5 \
+  --workload property-path --workload property-path-many-starts
+python3 tests/sparql_benchmark.py --sizes 10000 50000 100000 --repeats 5 \
+  --workload grouped-sort --workload grouped-sort-limit
+```
+
+On the same machine, with engine source `eeebf55`, one warmup, and five timed runs:
+
+| Resources | Workload | Rows | Median time (ms) | Max peak RSS (MiB) |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | Property path | 9,999 | 39.38 | 49.19 |
+| 10,000 | Property path, 16 starts | 159,864 | 109.44 | 137.13 |
+| 100,000 | Grouped sort | 12,500 | 358.37 | 256.76 |
+| 100,000 | Grouped sort, limit 10 | 10 | 363.47 | 256.71 |
+
+In separate paired runs, adding `LIMIT 10` to the 16-start path still took 70.66 ms and 72.88 MiB: the evaluator builds the intermediate path solutions before applying the limit. Removing `ORDER BY` from the grouped query with `LIMIT 10` changed median time from 354.24 to 349.54 ms, with essentially unchanged peak RSS. On this workload the full sort is a small share of end-to-end cost.
+
 ### Real-world datasets
 
 `tests/realworld_conformance.py` checks public datasets whose publishers release the same data in several serializations: Schema.org, Wikidata entities, and W3C namespace documents. It parses every file, then compares each one with the first file in its dataset, so the publisher's other formats serve as the expected output.

@@ -15,6 +15,16 @@ from tempfile import TemporaryDirectory
 
 PROJECT = Path(__file__).resolve().parent.parent
 PREFIX = "PREFIX b: <urn:bench:>\n"
+DEFAULT_WORKLOADS = ("selective-join", "property-path", "grouped-sort")
+PATH_STARTS = 16
+GROUP_LIMIT = 10
+GROUPED_SORT = PREFIX + """\
+SELECT ?group (SUM(?value) AS ?total) WHERE {
+  ?group b:sample ?value .
+}
+GROUP BY ?group
+ORDER BY DESC(?total) ?group
+"""
 QUERIES = {
     "selective-join": PREFIX + """\
 SELECT ?item ?group ?value WHERE {
@@ -26,18 +36,21 @@ SELECT ?item ?group ?value WHERE {
     "property-path": PREFIX + """\
 SELECT ?item WHERE { b:item0 b:next+ ?item }
 """,
-    "grouped-sort": PREFIX + """\
-SELECT ?group (SUM(?value) AS ?total) WHERE {
-  ?group b:sample ?value .
-}
-GROUP BY ?group
-ORDER BY DESC(?total) ?group
+    "property-path-many-starts": PREFIX + f"""\
+SELECT ?start ?item WHERE {{
+  VALUES ?start {{ {" ".join(f"b:item{i}" for i in range(PATH_STARTS))} }}
+  ?start b:next+ ?item .
+}}
 """,
+    "grouped-sort": GROUPED_SORT,
+    "grouped-sort-limit": GROUPED_SORT + f"LIMIT {GROUP_LIMIT}\n",
 }
 HEADERS = {
     "selective-join": "?item\t?group\t?value",
     "property-path": "?item",
+    "property-path-many-starts": "?start\t?item",
     "grouped-sort": "?group\t?total",
+    "grouped-sort-limit": "?group\t?total",
 }
 
 
@@ -78,10 +91,18 @@ def expected_rows(workload, size):
         return {f"<urn:bench:item{i}>\t{i % groups}\t{item_value(i)}" for i in range(0, size, 16)}
     if workload == "property-path":
         return {f"<urn:bench:item{i}>" for i in range(1, size)}
+    if workload == "property-path-many-starts":
+        return {
+            f"<urn:bench:item{start}>\t<urn:bench:item{end}>"
+            for start in range(min(PATH_STARTS, size))
+            for end in range(start + 1, size)
+        }
     totals = [0] * groups
     for i in range(size):
         totals[i % groups] += item_value(i)
     order = sorted(range(groups), key=lambda g: (-totals[g], f"urn:bench:bucket{g}"))
+    if workload == "grouped-sort-limit":
+        order = order[:GROUP_LIMIT]
     return [f"<urn:bench:bucket{g}>\t{totals[g]}" for g in order]
 
 
@@ -100,7 +121,7 @@ def verify(output, workload, expected):
     with output.open(encoding="utf-8") as source:
         header = source.readline().removesuffix("\n")
         rows = [line.removesuffix("\n") for line in source]
-    values = rows if workload == "grouped-sort" else set(rows)
+    values = set(rows) if isinstance(expected, set) else rows
     if header != HEADERS[workload] or len(rows) != len(expected) or values != expected:
         raise ValueError(f"{workload}: unexpected TSV output ({len(rows)} rows, expected {len(expected)})")
 
@@ -122,7 +143,8 @@ def main():
     parser.add_argument("--binary", type=Path, default=PROJECT / "semantic", help="built semantic executable")
     parser.add_argument("--sizes", type=integer_at_least(1), nargs="+", default=[1000, 4000, 10000],
                         help="dataset sizes in resource count (default: 1000 4000 10000)")
-    parser.add_argument("--workload", choices=QUERIES, action="append", help="workload to run; repeat or omit for all")
+    parser.add_argument("--workload", choices=QUERIES, action="append",
+                        help="workload to run; repeat to compare, or omit for the three original workloads")
     parser.add_argument("--warmups", type=integer_at_least(0), default=1)
     parser.add_argument("--repeats", type=integer_at_least(1), default=3)
     parser.add_argument("--json", action="store_true", help="emit metadata and individual samples as JSON")
@@ -132,7 +154,7 @@ def main():
     binary = args.binary.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error(f"{binary} is not an executable; run blood build or pass --binary")
-    workloads = list(dict.fromkeys(args.workload or QUERIES))
+    workloads = list(dict.fromkeys(args.workload or DEFAULT_WORKLOADS))
 
     results = []
     try:
@@ -181,9 +203,10 @@ def main():
         }, indent=2))
     else:
         print(f"{args.repeats} measured runs per workload after {args.warmups} warmups")
-        print(f"{'resources':>10} {'triples':>10} {'workload':<16} {'rows':>10} {'median ms':>10} {'peak MiB':>10}")
+        width = max(16, max(map(len, workloads)))
+        print(f"{'resources':>10} {'triples':>10} {'workload':<{width}} {'rows':>10} {'median ms':>10} {'peak MiB':>10}")
         for result in results:
-            print(f"{result['resources']:>10} {result['triples']:>10} {result['workload']:<16} "
+            print(f"{result['resources']:>10} {result['triples']:>10} {result['workload']:<{width}} "
                   f"{result['rows']:>10} {result['median_seconds'] * 1000:>10.2f} "
                   f"{result['max_peak_rss_bytes'] / 2**20:>10.2f}")
 

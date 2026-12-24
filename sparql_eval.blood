@@ -36,7 +36,7 @@ priv struct Solutions {
     offset: u64,
 }
 
-priv fn index_graph(triples: Vec<semantic.rdf.Triple>, has_paths: bool) -> GraphIndex {
+priv fn index_graph(triples: Vec<semantic.rdf.Triple>, endpoints: EndpointIndexes) -> GraphIndex {
     let seen: Set<semantic.rdf.Triple> = Set.new()
     let graph = GraphIndex { triples: [], predicates: Map.new(), outgoing: Map.new(), incoming: Map.new() }
     for triple in triples {
@@ -44,10 +44,12 @@ priv fn index_graph(triples: Vec<semantic.rdf.Triple>, has_paths: bool) -> Graph
             let index = graph.predicates.ensure_str(triple.predicate, [])
             let edge = graph.triples.len()
             graph.predicates.push_at(index, edge)
-            if has_paths {
+            if endpoints.outgoing {
                 let subject = graph.outgoing.ensure(.Resource(triple.subject.clone()), [])
-                let object = graph.incoming.ensure(triple.object.clone(), [])
                 graph.outgoing.push_at(subject, edge)
+            }
+            if endpoints.incoming {
+                let object = graph.incoming.ensure(triple.object.clone(), [])
                 graph.incoming.push_at(object, edge)
             }
             graph.triples.push([.Resource(triple.subject.clone()), .Resource(.Iri(triple.predicate.clone())), triple.object.clone()])
@@ -62,9 +64,9 @@ priv fn index_dataset(dataset: semantic.rdf.Dataset, query: Query) -> DatasetInd
     let named: Map<semantic.rdf.Node, GraphIndex> = Map.new()
     let names = dataset.named_graphs.keys_view()
     let graphs = dataset.named_graphs.values_view()
-    for i in 0..names.len() { named.insert(names[i].clone(), index_graph(graphs[i], query.has_paths)) }
+    for i in 0..names.len() { named.insert(names[i].clone(), index_graph(graphs[i], query.endpoints)) }
     DatasetIndex {
-        default_graph: index_graph(dataset.default_graph, query.has_paths), named_graphs: move named,
+        default_graph: index_graph(dataset.default_graph, query.endpoints), named_graphs: move named,
         now: .Value(semantic.rdf.Literal { lexical: move now, kind: .Datatype("${XSD}dateTime") }),
         blank_nodes: BlankNodes {
             prefix: if query.has_bnode { blank_prefix(dataset) } else { "" },
@@ -99,6 +101,21 @@ mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) {
         .None
     }
     let count = if candidates is .Some(indices) { indices.len() } else { index.triples.len() }
+    if !index.outgoing.is_empty() && semantic.matching.bound(slots[0], bindings) is .Some(subject) {
+        let .Some(indices) = index.outgoing.get_view(subject) else { return }
+        if indices.len() < count {
+            candidates = .Some(indices)
+            count = indices.len()
+        }
+    }
+    if !index.incoming.is_empty() && semantic.matching.bound(slots[2], bindings) is .Some(object) {
+        let .Some(indices) = index.incoming.get_view(object) else { return }
+        if indices.len() < count {
+            candidates = .Some(indices)
+            count = indices.len()
+        }
+    }
+    // Every bucket is in graph order, so probing a narrower bucket preserves row order.
     let added: Vec<u64> = []
     for i in 0..count {
         let triple = if candidates is .Some(indices) { indices[i] } else { i }

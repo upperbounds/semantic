@@ -34,6 +34,12 @@ priv struct Modifiers {
     limit: u64,
 }
 
+@derive(Copy)
+priv struct EndpointIndexes {
+    outgoing: bool = false,
+    incoming: bool = false,
+}
+
 pub struct Query {
     pub is_ask: bool,
     /// The prefixes in effect, including any supplied by the caller.
@@ -47,7 +53,7 @@ pub struct Query {
     template: Option<Template>,
     description: Option<Vec<semantic.rdf.Node>>,
     sources: Vec<DatasetSource>,
-    has_paths: bool,
+    endpoints: EndpointIndexes,
     has_bnode: bool,
     columns: Vec<Column>,
     group: Group,
@@ -79,7 +85,8 @@ priv struct Parser {
     allow_aggregate: bool,
     exists_depth: u64,
     subquery_depth: u64,
-    has_paths: bool,
+    endpoints: EndpointIndexes,
+    matched_slots: Set<u64>,
     has_bnode: bool,
     in_template: bool,
     // Unlike `visible`, never shrinks when a nested scope closes.
@@ -148,6 +155,13 @@ priv fn anonymous(mut p: Parser) -> semantic.matching.Slot {
 
 priv fn add_triple(mut p: Parser, mut steps: Vec<Step>, subject: semantic.matching.Slot, predicate: semantic.matching.Slot,
 move object: semantic.matching.Slot) {
+    // Only build an endpoint index if a preceding pattern could supply its key.
+    // This is a planning hint; the matcher still checks which slots are actually bound.
+    if subject is .Variable(index) && p.matched_slots.contains(index) { p.endpoints.outgoing = true }
+    if object is .Variable(index) && p.matched_slots.contains(index) { p.endpoints.incoming = true }
+    if subject is .Variable(index) { let _ = p.matched_slots.insert(index) }
+    if predicate is .Variable(index) { let _ = p.matched_slots.insert(index) }
+    if object is .Variable(index) { let _ = p.matched_slots.insert(index) }
     steps.push(.Triple([subject.clone(), predicate.clone(), move object]))
     p.steps += 1
 }
@@ -218,7 +232,7 @@ priv fn verb(mut p: Parser, text: str) -> Verb fails { semantic.turtle.ParseErro
     if p.in_template { return .Predicate(iri(path_iri(mut p, text)?)) }
     let path = path_alternative(mut p, text, 0)?
     if path is .Link(id) { return .Predicate(iri(id)) }
-    p.has_paths = true
+    p.endpoints = EndpointIndexes { outgoing: true, incoming: true }
     .Path(move path)
 }
 
@@ -304,6 +318,7 @@ priv fn parse_bind(mut p: Parser, text: str, group_start: u64) -> Step fails { s
     semantic.turtle.skip(mut p.reader, text)
     if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after BIND target") }
     mark_visible(mut p, target.slot)
+    let _ = p.matched_slots.insert(target.slot)
     .Bind { expression: move expression, target: target.slot }
 }
 
@@ -433,7 +448,8 @@ priv fn Parser.new(move reader: semantic.turtle.Reader) -> Parser {
     Parser {
         reader: move reader, variables: Map.new(), blanks: Map.new(),
         visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
-        aggregates: [], allow_aggregate: false, exists_depth: 0, subquery_depth: 0, has_paths: false,
+        aggregates: [], allow_aggregate: false, exists_depth: 0, subquery_depth: 0,
+        endpoints: EndpointIndexes {}, matched_slots: Set.new(),
         has_bnode: false, in_template: false, bindable: Set.new(), warnings: [], has_graph: false,
     }
 }
@@ -453,7 +469,8 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
         fail semantic.turtle.error(p.reader, text, "expected '}' after the SELECT subquery")
     }
     p.steps = nested.steps
-    p.has_paths = p.has_paths || query.has_paths
+    p.endpoints.outgoing = p.endpoints.outgoing || query.endpoints.outgoing
+    p.endpoints.incoming = p.endpoints.incoming || query.endpoints.incoming
     p.has_bnode = p.has_bnode || query.has_bnode
     p.has_graph = p.has_graph || nested.has_graph
     for warning in query.warnings { p.warnings.push(warning.clone()) }
@@ -461,6 +478,7 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     for column in query.columns {
         let target = slot(mut p, column.name)
         mark_visible(mut p, target)
+        let _ = p.matched_slots.insert(target)
         targets.push(target)
     }
     .Subquery { query: move query, targets: move targets }
@@ -604,7 +622,7 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
         prefixes: p.reader.prefixes(), warnings: move warnings, used_default_base: p.reader.used_default_base(),
         default_graph_only: !p.has_graph && sources.is_empty() && (p.steps > 0 || is_describe),
         is_ask: form == .Ask, template: move template, description: move description, sources: move sources,
-        has_paths: p.has_paths, has_bnode: p.has_bnode, columns: move columns, group: move group, slots: p.slots, distinct,
+        endpoints: p.endpoints, has_bnode: p.has_bnode, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
         projections: move projections, trailing_values: move trailing_values,
     }

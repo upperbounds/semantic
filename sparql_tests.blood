@@ -44,6 +44,39 @@ test "SPARQL SELECT joins triple patterns and projects TSV in query order" {
     assert tsv(results) == "?name\t?who\n\"Bea\\tB\"\t<urn:ex:a>\n\"Céline\"@fr\t<urn:ex:a>\n"
 }
 
+test "SPARQL indexed joins preserve graph order, repeated variables, and unbound input rows" {
+    let dataset = semantic.trig.parse(
+        """
+        <urn:a> <urn:p> <urn:b> ; <urn:q> <urn:b> .
+        <urn:c> <urn:p> <urn:b> .
+        <urn:b> <urn:p> <urn:b> .
+        <urn:z> <urn:p> <urn:z> .
+        """,
+        "",
+    )?
+    let query = parse(
+        """
+        SELECT ?s ?o {
+            VALUES (?s ?o) {
+                (<urn:absent> <urn:b>)
+                (<urn:a> <urn:absent>)
+                (UNDEF <urn:b>)
+                (<urn:z> UNDEF)
+            }
+            ?s <urn:p> ?o .
+        }
+        """,
+        "",
+    )?
+    assert tsv(select_fixed(query, dataset)?) ==
+        "?s\t?o\n<urn:a>\t<urn:b>\n<urn:c>\t<urn:b>\n<urn:b>\t<urn:b>\n<urn:z>\t<urn:z>\n"
+    let loops = parse(
+        "SELECT ?s ?p { VALUES ?s { <urn:a> <urn:b> <urn:z> } ?s ?p ?s }",
+        "",
+    )?
+    assert tsv(select_fixed(loops, dataset)?) == "?s\t?p\n<urn:b>\t<urn:p>\n<urn:z>\t<urn:p>\n"
+}
+
 test "SPARQL JSON results preserve RDF terms and CSV results preserve field text" {
     let result = Result {
         columns: ["iri", "blank", "message", "number", "empty", "missing"],

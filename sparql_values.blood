@@ -7,6 +7,7 @@ priv struct Values {
 
 priv fn values_column(mut p: Parser, text: str) -> u64 fails { semantic.turtle.ParseError } {
     let index = visible_slot(mut p, text)?
+    let _ = p.matched_slots.insert(index)
     semantic.turtle.skip(mut p.reader, text)
     index
 }
