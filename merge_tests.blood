@@ -18,3 +18,16 @@ test "merge separates blank node scopes and deduplicates only within each graph"
     assert (merged.named_graphs.get(second)?)[0].object == .Resource(second.clone())
     assert (merged.named_graphs.get(.Iri("urn:ex:empty"))?).is_empty()
 }
+
+test "appending in place labels blank nodes like a merger and keeps duplicates" {
+    let left = semantic.turtle.parse("@prefix : <urn:ex:> .\n_:x :p _:y, :o, \"_:x\" .\n:s :p :o .", "")?
+    let right = semantic.turtle.parse("@prefix : <urn:ex:> .\n_:x :p _:y .\n:s :p :o .", "")?
+    let merger = Merger.new()
+    merger.append_default_graph(left)
+    merger.append_default_graph(right)
+    let merged = Merger.finish(move merger).default_graph
+    append_in_place(mut left, move right)
+    assert left.len() == merged.len() + 1
+    for i in 0..merged.len() { assert left[i] == merged[i] }
+    assert left[merged.len()] == merged[3]
+}
