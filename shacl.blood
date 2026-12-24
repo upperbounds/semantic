@@ -428,7 +428,8 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
         }
         let value = triple.object
         match name {
-            "path" | "name" | "description" | "order" | "group" | "defaultValue" | "nodeShape" => {},
+            "path" | "name" | "description" | "order" | "group" | "defaultValue" | "nodeShape" |
+            "prefixes" | "declare" | "prefix" | "namespace" => {},
             "targetNode" => {
                 if value is .Resource(.Blank(_)) { fail shape_error(id, "sh:targetNode requires an IRI or literal") }
                 shape.targets.insert(value.clone())
@@ -1079,12 +1080,13 @@ priv fn dependency_depth(shapes: Map<semantic.rdf.Node, Shape>, id: semantic.rdf
     depth
 }
 
-// Path operators describe path nodes, and the legacy sh:nodeShape
-// annotation is not a SHACL 1.0 target.
+// Path operators, SHACL-SPARQL prefix metadata, and the legacy
+// sh:nodeShape annotation do not identify a shape on their own.
 priv fn shape_predicate(predicate: str) -> bool {
     if !predicate.starts_with(SH) { return false }
     match predicate[SH.len()..predicate.len()] {
-        "inversePath" | "alternativePath" | "zeroOrMorePath" | "oneOrMorePath" | "zeroOrOnePath" | "nodeShape" => false,
+        "inversePath" | "alternativePath" | "zeroOrMorePath" | "oneOrMorePath" | "zeroOrOnePath" | "nodeShape" |
+        "prefixes" | "declare" | "prefix" | "namespace" => false,
         _ => true,
     }
 }

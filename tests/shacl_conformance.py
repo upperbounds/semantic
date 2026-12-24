@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run selected W3C SHACL 1.0 fixtures against a built semantic binary."""
+"""Run the pinned W3C SHACL 1.0 Core suite against a built semantic binary."""
 
 import argparse
 import json
@@ -48,6 +48,7 @@ CASES = (
     "core/node/qualified-001.ttl",
     "core/node/xone-001.ttl",
     "core/path/path-alternative-001.ttl",
+    "core/path/path-complex-002.ttl",
     "core/path/path-inverse-001.ttl",
     "core/path/path-oneOrMore-001.ttl",
     "core/path/path-sequence-001.ttl",
@@ -77,6 +78,7 @@ CASES = (
     "core/property/minExclusive-002.ttl",
     "core/property/node-001.ttl",
     "core/property/node-002.ttl",
+    "core/property/nodeKind-001.ttl",
     "core/property/not-001.ttl",
     "core/property/or-001.ttl",
     "core/property/pattern-001.ttl",
@@ -96,12 +98,13 @@ PREFIX sh: <http://www.w3.org/ns/shacl#>
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
 """
 REPORT = """
-CONSTRUCT { ?item ?p ?o } WHERE {
+SELECT DISTINCT ?item ?p ?o ?part WHERE {
     ?report a sh:ValidationReport .
     {
         ?report sh:result* ?item .
         ?item ?p ?o .
         FILTER (?p != sh:resultMessage)
+        BIND("report" AS ?part)
     } UNION {
         ?report sh:result* / sh:resultPath ?path .
         ?path (sh:inversePath | sh:alternativePath | sh:oneOrMorePath | sh:zeroOrMorePath | sh:zeroOrOnePath |
@@ -109,9 +112,21 @@ CONSTRUCT { ?item ?p ?o } WHERE {
         ?item ?p ?o .
         FILTER (?p IN (sh:inversePath, sh:alternativePath, sh:oneOrMorePath, sh:zeroOrMorePath, sh:zeroOrOnePath,
             rdf:first, rdf:rest))
+        BIND("path" AS ?part)
     }
 }
 """
+SH = "http://www.w3.org/ns/shacl#"
+RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+RESULT_PATH = f"<{SH}resultPath>"
+FIRST = f"<{RDF}first>"
+REST = f"<{RDF}rest>"
+NIL = f"<{RDF}nil>"
+PATH_OPERATORS = {
+    f"<{SH}{name}>": name for name in (
+        "inversePath", "alternativePath", "oneOrMorePath", "zeroOrMorePath", "zeroOrOnePath"
+    )
+}
 INPUT = """
 CONSTRUCT { ?s ?p ?o } WHERE {
     ?s ?p ?o .
@@ -166,6 +181,66 @@ def all_core_cases(binary, core):
             yield current
 
 
+def path_tree(node, definitions, parents=()):
+    """Represent the path syntax as a tree, ignoring sharing of syntax nodes."""
+    if node.startswith("<"):
+        return ("predicate", node)
+    if not node.startswith("_:") or node in parents or len(parents) >= 128:
+        raise ValueError(f"invalid or recursive report path: {node}")
+    parents = (*parents, node)
+    entries = definitions.get(node, [])
+    if len(entries) == 1 and entries[0][0] in PATH_OPERATORS:
+        predicate, operand = entries[0]
+        operator = PATH_OPERATORS[predicate]
+        if operator == "alternativePath":
+            return (operator, path_members(operand, definitions, parents))
+        return (operator, path_tree(operand, definitions, parents))
+    return ("sequence", path_members(node, definitions, parents))
+
+
+def path_members(node, definitions, parents):
+    members = []
+    visited = set()
+    while node != NIL:
+        if node in visited:
+            raise ValueError(f"cyclic report path list: {node}")
+        visited.add(node)
+        entries = definitions.get(node, [])
+        first = [value for predicate, value in entries if predicate == FIRST]
+        rest = [value for predicate, value in entries if predicate == REST]
+        if len(first) != 1 or len(rest) != 1:
+            raise ValueError(f"incomplete report path list: {node}")
+        members.append(path_tree(first[0], definitions, parents))
+        node = rest[0]
+    if len(members) < 2:
+        raise ValueError("a report path list must have at least two members")
+    return members
+
+
+def normalized_report(binary, source, keep_messages):
+    query_text = REPORT if not keep_messages else REPORT.replace("FILTER (?p != sh:resultMessage)", "")
+    result = command(binary, "query", source, "--format", "tsv", "-e", PREFIX + query_text)
+    result.check_returncode()
+    rows = result.stdout.removesuffix("\n").split("\n")
+    if rows[0] != "?item\t?p\t?o\t?part":
+        raise ValueError("unexpected report query columns")
+    definitions = {}
+    report = []
+    for row in rows[1:]:
+        # Bound SPARQL TSV cells are Turtle terms, with tabs and line breaks escaped.
+        subject, predicate, value, part = row.split("\t")
+        if part == '"path"':
+            definitions.setdefault(subject, []).append((predicate, value))
+        else:
+            report.append((subject, predicate, value))
+    output = []
+    for subject, predicate, value in report:
+        if predicate == RESULT_PATH and value.startswith("_:"):
+            value = json.dumps(json.dumps(path_tree(value, definitions)))
+        output.append(f"{subject} {predicate} {value} .\n")
+    return "".join(output)
+
+
 def check_case(binary, fixture, workspace):
     bindings = select(binary, fixture, GRAPHS)
     if len(bindings) != 1:
@@ -182,10 +257,8 @@ def check_case(binary, fixture, workspace):
     actual = workspace / "actual.ttl"
     # Generated messages are implementation-specific, but the custom message
     # case requires exact preservation, including its language tag.
-    report_query = REPORT
-    if fixture.name == "message-001.ttl":
-        report_query = REPORT.replace("FILTER (?p != sh:resultMessage)", "")
-    expected.write_text(query(binary, fixture, report_query), encoding="utf-8")
+    keep_messages = fixture.name == "message-001.ttl"
+    expected.write_text(normalized_report(binary, fixture, keep_messages), encoding="utf-8")
     conforms = query(binary, expected, "ASK { [] a sh:ValidationReport ; sh:conforms true }") == "true\n"
     status = 0 if conforms else 1
 
@@ -193,7 +266,7 @@ def check_case(binary, fixture, workspace):
     if result.returncode != status or result.stderr:
         raise ValueError(f"expected exit {status}, got {result.returncode}: {result.stderr.strip()}")
     actual.write_text(result.stdout, encoding="utf-8")
-    actual.write_text(query(binary, actual, report_query), encoding="utf-8")
+    actual.write_text(normalized_report(binary, actual, keep_messages), encoding="utf-8")
     comparison = command(binary, "compare", expected, actual)
     if comparison.returncode != 0:
         raise ValueError(f"unexpected validation report: {comparison.stdout.strip()} {comparison.stderr.strip()}")
@@ -203,7 +276,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=PROJECT / "semantic", help="built semantic executable")
     parser.add_argument("--suite", type=Path, help=f"local W3C checkout at {SUITE_REVISION}; otherwise fetch it")
-    parser.add_argument("--all-core", action="store_true", help="run every fixture listed in the SHACL Core manifest")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--all-core", action="store_true", help="run every fixture listed in the SHACL Core manifest (default)")
+    scope.add_argument("--selected", action="store_true", help="run the smaller regression selection")
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file():
@@ -213,7 +288,7 @@ def main():
         with TemporaryDirectory(prefix="semantic-shacl-") as temp:
             workspace = Path(temp)
             suite = checkout(args.suite, workspace, SUITE_URL, SUITE_REVISION, SUITE_DIRECTORY).resolve()
-            cases = sorted(all_core_cases(binary, suite / "core")) if args.all_core else [suite / case for case in CASES]
+            cases = [suite / case for case in CASES] if args.selected else sorted(all_core_cases(binary, suite / "core"))
             for case in cases:
                 try:
                     check_case(binary, case, workspace)
