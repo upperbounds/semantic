@@ -18,6 +18,13 @@ PREFIX = "PREFIX b: <urn:bench:>\n"
 DEFAULT_WORKLOADS = ("selective-join", "property-path", "grouped-sort", "parse-only", "subject-lookup", "rdfs-query")
 PATH_STARTS = 16
 GROUP_LIMIT = 10
+PATH_LIMIT = 10
+MANY_STARTS = PREFIX + f"""\
+SELECT ?start ?item WHERE {{
+  VALUES ?start {{ {" ".join(f"b:item{i}" for i in range(PATH_STARTS))} }}
+  ?start b:next+ ?item .
+}}
+"""
 GROUPED_SORT = PREFIX + """\
 SELECT ?group (SUM(?value) AS ?total) WHERE {
   ?group b:sample ?value .
@@ -44,12 +51,8 @@ SELECT ?item ?group ?value WHERE {
     "property-path": PREFIX + """\
 SELECT ?item WHERE { b:item0 b:next+ ?item }
 """,
-    "property-path-many-starts": PREFIX + f"""\
-SELECT ?start ?item WHERE {{
-  VALUES ?start {{ {" ".join(f"b:item{i}" for i in range(PATH_STARTS))} }}
-  ?start b:next+ ?item .
-}}
-""",
+    "property-path-many-starts": MANY_STARTS,
+    "property-path-many-starts-limit": MANY_STARTS + f"LIMIT {PATH_LIMIT}\n",
     "grouped-sort": GROUPED_SORT,
     "grouped-sort-limit": GROUPED_SORT + f"LIMIT {GROUP_LIMIT}\n",
     "subject-lookup": PREFIX + """\
@@ -58,15 +61,20 @@ SELECT ?property ?value WHERE { b:item0 ?property ?value }
     "rdfs-query": PREFIX + """\
 SELECT ?item WHERE { ?item a b:Resource ; b:marked true }
 """,
+    "ask": PREFIX + """\
+ASK { ?item b:group ?group ; b:value ?value }
+""",
 }
 HEADERS = {
     "selective-join": "?item\t?group\t?value",
     "property-path": "?item",
     "property-path-many-starts": "?start\t?item",
+    "property-path-many-starts-limit": "?start\t?item",
     "grouped-sort": "?group\t?total",
     "grouped-sort-limit": "?group\t?total",
     "subject-lookup": "?property\t?value",
     "rdfs-query": "?item",
+    "ask": "true",
 }
 
 
@@ -103,7 +111,7 @@ def write_dataset(path, size):
 
 def expected_rows(workload, size):
     groups = group_count(size)
-    if workload == "parse-only":
+    if workload in ("parse-only", "ask"):
         return []
     if workload == "subject-lookup":
         rows = {
@@ -118,7 +126,7 @@ def expected_rows(workload, size):
         return {f"<urn:bench:item{i}>\t{i % groups}\t{item_value(i)}" for i in range(0, size, 16)}
     if workload == "property-path":
         return {f"<urn:bench:item{i}>" for i in range(1, size)}
-    if workload == "property-path-many-starts":
+    if workload in ("property-path-many-starts", "property-path-many-starts-limit"):
         return {
             f"<urn:bench:item{start}>\t<urn:bench:item{end}>"
             for start in range(min(PATH_STARTS, size))
@@ -152,15 +160,24 @@ def measure(timer, binary, workload, data, workspace):
     return {"elapsed_seconds": elapsed / 1e9, "peak_rss_bytes": peak_bytes}, output
 
 
+def row_count(workload, expected):
+    # Without ORDER BY, any PATH_LIMIT of the expected rows are a correct answer.
+    return min(PATH_LIMIT, len(expected)) if workload == "property-path-many-starts-limit" else len(expected)
+
+
 def verify(output, workload, first_line, expected):
     with output.open(encoding="utf-8") as source:
         header = source.readline().removesuffix("\n")
         rows = [line.removesuffix("\n") for line in source]
     if header != first_line:
         raise ValueError(f"{workload}: unexpected first line {header!r}, expected {first_line!r}")
-    values = set(rows) if isinstance(expected, set) else rows
-    if len(rows) != len(expected) or values != expected:
-        raise ValueError(f"{workload}: unexpected output ({len(rows)} rows, expected {len(expected)})")
+    count = row_count(workload, expected)
+    if isinstance(expected, set):
+        correct = len(set(rows)) == count and expected.issuperset(rows)
+    else:
+        correct = rows == expected
+    if len(rows) != count or not correct:
+        raise ValueError(f"{workload}: unexpected output ({len(rows)} rows, expected {count})")
 
 
 def integer_at_least(minimum):
@@ -228,7 +245,7 @@ def main():
                         "resources": size,
                         "triples": triples,
                         "workload": workload,
-                        "rows": len(expected),
+                        "rows": row_count(workload, expected),
                         "median_seconds": statistics.median(s["elapsed_seconds"] for s in samples),
                         "max_peak_rss_bytes": max(s["peak_rss_bytes"] for s in samples),
                         "samples": samples,
