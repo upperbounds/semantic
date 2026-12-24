@@ -4,7 +4,8 @@
 Each dataset lists files that should hold the same RDF. Every file is parsed with
 `semantic convert --to nquads`, and each result is compared with the first file's
 using `semantic compare`, so the publisher's other serializations act as the
-expected output. Downloads are verified against their SHA-256 and cached.
+expected output. Selected files also run SPARQL queries against pinned results.
+Downloads are verified against their SHA-256 and cached.
 """
 
 import argparse
@@ -45,6 +46,15 @@ def load_manifest():
             raise ValueError(f"{dataset['id']}: duplicate file names")
         if set(dataset.get("known_mismatch", {})) - set(names[1:]):
             raise ValueError(f"{dataset['id']}: known_mismatch names a reference or unknown file")
+        queries = set()
+        for case in dataset.get("sparql", []):
+            label = f"{dataset['id']}/{case['id']}"
+            if case["id"] in queries:
+                raise ValueError(f"{label}: duplicate SPARQL check")
+            queries.add(case["id"])
+            inputs = case["inputs"]
+            if not inputs or set(inputs) - set(names) or len(inputs) != len(set(inputs)):
+                raise ValueError(f"{label}: SPARQL inputs must name distinct pinned files")
     return datasets
 
 
@@ -116,10 +126,26 @@ def parse(binary, dataset, entry, source, workspace):
     return output, result.stdout.count("\n"), elapsed
 
 
+def check_query(binary, source, query, expected):
+    result = command(binary, "query", "--format", "json", source, query)
+    if result.returncode != 0:
+        raise ValueError(f"query exited {result.returncode}: {result.stderr.strip()}")
+    actual = json.loads(result.stdout)
+    if actual != expected:
+        raise ValueError(f"SPARQL JSON differed from the pinned result: {json.dumps(actual)[:600]}")
+
+
 def check_dataset(dataset, binary, cache, workspace, offline):
-    """Return (lines to print, regression count) for one dataset."""
+    """Return report lines, regression count, and passing query count."""
     known = dataset.get("known_mismatch", {})
     report, failures, reference, reference_name = [], 0, None, None
+    passed_queries = 0
+    queries = []
+    for i, case in enumerate(dataset.get("sparql", [])):
+        query = workspace / dataset["id"] / f"query-{i}.rq"
+        query.parent.mkdir(parents=True, exist_ok=True)
+        query.write_text(case["query"], encoding="utf-8")
+        queries.append((query, case))
     for entry in dataset["files"]:
         label = f"{dataset['id']}/{entry['name']}"
         try:
@@ -129,6 +155,18 @@ def check_dataset(dataset, binary, cache, workspace, offline):
             report.append(f"failed: {label}: {error}")
             failures += 1
             continue
+        for query, case in queries:
+            if entry["name"] not in case["inputs"]:
+                continue
+            query_label = f"{label}/{case['id']}"
+            try:
+                check_query(binary, source, query, case["expected"])
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                report.append(f"failed: {query_label}: {error}")
+                failures += 1
+            else:
+                report.append(f"query matched: {query_label}")
+                passed_queries += 1
         status = f"{quads} quads in {elapsed:.2f}s"
         if reference is None:
             reference, reference_name = output, entry["name"]
@@ -149,7 +187,7 @@ def check_dataset(dataset, binary, cache, workspace, offline):
             detail = " ".join((check.stdout + check.stderr).split())
             report.append(f"failed: {label}: differs from {reference_name} ({detail})")
             failures += 1
-    return report, failures
+    return report, failures, passed_queries
 
 
 def main():
@@ -180,12 +218,15 @@ def main():
                 lambda dataset: check_dataset(dataset, binary, args.cache, Path(temp), args.offline),
                 datasets,
             ))
-    failures = 0
-    for report, count in results:
+    failures = passed_queries = 0
+    for report, count, passed in results:
         print("\n".join(report))
         failures += count
+        passed_queries += passed
     files = sum(len(dataset["files"]) for dataset in datasets)
-    print(f"Real-world datasets: {len(datasets)} datasets, {files} files; {failures} regressions")
+    queries = sum(len(case["inputs"]) for dataset in datasets for case in dataset.get("sparql", []))
+    print(f"Real-world datasets: {len(datasets)} datasets, {files} files; "
+          f"{passed_queries}/{queries} SPARQL checks passed; {failures} regressions")
     return int(failures != 0)
 
 

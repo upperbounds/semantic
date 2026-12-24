@@ -339,6 +339,8 @@ python3 tests/realworld_conformance.py --binary ./semantic --offline --only wiki
 
 `tests/realworld_datasets.json` pins each download to a URL and SHA-256. Files are cached in `~/.cache/semantic/realworld` (or `--cache DIR`). If a hash no longer matches, the upstream file has changed, and its pin needs reviewing.
 
+The runner also checks two pinned SPARQL queries: the ancestors of `schema:Person` in Schema.org and the five most frequent predicates on Wikidata's Douglas Adams entity (`Q42`). Each query runs directly on the publisher's N-Triples, Turtle, and JSON-LD, and must match the same expected SPARQL JSON, including row order and datatypes. Schema.org's N-Quads file still participates in the conversion check; it puts the vocabulary in a named graph rather than the default graph used by the query.
+
 Each dataset entry can adjust the comparison for known publisher differences:
 
 - `graph`: the file holds the dataset's triples in this one named graph. Schema.org's N-Quads release does this.
