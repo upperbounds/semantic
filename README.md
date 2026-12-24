@@ -26,6 +26,19 @@ Query, convert, validate, and reason over RDF from the command line. `semantic` 
 
 ## Install
 
+On x86-64 Linux with glibc 2.34 or newer (such as Ubuntu 22.04 or Debian 12), download the [latest release](https://github.com/upperbounds/semantic/releases/latest):
+
+```sh
+curl -LO https://github.com/upperbounds/semantic/releases/download/v0.1.0/semantic-0.1.0-linux-x86_64.tar.gz
+tar -xzf semantic-0.1.0-linux-x86_64.tar.gz
+cd semantic-0.1.0-linux-x86_64
+./semantic --help
+```
+
+The archive also contains `semantic-serve`, the [SPARQL endpoint](docs/server.md).
+
+### Build from source
+
 You need a [Blood toolchain](https://github.com/anomalyco/blood) and Clang 16 or newer. The package is tested with Blood 0.0.21. Blood is pre-alpha, so other versions may need source changes.
 
 ```sh
@@ -35,7 +48,7 @@ blood build semantic.main -o semantic
 
 ## Quickstart
 
-These commands use the files in [`examples/`](examples).
+These commands use the files in [`examples/`](examples). Run them from a copy of this repository, with `semantic` built or copied into its root.
 
 **See what a file contains:**
 

@@ -46,7 +46,17 @@ jobs:
           ./semantic --help
           blood build semantic_server.main -o semantic-serve
           python3 tests/server_protocol.py --binary ./semantic-serve
-          tar -czf semantic-linux-x86_64.tar.gz semantic semantic-serve
+
+      - name: Package with licenses
+        run: |
+          package=semantic-linux-x86_64
+          mkdir -p "$package/licenses/blood"
+          cp semantic semantic-serve LICENSE "$package/"
+          cp "$RUNNER_TEMP/blood/LICENSE" \
+            "$RUNNER_TEMP/blood/THIRD-PARTY-NOTICES.md" \
+            "$RUNNER_TEMP/blood/UNICODE-LICENSE.txt" \
+            "$package/licenses/blood/"
+          tar -czf "$package.tar.gz" "$package"
 
       - name: Upload Linux executable
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
