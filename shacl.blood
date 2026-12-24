@@ -7,6 +7,7 @@ priv const SUBCLASS: str = "http://www.w3.org/2000/01/rdf-schema#subClassOf"
 priv const RDFS_CLASS: str = "http://www.w3.org/2000/01/rdf-schema#Class"
 priv const INTEGER: str = "http://www.w3.org/2001/XMLSchema#integer"
 priv const BOOLEAN: str = "http://www.w3.org/2001/XMLSchema#boolean"
+priv const MAX_SHAPE_DEPTH: u64 = 128
 
 /// Why a shapes graph could not be used, such as an unsupported constraint.
 pub struct Error {
@@ -90,6 +91,7 @@ priv enum Constraint {
     NodeKind(Kind),
     Class(semantic.rdf.Node),
     Datatype(str),
+    Or(Vec<semantic.rdf.Node>),
 }
 
 priv struct Shape {
@@ -147,6 +149,28 @@ priv fn kind(value: semantic.rdf.Object, id: semantic.rdf.Node) -> Kind fails { 
         "IRIOrLiteral" => .IriOrLiteral,
         _ => fail move error,
     }
+}
+
+priv fn alternatives(shapes: Graph, id: semantic.rdf.Node, head: semantic.rdf.Object)
+ -> Vec<semantic.rdf.Node> fails { Error } {
+    let members: Vec<semantic.rdf.Node> = []
+    let seen: Set<semantic.rdf.Node> = Set.new()
+    let cell = head.clone()
+    while cell is .Resource(node) {
+        let first = values(shapes, cell, "${semantic.rdf.RDF}first")
+        let rest = values(shapes, cell, "${semantic.rdf.RDF}rest")
+        if node == .Iri("${semantic.rdf.RDF}nil") {
+            if !first.is_empty() || !rest.is_empty() { break }
+            return move members
+        }
+        if !seen.insert(node.clone()) || first.len() != 1 || rest.len() != 1 { break }
+        let .Resource(member) = first.items_view()[0] else {
+            fail shape_error(id, "sh:or list members must be shape IRIs or blank nodes")
+        }
+        members.push(member.clone())
+        cell = rest.items_view()[0].clone()
+    }
+    fail shape_error(id, "sh:or requires a well-formed, acyclic RDF list")
 }
 
 priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
@@ -214,6 +238,7 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 let .Resource(.Iri(iri)) = value else { fail shape_error(id, "sh:datatype requires an IRI") }
                 shape.constraints.push(.Datatype(iri.clone()))
             },
+            "or" => shape.constraints.push(.Or(alternatives(graph, id, value)?)),
             _ => fail shape_error(id, "unsupported SHACL feature sh:$name"),
         }
     }
@@ -248,34 +273,63 @@ priv fn violation(mut report: Report, shape: Shape, focus: semantic.rdf.Object, 
     })
 }
 
-priv fn check(mut report: Report, data: Graph, shape: Shape, focus: semantic.rdf.Object) {
-    let found = if shape.path is .Some(path) { values(data, focus, path) } else {
+priv struct Validation {
+    data: Graph,
+    shapes: Map<semantic.rdf.Node, Shape>,
+}
+
+@derive(Eq, Hash)
+priv struct CheckKey {
+    shape: semantic.rdf.Node,
+    focus: semantic.rdf.Object,
+}
+
+priv fn conforms(validation: Validation, mut checked: Map<CheckKey, bool>, id: semantic.rdf.Node,
+ focus: semantic.rdf.Object) -> bool {
+    let key = CheckKey { shape: id.clone(), focus: focus.clone() }
+    if checked.lookup(key) is .Some(result) { return result }
+    // Every referenced shape is compiled before evaluating any focus node.
+    let shape = validation.shapes.get_view(id) ?? return false
+    let report = Report { violations: [] }
+    let result = check(mut report, validation, mut checked, shape, focus, false)
+    checked.insert(move key, result)
+    result
+}
+
+priv fn check(mut report: Report, validation: Validation, mut checked: Map<CheckKey, bool>,
+ shape: Shape, focus: semantic.rdf.Object, emit_results: bool) -> bool {
+    let found = if shape.path is .Some(path) { values(validation.data, focus, path) } else {
         let singleton: Set<semantic.rdf.Object> = Set.new()
         singleton.insert(focus.clone())
         move singleton
     }
+    let before = report.violations.len()
     for constraint in shape.constraints {
         match constraint {
             .MinCount(limit) => {
                 if found.len() < limit {
+                    if !emit_results { return false }
                     violation(mut report, shape, focus, .None, "MinCount", "expected at least $limit distinct values")
                 }
             },
             .MaxCount(limit) => {
                 if found.len() > limit {
+                    if !emit_results { return false }
                     violation(mut report, shape, focus, .None, "MaxCount", "expected at most $limit distinct values")
                 }
             },
             .NodeKind(expected) => {
                 for item in found.items_view() {
                     if !matches_kind(expected, item) {
+                        if !emit_results { return false }
                         violation(mut report, shape, focus, .Some(item.clone()), "NodeKind", "value has the wrong RDF node kind")
                     }
                 }
             },
             .Class(class) => {
                 for item in found.items_view() {
-                    if !instance(data, item, class) {
+                    if !instance(validation.data, item, class) {
+                        if !emit_results { return false }
                         let expected: semantic.rdf.Object = .Resource(class.clone())
                         violation(mut report, shape, focus, .Some(item.clone()), "Class",
                             "value is not an instance of ${object_text(expected)}")
@@ -285,13 +339,68 @@ priv fn check(mut report: Report, data: Graph, shape: Shape, focus: semantic.rdf
             .Datatype(expected) => {
                 for item in found.items_view() {
                     if !matches_datatype(expected, item) {
+                        if !emit_results { return false }
                         violation(mut report, shape, focus, .Some(item.clone()), "Datatype",
                             "expected a well-typed literal with datatype <$expected>")
                     }
                 }
             },
+            .Or(branches) => {
+                for item in found.items_view() {
+                    let matched = for branch in branches {
+                        if conforms(validation, mut checked, branch, item) { break true }
+                    } else { false }
+                    if !matched {
+                        if !emit_results { return false }
+                        violation(mut report, shape, focus, .Some(item.clone()), "Or",
+                            "value does not conform to any shape in sh:or")
+                    }
+                }
+            },
         }
     }
+    for property in shape.properties.items_view() {
+        if emit_results {
+            if validation.shapes.get_view(property) is .Some(child) {
+                let _ = check(mut report, validation, mut checked, child, focus, true)
+            }
+        } else if !conforms(validation, mut checked, property, focus) {
+            return false
+        }
+    }
+    report.violations.len() == before
+}
+
+priv fn dependencies(shape: Shape) -> Vec<semantic.rdf.Node> {
+    let ids: Vec<semantic.rdf.Node> = []
+    for property in shape.properties.items_view() { ids.push(property.clone()) }
+    for constraint in shape.constraints {
+        if constraint is .Or(branches) {
+            for branch in branches { ids.push(branch.clone()) }
+        }
+    }
+    move ids
+}
+
+// Check all dependencies before using short-circuit conformance checks. A
+// recursive or over-deep branch is an error even if a sibling would match.
+priv fn dependency_depth(shapes: Map<semantic.rdf.Node, Shape>, id: semantic.rdf.Node,
+ mut visiting: Set<semantic.rdf.Node>, mut depths: Map<semantic.rdf.Node, u64>, remaining: u64) -> u64 fails { Error } {
+    if visiting.contains(id) { fail shape_error(id, "recursive shape references are not supported") }
+    if remaining == 0 { fail shape_error(id, "shape nesting exceeds $MAX_SHAPE_DEPTH levels") }
+    if depths.lookup(id) is .Some(known) {
+        if known > remaining { fail shape_error(id, "shape nesting exceeds $MAX_SHAPE_DEPTH levels") }
+        return known
+    }
+    let shape = shapes.get_view(id) ?? fail shape_error(id, "referenced shape was not compiled")
+    visiting.insert(id.clone())
+    let depth: u64 = 1
+    for child in dependencies(shape) {
+        depth = std.num.max(depth, 1 + dependency_depth(shapes, child, mut visiting, mut depths, remaining - 1)?)
+    }
+    let _ = visiting.remove(id)
+    depths.insert(id.clone(), depth)
+    depth
 }
 
 /// Validate two separate RDF graphs with the supported subset of SHACL Core.
@@ -311,7 +420,16 @@ pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>
         if instance(shape_graph, node, node_type) || instance(shape_graph, node, property_type) { ids.insert(id.clone()) }
     }
     let compiled: Map<semantic.rdf.Node, Shape> = Map.new()
-    for id in ids.items_view() { compiled.insert(id.clone(), compile(shape_graph, id)?) }
+    let next: u64 = 0
+    while next < ids.len() {
+        let id = ids.items_view()[next].clone()
+        let shape = compile(shape_graph, id)?
+        for referenced in dependencies(shape) { ids.insert(referenced.clone()) }
+        compiled.insert(move id, move shape)
+        next += 1
+    }
+    let visiting: Set<semantic.rdf.Node> = Set.new()
+    let depths: Map<semantic.rdf.Node, u64> = Map.new()
     for shape in compiled.values_view() {
         for property in shape.properties.items_view() {
             let child = compiled.get_view(property)
@@ -319,22 +437,21 @@ pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>
                 fail shape_error(shape.id, "sh:property must refer to a shape with sh:path")
             }
         }
+        dependency_depth(compiled, shape.id, mut visiting, mut depths, MAX_SHAPE_DEPTH)?
     }
-    let data_graph = index(data)
+    let validation = Validation { data: index(data), shapes: move compiled }
+    let checked: Map<CheckKey, bool> = Map.new()
     let report = Report { violations: [] }
-    for shape in compiled.values_view() {
+    for shape in validation.shapes.values_view() {
         let targets = shape.targets.clone()
         for class in shape.classes.items_view() {
-            for subject in data_graph.typed.items_view() {
+            for subject in validation.data.typed.items_view() {
                 let focus: semantic.rdf.Object = .Resource(subject.clone())
-                if instance(data_graph, focus, class) { targets.insert(move focus) }
+                if instance(validation.data, focus, class) { targets.insert(move focus) }
             }
         }
         for focus in targets.items_view() {
-            check(mut report, data_graph, shape, focus)
-            for property in shape.properties.items_view() {
-                if compiled.get_view(property) is .Some(child) { check(mut report, data_graph, child, focus) }
-            }
+            let _ = check(mut report, validation, mut checked, shape, focus, true)
         }
     }
     move report

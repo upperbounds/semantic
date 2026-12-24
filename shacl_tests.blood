@@ -1,5 +1,57 @@
 namespace semantic.shacl
 
+test "SHACL or checks each value against each list and reports only the outer constraint" {
+    let data = semantic.turtle.parse("""
+        <urn:focus> <urn:value> "plain", "tagged"@en, 42 .
+        """, "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        <urn:shape> sh:targetNode <urn:focus> ; sh:path <urn:value> ;
+            sh:or ( [ sh:datatype xsd:string ] [ sh:datatype rdf:langString ] ) ;
+            sh:or ( <urn:emptyShape> ) .
+        """, "")?
+    let report = validate(data, shapes)?
+    assert report.violations.len() == 1
+    let result = report.violations[0]
+    assert result.component == "${SH}OrConstraintComponent"
+    assert result.shape == .Iri("urn:shape")
+    assert result.path == .Some("urn:value")
+    assert result.focus == .Resource(.Iri("urn:focus"))
+    assert result.value == .Some(data[2].object.clone())
+}
+
+test "SHACL or empty list fails every value but leaves an empty value set conforming" {
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:shape> sh:targetNode <urn:focus> ; sh:path <urn:value> ; sh:or () .
+        """, "")?
+    let data = semantic.turtle.parse("<urn:focus> <urn:value> 1, 2 .", "")?
+    assert validate([], shapes)?.violations.is_empty()
+    assert validate(data, shapes)?.violations.len() == 2
+}
+
+test "SHACL or rejects malformed lists and recursive references before validation" {
+    let prefix = """
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        """
+    let cases: Vec<(str, str)> = [
+        ("<urn:s> sh:or ( 42 ) .", "list members"),
+        ("<urn:s> sh:or _:loop . _:loop rdf:first <urn:a> ; rdf:rest _:loop .", "acyclic RDF list"),
+        ("<urn:s> sh:or _:broken . _:broken rdf:first <urn:a> .", "acyclic RDF list"),
+        ("<urn:s> sh:or ( <urn:empty> <urn:s> ) .", "recursive shape"),
+        ("<urn:s> sh:property [ sh:path <urn:p> ; sh:or ( <urn:s> ) ] .", "recursive shape"),
+    ]
+    for item in cases {
+        let shapes = semantic.turtle.parse("$prefix\n${item.0}", "")?
+        let result = try validate([], shapes)
+        let .Err(problem) = result else { assert false; continue }
+        assert problem.message.contains(item.1)
+    }
+}
+
 test "SHACL datatype checks lexical forms without coercing or rewriting literals" {
     let cases: Vec<(str, str, bool)> = [
         ("integer", "\"+000123456789012345678901234567890\"^^xsd:integer", true),

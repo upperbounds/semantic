@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run selected W3C SHACL 1.0 datatype fixtures against a built semantic binary."""
+"""Run selected W3C SHACL 1.0 fixtures against a built semantic binary."""
 
 import argparse
 from pathlib import Path
@@ -15,9 +15,11 @@ PROJECT = Path(__file__).resolve().parent.parent
 CASES = (
     "core/node/datatype-001.ttl",
     "core/node/datatype-002.ttl",
+    "core/node/or-001.ttl",
     "core/property/datatype-001.ttl",
     "core/property/datatype-002.ttl",
-    # Property datatype-003 requires sh:or.
+    "core/property/datatype-003.ttl",
+    "core/property/or-001.ttl",
 )
 
 PREFIX = "PREFIX sh: <http://www.w3.org/ns/shacl#>\n"
