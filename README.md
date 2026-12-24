@@ -29,9 +29,9 @@ Query, convert, validate, and reason over RDF from the command line. `semantic` 
 On x86-64 Linux with glibc 2.34 or newer (such as Ubuntu 22.04 or Debian 12), download the [latest release](https://github.com/upperbounds/semantic/releases/latest):
 
 ```sh
-curl -LO https://github.com/upperbounds/semantic/releases/download/v0.1.0/semantic-0.1.0-linux-x86_64.tar.gz
-tar -xzf semantic-0.1.0-linux-x86_64.tar.gz
-cd semantic-0.1.0-linux-x86_64
+curl -LO https://github.com/upperbounds/semantic/releases/download/v0.2.0/semantic-0.2.0-linux-x86_64.tar.gz
+tar -xzf semantic-0.2.0-linux-x86_64.tar.gz
+cd semantic-0.2.0-linux-x86_64
 ./semantic --help
 ```
 
