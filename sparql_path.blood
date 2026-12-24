@@ -95,59 +95,59 @@ priv fn path_alternative(mut p: Parser, text: str, depth: u64) -> Path fails { s
     .Alternative(move paths)
 }
 
-// These functions return the nodes that a path reaches, in order. They may stop early, but not
+// These functions take and return term IDs. A constant that the graph lacks has the ID after the last
+// term, which has no edges. They return the nodes that a path reaches, in order. They may stop early, but not
 // before the first `enough` of them.
-priv fn path_edges(budget: Budget, graph: GraphIndex, start: semantic.rdf.Object, reverse: bool, link: Option<str>,
-excluded: Vec<str>, enough: u64) -> Vec<semantic.rdf.Object> needs { std.sys.Clock } {
-    let edges = if reverse { graph.incoming.get_view(start) } else { graph.outgoing.get_view(start) }
-    let .Some(edges_at_node) = edges else { return [] }
-    let ends: Vec<semantic.rdf.Object> = []
-    let seen: Set<semantic.rdf.Object> = Set.new()
-    for i in 0..edges_at_node.len() {
+priv fn path_edges(budget: Budget, graph: GraphIndex, start: u32, reverse: bool, link: Option<str>,
+excluded: Vec<str>, enough: u64) -> Vec<u32> needs { std.sys.Clock } {
+    let edges = if reverse { edges_of(graph.incoming, start) } else { edges_of(graph.outgoing, start) }
+    let ends: Vec<u32> = []
+    let seen: Set<u32> = Set.new()
+    for place in edges {
         if ends.len() >= enough || exhausted(budget) { break }
-        let triple = graph.triples[edges_at_node[i]]
-        let .Resource(.Iri(predicate)) = triple[1] else { continue }
-        let end = triple[if reverse { 0 } else { 2 }]
+        let triple = graph.triples.items_view()[place.to_u64()]
+        let .Resource(.Iri(predicate)) = term_at(graph, triple.predicate) else { continue }
+        let end = if reverse { triple.subject } else { triple.object }
         if link is .Some(id) {
-            if predicate == id && reserve(budget, 80) { ends.push(end.clone()) }
-        } else if !excluded.contains(predicate) && seen.insert(end.clone()) && reserve(budget, 80) {
-            ends.push(end.clone())
+            if predicate == id && reserve(budget, 80) { ends.push(end) }
+        } else if !excluded.contains(predicate) && seen.insert(end) && reserve(budget, 80) {
+            ends.push(end)
         }
     }
     move ends
 }
 
 // Also stops after reaching `target`, because no node is reached twice.
-priv fn repeat_path(budget: Budget, graph: GraphIndex, path: Path, start: semantic.rdf.Object, reverse: bool, include_zero: bool,
-transitive: bool, enough: u64, target: Option<semantic.rdf.Object>) -> Vec<semantic.rdf.Object> needs { std.sys.Clock } {
-    let seen: Set<semantic.rdf.Object> = Set.new()
-    let ends: Vec<semantic.rdf.Object> = []
+priv fn repeat_path(budget: Budget, graph: GraphIndex, path: Path, start: u32, reverse: bool, include_zero: bool,
+transitive: bool, enough: u64, target: Option<u32>) -> Vec<u32> needs { std.sys.Clock } {
+    let seen: Set<u32> = Set.new()
+    let ends: Vec<u32> = []
     if include_zero {
-        let _ = seen.insert(start.clone())
-        ends.push(start.clone())
+        let _ = seen.insert(start)
+        ends.push(start)
     }
     for end in path_from(budget, graph, path, start, reverse, std.u64.MAX) {
-        if seen.insert(end.clone()) { ends.push(end.clone()) }
+        if seen.insert(end) { ends.push(end) }
     }
     if !transitive { return move ends }
     let next: u64 = if include_zero { 1 } else { 0 }
     while next < ends.len() && ends.len() < enough && !exhausted(budget) {
         if target is .Some(node) && seen.contains(node) { break }
         for end in path_from(budget, graph, path, ends[next], reverse, std.u64.MAX) {
-            if seen.insert(end.clone()) { ends.push(end.clone()) }
+            if seen.insert(end) { ends.push(end) }
         }
         next += 1
     }
     move ends
 }
 
-priv fn path_from(budget: Budget, graph: GraphIndex, path: Path, start: semantic.rdf.Object, reverse: bool,
-enough: u64) -> Vec<semantic.rdf.Object> needs { std.sys.Clock } {
+priv fn path_from(budget: Budget, graph: GraphIndex, path: Path, start: u32, reverse: bool,
+enough: u64) -> Vec<u32> needs { std.sys.Clock } {
     match path {
         .Link(id) => path_edges(budget, graph, start, reverse, .Some(id.clone()), [], enough),
         .Inverse(inner) => path_from(budget, graph, inner, start, !reverse, enough),
         .Negated { forward, backward } => {
-            let ends: Vec<semantic.rdf.Object> = []
+            let ends: Vec<u32> = []
             if !forward.is_empty() || backward.is_empty() {
                 ends.append_move(path_edges(budget, graph, start, reverse, .None, forward, enough))
             }
@@ -157,9 +157,9 @@ enough: u64) -> Vec<semantic.rdf.Object> needs { std.sys.Clock } {
             move ends
         },
         .Sequence(paths) => {
-            let ends: Vec<semantic.rdf.Object> = [start.clone()]
+            let ends: Vec<u32> = [start]
             for i in 0..paths.len() {
-                let next: Vec<semantic.rdf.Object> = []
+                let next: Vec<u32> = []
                 let part = if reverse { paths.len() - 1 - i } else { i }
                 let wanted = if i + 1 == paths.len() { enough } else { std.u64.MAX }
                 for node in ends {
@@ -172,7 +172,7 @@ enough: u64) -> Vec<semantic.rdf.Object> needs { std.sys.Clock } {
             move ends
         },
         .Alternative(paths) => {
-            let ends: Vec<semantic.rdf.Object> = []
+            let ends: Vec<u32> = []
             for inner in paths {
                 if ends.len() >= enough { break }
                 ends.append_move(path_from(budget, graph, inner, start, reverse, enough - ends.len()))
@@ -192,16 +192,20 @@ mut bindings: Vec<Option<semantic.rdf.Object>>) needs { std.sys.Clock, std.sys.R
     if !semantic.internal.matching.bind(from, start, mut bindings, mut added) { return }
     let end_bindings: Vec<u64> = []
     // Each end is a new row unless it must match a known term or pass a filter.
-    let target = semantic.internal.matching.bound(to, bindings)
-    let enough = if target.is_none() && found.filters.is_empty() { found.enough - found.rows.len() } else { std.u64.MAX }
+    let missing = graph.terms.len().to_u32()
+    let first = term_id(graph, start) ?? missing
+    let known = semantic.internal.matching.bound(to, bindings)
+    let target: Option<u32> = if known is .Some(term) { term_id(graph, term) } else { .None }
+    let enough = if known.is_none() && found.filters.is_empty() { found.enough - found.rows.len() } else { std.u64.MAX }
     let ends = if path is .Repeat { path: inner, include_zero, transitive } {
-        repeat_path(dataset.budget, graph, inner, start, reverse, include_zero, transitive, enough, target)
+        repeat_path(dataset.budget, graph, inner, first, reverse, include_zero, transitive, enough, target)
     } else {
-        path_from(dataset.budget, graph, path, start, reverse, enough)
+        path_from(dataset.budget, graph, path, first, reverse, enough)
     }
     for end in ends {
         if is_full(found) { break }
-        if semantic.internal.matching.bind(to, end, mut bindings, mut end_bindings) {
+        let term: view semantic.rdf.Object = if end == missing { start } else { term_at(graph, end) }
+        if semantic.internal.matching.bind(to, term, mut bindings, mut end_bindings) {
             add_match(mut found, dataset, graph, bindings)
         }
         semantic.internal.matching.undo(mut bindings, mut end_bindings)
@@ -223,20 +227,26 @@ needs { std.sys.Clock, std.sys.Random } {
         } else if to is .Some(end) {
             match_path_from(mut found, dataset, graph, path, object, subject, end, true, mut bindings)
         } else if semantic.internal.matching.bound(subject, row.bindings) is .Some(start) {
-            if graph.outgoing.contains(start) || graph.incoming.contains(start) {
+            if has_node(graph, start) {
                 match_path_from(mut found, dataset, graph, path, subject, object, start, false, mut bindings)
             }
         } else if semantic.internal.matching.bound(object, row.bindings) is .Some(end) {
-            if graph.outgoing.contains(end) || graph.incoming.contains(end) {
+            if has_node(graph, end) {
                 match_path_from(mut found, dataset, graph, path, object, subject, end, true, mut bindings)
             }
         } else {
-            for node in graph.outgoing.keys_view() {
-                match_path_from(mut found, dataset, graph, path, subject, object, node, false, mut bindings)
+            // Start once from each subject, then from each object that is never a subject, in graph order.
+            let triples = graph.triples.items_view()
+            for i in 0..triples.len() {
+                let node = triples[i].subject
+                if edges_of(graph.outgoing, node)[0].to_u64() == i {
+                    match_path_from(mut found, dataset, graph, path, subject, object, term_at(graph, node), false, mut bindings)
+                }
             }
-            for node in graph.incoming.keys_view() {
-                if !graph.outgoing.contains(node) {
-                    match_path_from(mut found, dataset, graph, path, subject, object, node, false, mut bindings)
+            for i in 0..triples.len() {
+                let node = triples[i].object
+                if edges_of(graph.incoming, node)[0].to_u64() == i && edges_of(graph.outgoing, node).is_empty() {
+                    match_path_from(mut found, dataset, graph, path, subject, object, term_at(graph, node), false, mut bindings)
                 }
             }
         }

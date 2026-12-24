@@ -1,0 +1,88 @@
+namespace semantic.sparql
+
+// The triples that have each term in one position, as places in `GraphIndex.triples` in graph order.
+priv struct Edges {
+    // Where each term's edges start in `places`, with one more entry for the end. Empty if not built.
+    starts: Vec<u32>,
+    places: Vec<u32>,
+}
+
+// A triple as term IDs.
+@derive(Copy, Eq, Hash)
+priv struct Row {
+    subject: u32,
+    predicate: u32,
+    object: u32,
+}
+
+priv fn ids(row: Row) -> [u32; 3] { [row.subject, row.predicate, row.object] }
+
+// One graph without duplicate triples. A term's ID is its position in `terms`, so the graph stores
+// each distinct term once and everything else refers to it in four bytes.
+priv struct GraphIndex {
+    terms: Map<semantic.rdf.Object, ()>,
+    triples: Set<Row>,
+    predicates: Edges,
+    outgoing: Edges,
+    incoming: Edges,
+    has_blanks: bool,
+}
+
+priv fn edges_of(edges: Edges, id: u32) -> [u32] from { edges } {
+    let at = id.to_u64()
+    if at + 1 >= edges.starts.len() { return edges.places[0..0] }
+    edges.places[edges.starts[at].to_u64()..edges.starts[at + 1].to_u64()]
+}
+
+priv fn group_edges(triples: [Row], position: u64, terms: u64) -> Edges {
+    let starts = Vec.filled<u32>(terms + 1, 0)
+    for triple in triples { starts[ids(triple)[position].to_u64() + 1] += 1 }
+    for i in 0..terms { starts[i + 1] += starts[i] }
+    let next = starts.clone()
+    let places = Vec.filled<u32>(triples.len(), 0)
+    for i in 0..triples.len() {
+        let term = ids(triples[i])[position].to_u64()
+        places[next[term].to_u64()] = i.to_u32()
+        next[term] += 1
+    }
+    Edges { starts: move starts, places: move places }
+}
+
+priv fn index_graph(triples: Vec<semantic.rdf.Triple>, endpoints: EndpointIndexes) -> GraphIndex {
+    let terms: Map<semantic.rdf.Object, ()> = Map.new()
+    let unique: Set<Row> = Set.with_capacity(triples.len())
+    let has_blanks = false
+    for triple in triples {
+        if triple.subject is .Blank(_) || triple.object is .Resource(.Blank(_)) { has_blanks = true }
+        let subject = terms.ensure(.Resource(triple.subject.clone()), ())
+        let predicate = terms.ensure(.Resource(.Iri(triple.predicate.clone())), ())
+        let object = terms.ensure(triple.object.clone(), ())
+        let _ = unique.insert(Row {
+            subject: subject.to_u32(), predicate: predicate.to_u32(), object: object.to_u32(),
+        })
+    }
+    let none = Edges { starts: [], places: [] }
+    let count = terms.len()
+    let predicates = group_edges(unique.items_view(), 1, count)
+    let outgoing = if endpoints.outgoing { group_edges(unique.items_view(), 0, count) } else { none.clone() }
+    let incoming = if endpoints.incoming { group_edges(unique.items_view(), 2, count) } else { move none }
+    GraphIndex {
+        terms: move terms, triples: move unique, predicates: move predicates,
+        outgoing: move outgoing, incoming: move incoming, has_blanks,
+    }
+}
+
+priv fn term_at(graph: GraphIndex, id: u32) -> view semantic.rdf.Object from { graph } {
+    let terms: [semantic.rdf.Object] = graph.terms.keys_view()
+    terms[id.to_u64()]
+}
+
+priv fn term_id(graph: GraphIndex, term: semantic.rdf.Object) -> Option<u32> {
+    if graph.terms.index_of_opt(term) is .Some(at) { .Some(at.to_u32()) } else { .None }
+}
+
+// Whether a term is the subject or object of any triple.
+priv fn has_node(graph: GraphIndex, term: semantic.rdf.Object) -> bool {
+    let .Some(id) = term_id(graph, term) else { return false }
+    !edges_of(graph.outgoing, id).is_empty() || !edges_of(graph.incoming, id).is_empty()
+}

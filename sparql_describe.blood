@@ -49,16 +49,16 @@ priv fn describe(query: Query, index: DatasetIndex) -> Vec<semantic.rdf.Triple> 
     while at < pending.len() {
         let subject = pending[at].clone()
         at += 1
-        let .Some(edges) = graph.outgoing.get_view(.Resource(subject.clone())) else { continue }
-        for i in 0..edges.len() {
-            let edge = edges[i]
-            let .Resource(.Iri(predicate)) = graph.triples[edge][1] else { continue }
-            let object = graph.triples[edge][2]
+        let .Some(id) = term_id(graph, .Resource(subject.clone())) else { continue }
+        for place in edges_of(graph.outgoing, id) {
+            let triple = graph.triples.items_view()[place.to_u64()]
+            let .Resource(.Iri(predicate)) = term_at(graph, triple.predicate) else { continue }
+            let object = term_at(graph, triple.object)
             if object is .Resource(node) && node is .Blank(_) && visited.insert(node.clone()) {
                 pending.push(node.clone())
             }
             result.push(semantic.rdf.Triple {
-                subject: subject.clone(), predicate: predicate.clone(), object: object.clone(),
+                subject: subject.clone(), predicate: predicate.clone(), object: object.to_owned(),
             })
         }
     }
