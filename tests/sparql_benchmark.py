@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 
 PROJECT = Path(__file__).resolve().parent.parent
 PREFIX = "PREFIX b: <urn:bench:>\n"
-DEFAULT_WORKLOADS = ("selective-join", "property-path", "grouped-sort")
+DEFAULT_WORKLOADS = ("selective-join", "property-path", "grouped-sort", "parse-only", "subject-lookup", "rdfs-query")
 PATH_STARTS = 16
 GROUP_LIMIT = 10
 GROUPED_SORT = PREFIX + """\
@@ -24,6 +24,14 @@ SELECT ?group (SUM(?value) AS ?total) WHERE {
 }
 GROUP BY ?group
 ORDER BY DESC(?total) ?group
+"""
+# The dataset has no rdf:type or b:marked triples, so every rdfs-query row depends on inference.
+SCHEMA = """\
+@prefix b: <urn:bench:> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+b:group rdfs:domain b:Member .
+b:Member rdfs:subClassOf b:Resource .
+b:selected rdfs:subPropertyOf b:marked .
 """
 QUERIES = {
     "selective-join": PREFIX + """\
@@ -44,6 +52,12 @@ SELECT ?start ?item WHERE {{
 """,
     "grouped-sort": GROUPED_SORT,
     "grouped-sort-limit": GROUPED_SORT + f"LIMIT {GROUP_LIMIT}\n",
+    "subject-lookup": PREFIX + """\
+SELECT ?property ?value WHERE { b:item0 ?property ?value }
+""",
+    "rdfs-query": PREFIX + """\
+SELECT ?item WHERE { ?item a b:Resource ; b:marked true }
+""",
 }
 HEADERS = {
     "selective-join": "?item\t?group\t?value",
@@ -51,6 +65,8 @@ HEADERS = {
     "property-path-many-starts": "?start\t?item",
     "grouped-sort": "?group\t?total",
     "grouped-sort-limit": "?group\t?total",
+    "subject-lookup": "?property\t?value",
+    "rdfs-query": "?item",
 }
 
 
@@ -87,6 +103,17 @@ def write_dataset(path, size):
 
 def expected_rows(workload, size):
     groups = group_count(size)
+    if workload == "parse-only":
+        return []
+    if workload == "subject-lookup":
+        rows = {
+            "<urn:bench:group>\t0",
+            f"<urn:bench:value>\t{item_value(0)}",
+            '<urn:bench:selected>\t"true"^^<http://www.w3.org/2001/XMLSchema#boolean>',
+        }
+        return rows | {f"<urn:bench:next>\t<urn:bench:item{i}>" for i in (1, 2) if i < size}
+    if workload == "rdfs-query":
+        return {f"<urn:bench:item{i}>" for i in range(0, size, 16)}
     if workload == "selective-join":
         return {f"<urn:bench:item{i}>\t{i % groups}\t{item_value(i)}" for i in range(0, size, 16)}
     if workload == "property-path":
@@ -106,24 +133,34 @@ def expected_rows(workload, size):
     return [f"<urn:bench:bucket{g}>\t{totals[g]}" for g in order]
 
 
-def measure(timer, binary, data, query, workspace):
+def command(workload, data, workspace):
+    if workload == "parse-only":
+        return ["validate", data]
+    inference = ["--rdfs", "--schema", workspace / "schema.ttl"] if workload == "rdfs-query" else []
+    return ["query", data, workspace / f"{workload}.rq", *inference]
+
+
+def measure(timer, binary, workload, data, workspace):
     output = workspace / "stdout"
     measured = subprocess.run(
-        [timer, output, binary, "query", data, query], capture_output=True, encoding="utf-8", errors="replace",
+        [timer, output, binary, *command(workload, data, workspace)],
+        capture_output=True, encoding="utf-8", errors="replace",
     )
     if measured.returncode != 0:
-        raise ValueError(f"{query.stem} exited with status {measured.returncode}: {measured.stderr.strip()}")
+        raise ValueError(f"{workload} exited with status {measured.returncode}: {measured.stderr.strip()}")
     elapsed, peak_bytes = map(int, measured.stdout.split())
     return {"elapsed_seconds": elapsed / 1e9, "peak_rss_bytes": peak_bytes}, output
 
 
-def verify(output, workload, expected):
+def verify(output, workload, first_line, expected):
     with output.open(encoding="utf-8") as source:
         header = source.readline().removesuffix("\n")
         rows = [line.removesuffix("\n") for line in source]
+    if header != first_line:
+        raise ValueError(f"{workload}: unexpected first line {header!r}, expected {first_line!r}")
     values = set(rows) if isinstance(expected, set) else rows
-    if header != HEADERS[workload] or len(rows) != len(expected) or values != expected:
-        raise ValueError(f"{workload}: unexpected TSV output ({len(rows)} rows, expected {len(expected)})")
+    if len(rows) != len(expected) or values != expected:
+        raise ValueError(f"{workload}: unexpected output ({len(rows)} rows, expected {len(expected)})")
 
 
 def integer_at_least(minimum):
@@ -141,10 +178,11 @@ def integer_at_least(minimum):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=PROJECT / "semantic", help="built semantic executable")
+    parser.add_argument("--server-binary", type=Path, help="built semantic-serve executable; only its size is reported")
     parser.add_argument("--sizes", type=integer_at_least(1), nargs="+", default=[1000, 4000, 10000],
                         help="dataset sizes in resource count (default: 1000 4000 10000)")
-    parser.add_argument("--workload", choices=QUERIES, action="append",
-                        help="workload to run; repeat to compare, or omit for the three original workloads")
+    parser.add_argument("--workload", choices=[*QUERIES, "parse-only"], action="append",
+                        help="workload to run; repeat to compare, or omit for the default workloads")
     parser.add_argument("--warmups", type=integer_at_least(0), default=1)
     parser.add_argument("--repeats", type=integer_at_least(1), default=3)
     parser.add_argument("--json", action="store_true", help="emit metadata and individual samples as JSON")
@@ -152,8 +190,12 @@ def main():
     if sys.platform not in {"linux", "darwin"}:
         parser.error("per-process peak RSS measurement requires Linux or macOS")
     binary = args.binary.resolve()
-    if not binary.is_file() or not os.access(binary, os.X_OK):
-        parser.error(f"{binary} is not an executable; run blood build or pass --binary")
+    server = args.server_binary.resolve() if args.server_binary else None
+    for path, option in ((binary, "--binary"), (server, "--server-binary")):
+        if path and (not path.is_file() or not os.access(path, os.X_OK)):
+            parser.error(f"{path} is not an executable; run blood build or pass {option}")
+    binary_bytes = binary.stat().st_size
+    server_bytes = server.stat().st_size if server else None
     workloads = list(dict.fromkeys(args.workload or DEFAULT_WORKLOADS))
 
     results = []
@@ -168,17 +210,18 @@ def main():
                 check=True,
             )
             data = workspace / "data.ttl"
-            for workload in workloads:
-                (workspace / f"{workload}.rq").write_text(QUERIES[workload], encoding="ascii")
+            (workspace / "schema.ttl").write_text(SCHEMA, encoding="ascii")
+            for name, query in QUERIES.items():
+                (workspace / f"{name}.rq").write_text(query, encoding="ascii")
             for size in args.sizes:
                 triples = write_dataset(data, size)
                 for workload in workloads:
-                    query = workspace / f"{workload}.rq"
+                    first_line = HEADERS.get(workload, f"{data}: valid turtle, {triples} triples")
                     expected = expected_rows(workload, size)
                     samples = []
                     for i in range(args.warmups + args.repeats):
-                        sample, output = measure(timer, binary, data, query, workspace)
-                        verify(output, workload, expected)
+                        sample, output = measure(timer, binary, workload, data, workspace)
+                        verify(output, workload, first_line, expected)
                         if i >= args.warmups:
                             samples.append(sample)
                     results.append({
@@ -196,6 +239,8 @@ def main():
     if args.json:
         print(json.dumps({
             "binary": str(binary),
+            "binary_bytes": binary_bytes,
+            **({"server_binary": str(server), "server_binary_bytes": server_bytes} if server else {}),
             "platform": platform.platform(),
             "warmups": args.warmups,
             "repeats": args.repeats,
@@ -209,6 +254,9 @@ def main():
             print(f"{result['resources']:>10} {result['triples']:>10} {result['workload']:<{width}} "
                   f"{result['rows']:>10} {result['median_seconds'] * 1000:>10.2f} "
                   f"{result['max_peak_rss_bytes'] / 2**20:>10.2f}")
+        print(f"semantic executable: {binary_bytes:,} bytes")
+        if server:
+            print(f"semantic-serve executable: {server_bytes:,} bytes")
 
 
 if __name__ == "__main__":
