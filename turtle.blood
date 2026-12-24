@@ -141,11 +141,6 @@ priv fn hex(b: u8) -> Option<u32> {
     .None
 }
 
-priv fn iri_forbidden(cp: u32) -> bool {
-    cp <= 32 || cp == 34 || cp == 60 || cp == 62 || cp == 92 ||
-        cp == 94 || cp == 96 || cp == 123 || cp == 124 || cp == 125
-}
-
 priv fn escape(mut p: Reader, text: str, iri: bool) -> str fails { ParseError } {
     p.at += 1
     if p.at == text.len() { fail error(p, text, "unterminated escape") }
@@ -162,7 +157,7 @@ priv fn escape(mut p: Reader, text: str, iri: bool) -> str fails { ParseError } 
         if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
             fail error(p, text, "escape is not a Unicode scalar")
         }
-        if iri && iri_forbidden(cp) { fail error(p, text, "invalid IRI character") }
+        if iri && semantic.iri.forbidden(cp) { fail error(p, text, "invalid IRI character") }
         return std.text.from_scalar(cp)
     }
     if iri { fail error(p, text, "expected a Unicode escape in IRI") }
@@ -194,7 +189,7 @@ priv fn read_delimited(mut p: Reader, text: str, ending: str, iri: bool) -> str 
             value.push(escape(mut p, text, iri)?)
             start = p.at
         } else {
-            if iri && iri_forbidden(b.to_u32()) { fail error(p, text, "invalid IRI character") }
+            if iri && semantic.iri.forbidden(b.to_u32()) { fail error(p, text, "invalid IRI character") }
             if !iri && ending.len() == 1 && (b == '\n' || b == '\r') {
                 fail error(p, text, "newline in short string")
             }

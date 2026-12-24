@@ -1,0 +1,72 @@
+namespace semantic.rdf
+
+priv const SUBTAGS: str = "en pt-br zh-hant-tw x-private i-klingon de-1996"
+
+priv fn accepts_iri(iri: str) -> bool {
+    let _ = Node.iri(iri) catch { InvalidTerm { .. } => return false }
+    true
+}
+
+priv fn accepts_label(label: str) -> bool {
+    let _ = Node.blank(label) catch { InvalidTerm { .. } => return false }
+    true
+}
+
+priv fn accepts_tag(tag: str) -> bool {
+    let _ = Literal.tagged("x", tag) catch { InvalidTerm { .. } => return false }
+    true
+}
+
+priv fn sample() -> Dataset fails { InvalidTerm } {
+    let triples: Vec<Triple> = []
+    let subjects: Vec<Node> = [
+        Node.iri("urn:a")?, Node.iri("http://example/\u{e9}?q=1#f")?, Node.blank("b0")?, Node.blank("0.a-b\u{b7}")?,
+    ]
+    for subject in subjects {
+        let objects: Vec<Object> = [
+            .Resource(subject.clone()), .Value(Literal.string("a \"quoted\"\nline \\")), .Value(Literal.integer(-34)),
+            .Value(Literal.boolean(true)), .Value(Literal.typed("not a date", "${XSD}date")?),
+        ]
+        for tag in SUBTAGS.split(" ") { objects.push(.Value(Literal.tagged("hi", tag)?)) }
+        for object in objects { triples.push(Triple.new(subject.clone(), "urn:p", object.clone())?) }
+    }
+    Dataset { default_graph: move triples, named_graphs: Map.new() }
+}
+
+test "constructed terms round trip through every syntax" {
+    let data = sample()?
+    let none: Map<str, str> = Map.new()
+    let turtle = semantic.load.parse(semantic.turtle.write(data.default_graph, none), .Turtle, "")?
+    assert semantic.compare.isomorphic(data, turtle.dataset)
+    let lines = semantic.load.parse(semantic.ntriples.serialize(data.default_graph), .NTriples, "")?
+    assert semantic.compare.isomorphic(data, lines.dataset)
+    let json = semantic.load.parse(semantic.jsonld.serialize(data), .JsonLd, "")?
+    assert semantic.compare.isomorphic(data, json.dataset)
+}
+
+test "constructors reject text that would produce an unreadable document" {
+    for iri in ["", "not an iri", "relative/path", "urn:a b", "urn:a>", "urn:\"", "urn:{x}", "urn:a\n", "urn:a#b#c"] {
+        assert !accepts_iri(iri)
+    }
+    for label in ["", "a b", "_:a", "a.", "-a", "a:b"] { assert !accepts_label(label) }
+    for tag in ["", "not a tag", "en-", "e", "1a", "toolonglanguage"] { assert !accepts_tag(tag) }
+    let predicate = try {
+        let _ = Triple.new(Node.iri("urn:a")?, "also bad>", .Value(Literal.integer(1)))?
+        ""
+    } catch { InvalidTerm { message } => move message }
+    assert predicate == "'also bad>' is not an absolute IRI"
+    let untagged = try {
+        let _ = Literal.typed("hi", LANG_STRING)?
+        ""
+    } catch { InvalidTerm { message } => move message }
+    assert untagged == "text in a language needs a tag; use Literal.tagged"
+}
+
+test "constructed literals equal parsed ones" {
+    let parsed = semantic.load.parse("<urn:a> <urn:p> 34, true, \"hi\", \"oi\"@pt-BR .", .Turtle, "")?.dataset.default_graph
+    let built: Vec<Literal> = [
+        Literal.integer(34), Literal.boolean(true), Literal.string("hi"), Literal.tagged("oi", "pt-BR")?,
+    ]
+    assert parsed.len() == 4
+    for i in 0..4 { assert parsed[i].object == .Value(built[i].clone()) }
+}

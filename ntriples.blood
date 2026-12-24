@@ -80,11 +80,6 @@ priv fn escape(mut c: Cursor, text: str, iri: bool) -> str fails { ParseError } 
     }
 }
 
-priv fn iri_forbidden(b: u8) -> bool {
-    b <= 32 || b == '<' || b == '>' || b == '"' || b == '{' || b == '}' ||
-        b == '|' || b == '^' || b == '`' || b == '\\'
-}
-
 priv fn delimited(mut c: Cursor, text: str, end: u8) -> str fails { ParseError } {
     let iri = end == '>'
     let value = ""
@@ -99,11 +94,11 @@ priv fn delimited(mut c: Cursor, text: str, end: u8) -> str fails { ParseError }
         if b == '\\' {
             value.push(text[start..c.at])
             let decoded = escape(mut c, text, iri)?
-            if iri && iri_forbidden(decoded.byte(0)) { fail error(c, "invalid IRI character") }
+            if iri && semantic.iri.forbidden(decoded.byte(0).to_u32()) { fail error(c, "invalid IRI character") }
             value.push(decoded)
             start = c.at
         } else {
-            if iri && iri_forbidden(b) { fail error(c, "invalid IRI character") }
+            if iri && semantic.iri.forbidden(b.to_u32()) { fail error(c, "invalid IRI character") }
             c.at += 1
         }
     }
@@ -137,24 +132,34 @@ priv fn blank_start(cp: u32) -> bool {
         (cp >= 0xFDF0 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0xEFFFF)
 }
 
+// The end of the longest blank node label at `start`. A label cannot end with a dot.
+priv fn label_end(text: str, start: u64) -> u64 {
+    let at = start
+    let end = start
+    for cp in text[start..text.len()].chars() {
+        if at == start && !blank_start(cp) { break }
+        if blank_start(cp) || cp == 45 || cp == 0xB7 ||
+            (cp >= 0x300 && cp <= 0x36F) || (cp >= 0x203F && cp <= 0x2040) {
+            at += std.text.from_scalar(cp).len()
+            end = at
+        } else if cp == 46 {
+            at += 1
+        } else {
+            break
+        }
+    }
+    end
+}
+
+/// Whether text can follow `_:` as a blank node label.
+pub fn is_label(text: str) -> bool { !text.is_empty() && label_end(text, 0) == text.len() }
+
 priv fn read_node(mut c: Cursor, text: str) -> semantic.rdf.Node fails { ParseError } {
     if peek(c, text) == '<' { return .Iri(read_iri(mut c, text)?) }
     expect(mut c, text, '_', "expected an IRI or blank node")?
     expect(mut c, text, ':', "expected ':' after '_'")?
     let start = c.at
-    let end = start
-    for cp in text[start..text.len()].chars() {
-        if c.at == start && !blank_start(cp) { break }
-        if blank_start(cp) || cp == 45 || cp == 0xB7 ||
-            (cp >= 0x300 && cp <= 0x36F) || (cp >= 0x203F && cp <= 0x2040) {
-            c.at += std.text.from_scalar(cp).len()
-            end = c.at
-        } else if cp == 46 {
-            c.at += 1
-        } else {
-            break
-        }
-    }
+    let end = label_end(text, start)
     if end == start { fail error(c, "expected a blank node label") }
     c.at = end
     .Blank(text[start..end].clone())

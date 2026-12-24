@@ -22,7 +22,7 @@ pub fn Names.new(prefixes: Map<str, str>) -> Names {
 priv fn writable_iri(iri: str) -> bool {
     if !semantic.iri.is_absolute(iri) { return false }
     for cp in iri.chars() {
-        if iri_forbidden(cp) { return false }
+        if semantic.iri.forbidden(cp) { return false }
     }
     true
 }

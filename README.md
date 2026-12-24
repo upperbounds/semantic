@@ -176,11 +176,25 @@ priv fn names(text: str) -> Vec<str> needs { std.sys.Clock, std.sys.Random } fai
 - A store is read-only, so several threads can query it at once.
 - Queries with `FROM` clauses build a new index each time they run.
 
+To create data, use the checked constructors:
+
+```blood
+priv fn person(iri: str, name: str, age: i64) -> Vec<semantic.rdf.Triple> fails { semantic.rdf.InvalidTerm } {
+    let node = semantic.rdf.Node.iri(iri)?
+    [
+        semantic.rdf.Triple.new(node.clone(), "http://xmlns.com/foaf/0.1/name", .Value(semantic.rdf.Literal.string(name)))?,
+        semantic.rdf.Triple.new(node.clone(), "http://xmlns.com/foaf/0.1/age", .Value(semantic.rdf.Literal.integer(age)))?,
+    ]
+}
+```
+
+They reject relative or malformed IRIs, blank node labels, and language tags. `Literal` also has `boolean`, `tagged` for text in a language, and `typed` for any other datatype. Building the enums and structs directly skips these checks, and the writers do not repeat them.
+
 | File | Purpose |
 | --- | --- |
 | `load.blood`, `format.blood` | Reading any supported format, with its prefixes and base |
 | `store.blood` | A read-only dataset, indexed for repeated queries |
-| `rdf.blood` | RDF triple and dataset types |
+| `rdf.blood`, `rdf_terms.blood`, `rdf_language.blood` | RDF triple and dataset types, and checked constructors |
 | `iri.blood` | Absolute-IRI checks and reference resolution |
 | `ntriples.blood`, `nquads.blood` | Line-oriented parsing and serialization |
 | `turtle.blood`, `turtle_write.blood`, `trig.blood` | Turtle and TriG parsing and readable output |

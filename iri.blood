@@ -25,6 +25,26 @@ pub fn is_absolute(value: str) -> bool {
     scheme_end(value) != 0
 }
 
+/// Characters that no RDF syntax allows inside an IRI, even when escaped.
+pub fn forbidden(cp: u32) -> bool {
+    cp <= 32 || cp == 34 || cp == 60 || cp == 62 || cp == 92 ||
+        cp == 94 || cp == 96 || cp == 123 || cp == 124 || cp == 125
+}
+
+/// Whether an IRI is absolute and can be written and read back in every supported syntax.
+pub fn is_portable(value: str) -> bool {
+    if !is_absolute(value) { return false }
+    let fragment = false
+    for cp in value.chars() {
+        if forbidden(cp) { return false }
+        if cp == 35 {
+            if fragment { return false }
+            fragment = true
+        }
+    }
+    true
+}
+
 priv fn parts(value: str) -> Parts {
     let fragment_at = value.find("#") ?? value.len()
     let before_fragment = value[0..fragment_at]
