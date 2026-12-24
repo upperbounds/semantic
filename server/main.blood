@@ -90,9 +90,10 @@ priv const POLL_NS: u64 = 100_000_000
 // The signal can arrive shortly before the terminal is gone, so keep checking for a second.
 priv const TERMINAL_CHECKS: u64 = 10
 
-// A closed terminal still counts as one, so ask whether it hung up.
+// Whether the terminal on standard error is gone. Linux no longer counts a closed terminal as
+// one; macOS does, but reports that it hung up.
 priv fn terminal_closed() -> bool needs { std.sys.Stdio, std.os.Libc } {
-    if !std.sys.Stdio.is_tty(2) { return false }
+    if !std.sys.Stdio.is_tty(2) { return true }
     let descriptors = std.os.poll_batch(2, std.os.POLLHUP)
     let reported = std.os.Libc.poll(mut descriptors, std.ffi.CNfds.from_u64(1), 0) ?? 0
     reported > 0
@@ -103,6 +104,7 @@ priv fn terminal_closed() -> bool needs { std.sys.Stdio, std.os.Libc } {
 // unseen.
 priv fn reload_on_hangup(args: Args, handle: http.ServerHandle, loaded: u64,
 shared: std.sync.Shared<std.sync.Mutex<Current>>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let in_terminal = std.sys.Stdio.is_tty(2)
     let seen = loaded
     let checks: u64 = 0
     while !handle.wait_timeout(POLL_NS) {
@@ -111,7 +113,7 @@ shared: std.sync.Shared<std.sync.Mutex<Current>>) needs { std.sys.Fs, std.sys.St
         if received { checks = TERMINAL_CHECKS }
         if checks > 0 {
             checks -= 1
-            if terminal_closed() {
+            if in_terminal && terminal_closed() {
                 handle.shutdown()
                 return
             }
