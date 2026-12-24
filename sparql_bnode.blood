@@ -5,11 +5,10 @@ priv struct BlankNodes {
     next: std.cell.Cell<u64>,
 }
 
-priv fn blank_prefix(dataset: semantic.rdf.Dataset) -> str {
+priv fn blank_prefix(reserved: Set<str>) -> str {
     // Reserve the prefix of every dataset label that could occupy our namespace.
     // Template labels start with "construct", so they cannot occupy it.
     let prefixes: Set<str> = Set.new()
-    let reserved = dataset_blanks(dataset)
     for label in reserved.items_view() {
         if !label.starts_with("bnode") { continue }
         let end = label.find("_") ?? label.len()

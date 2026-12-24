@@ -21,20 +21,54 @@ priv layer std.sys.Random.SparqlUnavailable: std.sys.Random {
     }
 }
 
-priv fn select_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Result fails { MissingGraph } {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { select(query, dataset)? }
+priv struct Unexpected {
+    message: str,
 }
 
-priv fn ask_fixed(query: Query, dataset: semantic.rdf.Dataset) -> bool fails { MissingGraph } {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { ask(query, dataset)? }
+// Every fixed query also runs over a complete index, as a store would, and must give the same answer.
+priv fn run_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Answer fails { MissingGraph, Unexpected } {
+    let single = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { run(query, dataset)? }
+    let indexed = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        run_indexed(query, dataset, Index.new(dataset))?
+    }
+    let same = match single {
+        .Rows(left) => if indexed is .Rows(right) { left.columns == right.columns && left.rows == right.rows } else { false },
+        .Boolean(left) => if indexed is .Boolean(right) { left == right } else { false },
+        .Graph(left) => if indexed is .Graph(right) { left == right } else { false },
+    }
+    if !same { fail Unexpected { message: "the indexed answer differs" } }
+    move single
 }
 
-priv fn construct_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> fails { MissingGraph } {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { construct(query, dataset)? }
+priv fn select_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Result fails { MissingGraph, Unexpected } {
+    let .Rows(result) = run_fixed(query, dataset)? else { fail Unexpected { message: "expected rows" } }
+    result.clone()
 }
 
-priv fn describe_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> fails { MissingGraph } {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { describe(query, dataset)? }
+priv fn ask_fixed(query: Query, dataset: semantic.rdf.Dataset) -> bool fails { MissingGraph, Unexpected } {
+    let .Boolean(result) = run_fixed(query, dataset)? else { fail Unexpected { message: "expected a boolean" } }
+    result
+}
+
+priv fn construct_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> fails { MissingGraph, Unexpected } {
+    let .Graph(result) = run_fixed(query, dataset)? else { fail Unexpected { message: "expected a graph" } }
+    result.clone()
+}
+
+priv fn describe_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> fails { MissingGraph, Unexpected } {
+    construct_fixed(query, dataset)?
+}
+
+priv fn select_with(query: Query, dataset: semantic.rdf.Dataset) -> Result
+needs { std.sys.Clock, std.sys.Random } fails { MissingGraph, Unexpected } {
+    let .Rows(result) = run(query, dataset)? else { fail Unexpected { message: "expected rows" } }
+    result.clone()
+}
+
+priv fn ask_with(query: Query, dataset: semantic.rdf.Dataset) -> bool
+needs { std.sys.Clock, std.sys.Random } fails { MissingGraph, Unexpected } {
+    let .Boolean(result) = run(query, dataset)? else { fail Unexpected { message: "expected a boolean" } }
+    result
 }
 
 test "SPARQL SELECT joins triple patterns and projects TSV in query order" {
@@ -964,7 +998,7 @@ test "SPARQL ASK respects pagination and trailing VALUES" {
     let found = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 2 }", "")?
     let skipped = parse("ASK { <urn:a> <urn:p> ?n } OFFSET 1 VALUES ?n { 1 }", "")?
     let limited = parse("ASK {} LIMIT 0", "")?
-    assert found.is_ask && ask_fixed(found, dataset)?
+    assert found.form == .Ask && ask_fixed(found, dataset)?
     assert !ask_fixed(skipped, dataset)? && !ask_fixed(limited, dataset)?
 }
 
@@ -1018,7 +1052,7 @@ test "SPARQL CONSTRUCT emits distinct valid triples after selecting solutions" {
         """,
         "",
     )?
-    assert is_construct(query)
+    assert query.form == .Construct
     assert semantic.turtle.serialize(construct_fixed(query, dataset)?) == "<urn:a> <urn:p> \"value\" .\n"
 }
 
@@ -1158,7 +1192,7 @@ test "SPARQL DESCRIBE follows blank-node cycles without following IRIs or incomi
     )?
     let query = parse("BASE <urn:ex:/> PREFIX : <urn:ex:> DESCRIBE :root :root <missing>", "")?
     let graph = describe_fixed(query, dataset)?
-    assert is_describe(query)
+    assert query.form == .Describe
     assert graph.len() == 4
     for triple in graph { assert triple.predicate == "urn:ex:edge" }
     let turtle = semantic.turtle.serialize(graph)
@@ -1266,7 +1300,7 @@ test "SPARQL reports a missing dataset graph even when a query would skip matche
     let dataset = semantic.trig.parse("<urn:present> {}", "")?
     let query = parse("ASK FROM <urn:present> FROM NAMED <urn:missing> {} LIMIT 0", "")?
     let missing = try {
-        let _ = ask_fixed(query, dataset)?
+        provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { let _ = run(query, dataset)? }
         ""
     } catch { MissingGraph { iri } => move iri }
     assert missing == "urn:missing"
@@ -1394,8 +1428,8 @@ test "SPARQL NOW reads the clock once per evaluation across subqueries and EXIST
     let next = parse("SELECT (now() AS ?stamp) {}", "")?
     provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
         std.sys.Clock.Test.set_step(std.time.Duration { ns: 1000000001 })
-        assert ask(query, dataset)?
-        assert tsv(select(next, dataset)?) ==
+        assert ask_with(query, dataset)?
+        assert tsv(select_with(next, dataset)?) ==
             "?stamp\n\"1970-01-01T00:00:01.000000001Z\"^^<http://www.w3.org/2001/XMLSchema#dateTime>\n"
     }
 }
@@ -1681,8 +1715,8 @@ test "SPARQL RAND returns fresh doubles in the half-open unit interval" {
         "",
     )?
     provide { std.sys.Clock.Fixed, std.sys.Random.SparqlTest } {
-        assert ask(query, dataset)?
-        assert tsv(select(grouped, dataset)?) == "?draws\n2\n"
+        assert ask_with(query, dataset)?
+        assert tsv(select_with(grouped, dataset)?) == "?draws\n2\n"
     }
 }
 
@@ -1700,7 +1734,7 @@ test "SPARQL UUID and STRUUID generate separate version 4 identifiers across dup
         "",
     )?
     provide { std.sys.Clock.Fixed, std.sys.Random.SparqlTest } {
-        let rows = select(query, dataset)?.rows
+        let rows = select_with(query, dataset)?.rows
         assert rows.len() == 2
         assert rows[0][0] == rows[1][0]
         let seen: Set<str> = Set.new()
@@ -1732,7 +1766,7 @@ test "SPARQL random source failures are recoverable expression errors" {
         "ASK { BIND(UUID() AS ?failed) FILTER(!BOUND(?failed) && sameTerm(COALESCE(STRUUID(), RAND(), true), true)) }",
         "",
     )?
-    provide { std.sys.Clock.Fixed, std.sys.Random.SparqlUnavailable } { assert ask(query, dataset)? }
+    provide { std.sys.Clock.Fixed, std.sys.Random.SparqlUnavailable } { assert ask_with(query, dataset)? }
 }
 
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {

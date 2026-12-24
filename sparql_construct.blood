@@ -42,9 +42,6 @@ priv fn parse_construct(mut p: Parser, text: str, shorthand: bool) -> (Template,
     (Template { triples: move triples, blanks: move blanks }, Group { steps: move steps, filters: [] })
 }
 
-/// Reports whether a query produces a graph.
-pub fn is_construct(query: Query) -> bool { query.template.is_some() }
-
 priv fn reserve_blank(mut reserved: Set<str>, node: semantic.rdf.Node) {
     if node is .Blank(label) { let _ = reserved.insert(label.clone()) }
 }
@@ -82,19 +79,11 @@ priv fn instantiate(slots: [semantic.matching.Slot; 3], bindings: Vec<Option<sem
     .Some(semantic.rdf.Triple { subject: subject.clone(), predicate: predicate.clone(), object: object.clone() })
 }
 
-/// Instantiates the CONSTRUCT template over the query solutions, yielding an RDF graph.
-pub fn construct(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple>
-needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
-    let selected = selected_dataset(query, dataset)?
-    if selected is .Some(data) { return construct_graph(query, data) }
-    construct_graph(query, dataset)
-}
-
-priv fn construct_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple>
-needs { std.sys.Clock, std.sys.Random } {
+// Instantiates the CONSTRUCT template over the query solutions.
+priv fn construct(query: Query, index: DatasetIndex, reserved: Set<str>) -> Vec<semantic.rdf.Triple>
+needs { std.sys.Random } {
     let .Some(template) = query.template else { return [] }
     if query.modifiers.limit == 0 || template.triples.is_empty() { return [] }
-    let index = index_dataset(dataset, query)
     let rows = query_rows(query, index, index.default_graph)
     let start = std.num.min(query.modifiers.offset, rows.len())
     let end = start + std.num.min(query.modifiers.limit, rows.len() - start)
@@ -102,7 +91,6 @@ needs { std.sys.Clock, std.sys.Random } {
     let order = query.modifiers.order
     let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index, index.default_graph) }
 
-    let reserved = if template.blanks.is_empty() { Set.new<str>() } else { dataset_blanks(dataset) }
     let next_blank: u64 = 0
     let seen: Set<semantic.rdf.Triple> = Set.new()
     let triples: Vec<semantic.rdf.Triple> = []

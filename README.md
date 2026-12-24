@@ -136,11 +136,31 @@ It does not evaluate N3 built-ins, nested or backward rules, collections, quoted
 
 ## Library
 
-The command line is a thin layer over modules you can call from Blood. Start with `semantic.load.parse`, which reads text in any supported format and reports failures as one error type.
+The command line is a thin layer over modules you can call from Blood. To query data, load it into a `Store`, which indexes it once and can then answer any number of queries:
+
+```blood
+priv fn names(text: str) -> Vec<str> needs { std.sys.Clock, std.sys.Random } fails { semantic.load.Error } {
+    let store = semantic.store.Store.open(semantic.load.parse(text, .Turtle, "")?)
+    let .Rows(result) = store.run("SELECT ?name { ?person foaf:name ?name }")? else { return [] }
+    let .Some(name) = result.column("name") else { return [] }
+    let names: Vec<str> = []
+    for row in result.rows {
+        if row[name] is .Some(.Value(literal)) { names.push(literal.lexical.clone()) }
+    }
+    move names
+}
+```
+
+- `semantic.load.parse` reads text in any supported format. Loading and querying fail with the same error type, `semantic.load.Error`.
+- `run` answers with `.Rows` for `SELECT`, `.Boolean` for `ASK`, and `.Graph` for `CONSTRUCT` and `DESCRIBE`.
+- To repeat a query, parse it once with `prepare` and pass it to `run_query`. A prepared query also lists `warnings` about likely mistakes.
+- A store is read-only, so several threads can query it at once.
+- Queries with `FROM` clauses build a new index each time they run.
 
 | File | Purpose |
 | --- | --- |
 | `load.blood`, `format.blood` | Reading any supported format, with its prefixes and base |
+| `store.blood` | A read-only dataset, indexed for repeated queries |
 | `rdf.blood` | RDF triple and dataset types |
 | `iri.blood` | Absolute-IRI checks and reference resolution |
 | `ntriples.blood`, `nquads.blood` | Line-oriented parsing and serialization |

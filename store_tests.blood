@@ -1,0 +1,73 @@
+namespace semantic.store
+
+priv const DATA: str = "@base <http://data.example/> . @prefix ex: <urn:ex:> .\nex:a ex:name \"Ann\" ; ex:knows ex:b . ex:b ex:name \"Bob\" . <c> ex:name \"Cy\" .\nex:g { ex:a ex:age 34 }"
+
+priv fn sample() -> Store fails { semantic.load.Error } {
+    Store.open(semantic.load.parse(DATA, .Trig, "")?)
+}
+
+priv fn problem(store: Store, text: str) -> str {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        try {
+            let _ = store.run(text)?
+            ""
+        } catch { error => error.describe("query") }
+    }
+}
+
+test "a store answers every query form with the document's prefixes and base" {
+    let store = sample()?
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let .Rows(people) = store.run("SELECT ?who ?name { ?who ex:name ?name } ORDER BY ?name")? else { assert false; return }
+        let name = people.column("name") ?? 99
+        assert name == 1
+        assert people.column("nmae").is_none()
+        assert people.rows.len() == 3
+        assert people.rows[0][name] == .Some(.Value(semantic.rdf.Literal {
+            lexical: "Ann", kind: .Datatype(semantic.rdf.STRING),
+        }))
+        let .Boolean(found) = store.run("ASK { <c> ex:name \"Cy\" }")? else { assert false; return }
+        assert found
+        let .Graph(copied) = store.run("CONSTRUCT { ?s ex:label ?o } { ?s ex:name ?o }")? else { assert false; return }
+        assert copied.len() == 3
+        let .Graph(described) = store.run("DESCRIBE ex:a")? else { assert false; return }
+        assert described.len() == 2
+    }
+}
+
+test "a prepared query runs repeatedly without changing the store" {
+    let store = sample()?
+    let query = store.prepare("SELECT ?age FROM NAMED ex:g { GRAPH ex:g { ?s ex:age ?age } }")?
+    let blanks = store.prepare("SELECT (BNODE() AS ?b) { ex:a ex:name ?n }")?
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let .Rows(first) = store.run_query(blanks)? else { assert false; return }
+        for _ in 0..3 {
+            let .Rows(ages) = store.run_query(query)? else { assert false; return }
+            assert ages.rows.len() == 1
+            let .Rows(again) = store.run_query(blanks)? else { assert false; return }
+            assert again.rows == first.rows
+        }
+    }
+    assert store.document().dataset.default_graph.len() == 4
+}
+
+test "store errors share one type and keep their position" {
+    let store = sample()?
+    assert problem(store, "SELECT ?x { ?x no:p ?y }") == "query:1:19: undefined prefix 'no'"
+    assert problem(store, "ASK FROM ex:none {}") == "query: graph <urn:ex:none> is not present in the dataset"
+    assert store.prepare("SELECT ?nmae { ?s ex:name ?name }")?.warnings.len() == 1
+}
+
+test "one store serves queries from several threads" {
+    let store = sample()?
+    let query = store.prepare("SELECT ?name (BNODE() AS ?b) { ?s ex:name ?name } ORDER BY ?name")?
+    let inputs: Vec<u64> = [i for i in 0..64]
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let counts = std.tasks.par_map(inputs) { _i =>
+            let answer = store.run_query(query) catch { _ => return 0u64 }
+            if answer is .Rows(result) { result.rows.len() } else { 0u64 }
+        }
+        assert counts.len() == 64
+        assert counts.all { count => count == 3 }
+    }
+}

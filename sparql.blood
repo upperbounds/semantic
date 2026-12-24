@@ -40,8 +40,17 @@ priv struct EndpointIndexes {
     incoming: bool = false,
 }
 
+/// What a query asks for, which determines the kind of its answer.
+@derive(Copy, Eq)
+pub enum QueryForm {
+    Select,
+    Ask,
+    Construct,
+    Describe,
+}
+
 pub struct Query {
-    pub is_ask: bool,
+    pub form: QueryForm,
     /// The prefixes in effect, including any supplied by the caller.
     pub prefixes: Map<str, str>,
     /// Likely mistakes that still leave the query valid.
@@ -484,14 +493,6 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     .Subquery { query: move query, targets: move targets }
 }
 
-@derive(Copy, Eq)
-priv enum QueryForm {
-    Select,
-    Ask,
-    Construct,
-    Describe,
-}
-
 /// Reads SPARQL queries over the local dataset.
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
     parse_with_prefixes(text, base, Map.new())?
@@ -621,7 +622,7 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
     Query {
         prefixes: p.reader.prefixes(), warnings: move warnings, used_default_base: p.reader.used_default_base(),
         default_graph_only: !p.has_graph && sources.is_empty() && (p.steps > 0 || is_describe),
-        is_ask: form == .Ask, template: move template, description: move description, sources: move sources,
+        form, template: move template, description: move description, sources: move sources,
         endpoints: p.endpoints, has_bnode: p.has_bnode, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
         projections: move projections, trailing_values: move trailing_values,

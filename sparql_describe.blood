@@ -25,19 +25,8 @@ fails { semantic.turtle.ParseError } {
     move resources
 }
 
-/// Reports whether the query describes resources.
-pub fn is_describe(query: Query) -> bool { query.description.is_some() }
-
-/// Describes resources using outgoing triples and blank-node links in the default graph.
-pub fn describe(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple>
-needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
-    let selected = selected_dataset(query, dataset)?
-    if selected is .Some(data) { return describe_graph(query, data) }
-    describe_graph(query, dataset)
-}
-
-priv fn describe_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple>
-needs { std.sys.Clock, std.sys.Random } {
+// Describes resources using outgoing triples and blank-node links in the default graph.
+priv fn describe(query: Query, index: DatasetIndex) -> Vec<semantic.rdf.Triple> needs { std.sys.Random } {
     let .Some(explicit) = query.description else { return [] }
     let visited: Set<semantic.rdf.Node> = Set.new()
     let pending: Vec<semantic.rdf.Node> = []
@@ -45,7 +34,6 @@ needs { std.sys.Clock, std.sys.Random } {
         if visited.insert(node.clone()) { pending.push(node.clone()) }
     }
     if !query.columns.is_empty() && query.modifiers.limit != 0 {
-        let index = index_dataset(dataset, query)
         for row in select_rows(query, index, index.default_graph) {
             for value in row {
                 if value is .Some(.Resource(node)) && visited.insert(node.clone()) {
@@ -54,30 +42,25 @@ needs { std.sys.Clock, std.sys.Random } {
             }
         }
     }
-    if pending.is_empty() { return [] }
-
-    let graph = dataset.default_graph
-    let outgoing: Map<semantic.rdf.Node, Vec<u64>> = Map.new()
-    for i in 0..graph.len() {
-        let subject = outgoing.ensure(graph[i].subject.clone(), [])
-        outgoing.push_at(subject, i)
-    }
-    let seen: Set<semantic.rdf.Triple> = Set.new()
+    // The index holds each triple once, and each resource is visited once.
+    let graph = index.default_graph
     let result: Vec<semantic.rdf.Triple> = []
     let at: u64 = 0
     while at < pending.len() {
-        if outgoing.get_view(pending[at]) is .Some(edges) {
-            for i in 0..edges.len() {
-                let triple = graph[edges[i]]
-                if seen.insert(triple.clone()) {
-                    if triple.object is .Resource(node) && node is .Blank(_) && visited.insert(node.clone()) {
-                        pending.push(node.clone())
-                    }
-                    result.push(triple.clone())
-                }
-            }
-        }
+        let subject = pending[at].clone()
         at += 1
+        let .Some(edges) = graph.outgoing.get_view(.Resource(subject.clone())) else { continue }
+        for i in 0..edges.len() {
+            let edge = edges[i]
+            let .Resource(.Iri(predicate)) = graph.triples[edge][1] else { continue }
+            let object = graph.triples[edge][2]
+            if object is .Resource(node) && node is .Blank(_) && visited.insert(node.clone()) {
+                pending.push(node.clone())
+            }
+            result.push(semantic.rdf.Triple {
+                subject: subject.clone(), predicate: predicate.clone(), object: object.clone(),
+            })
+        }
     }
     move result
 }
