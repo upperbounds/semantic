@@ -34,6 +34,8 @@ priv fn parse_construct(mut p: Parser, text: str, shorthand: bool) -> (Template,
         // An explicit template shares variable slots with WHERE, but has its own blank nodes and scope.
         p.blanks.clear()
         p.visible.clear()
+        p.matched_slots.clear()
+        p.endpoints = EndpointIndexes {}
         p.steps = 0
     }
     (Template { triples: move triples, blanks: move blanks }, Group { steps: move steps, filters: [] })
