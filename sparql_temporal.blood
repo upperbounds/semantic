@@ -163,9 +163,13 @@ priv fn temporal_parts(lexical: str, kind: TemporalKind) -> Option<TemporalParts
 
 priv fn temporal_value(lexical: str, kind: TemporalKind) -> Option<TemporalValue> {
     let .Some(parts) = temporal_parts(lexical, kind) else { return .None }
-    let day = day_number(parts.date)
     // The implicit timezone for this local query engine is UTC.
-    let seconds = parts.seconds - (parts.offset ?? 0)
+    .Some(normalize_temporal(parts, parts.offset ?? 0))
+}
+
+priv fn normalize_temporal(parts: TemporalParts, offset: i64) -> TemporalValue {
+    let day = day_number(parts.date)
+    let seconds = parts.seconds - offset
     if seconds >= 86400 {
         day += 1
         seconds -= 86400
@@ -173,7 +177,7 @@ priv fn temporal_value(lexical: str, kind: TemporalKind) -> Option<TemporalValue
         day -= 1
         seconds += 86400
     }
-    .Some(TemporalValue { day, seconds, fraction: move parts.fraction })
+    TemporalValue { day, seconds, fraction: parts.fraction.clone() }
 }
 
 priv fn next_date(date: CalendarDate) -> CalendarDate {
