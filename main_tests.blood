@@ -27,6 +27,16 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
             @prefix sh: <http://www.w3.org/ns/shacl#> .
             <urn:shape> sh:targetNode <urn:ex:a> ; sh:closed true .
             """)?
+        std.sys.write_text("schema.ttl", """
+            @prefix ex: <urn:schema:> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:ex:name> rdfs:domain ex:Person .
+            """)?
+        std.sys.write_text("person-shapes.ttl", """
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:shape> sh:targetClass <urn:schema:Person> ;
+                sh:property [ sh:path <urn:ex:age> ; sh:minCount 1 ] .
+            """)?
         std.sys.write_text("names.rq", "SELECT ?name { ?s ex:name ?name }")?
         std.sys.write_text("relative.rq", "SELECT * { <a> ?p ?o }")?
         std.sys.Stdio.Capture.feed_text(stdin)
@@ -92,6 +102,12 @@ test "mistakes name the problem and use distinct exit statuses" {
         (["merge", "-", "-", "--from", "ttl", "--to", "nt"], 2, "only be read once"),
         (["compare", "people.ttl", "missing.ttl"], 2, "no such file"),
         (["infer", "people.ttl"], 2, "infer needs N3"),
+        (["query", "people.ttl", "names.rq", "--schema", "schema.ttl"], 2, "--schema requires --rdfs"),
+        (["validate", "people.ttl", "--rdfs"], 2, "--shapes FILE"),
+        (["validate", "people.ttl", "--shapes", "shapes.ttl", "--schema", "schema.ttl"], 2, "--schema requires --rdfs"),
+        (["query", "graphs.trig", "--rdfs", "-e", "ASK { ?s ?p ?o }"], 1, "named graphs"),
+        (["query", "people.ttl", "--rdfs", "--schema", "graphs.trig", "-e", "ASK { ?s ?p ?o }"], 1, "named graphs"),
+        (["query", "-", "--from", "turtle", "--rdfs", "--schema", "-", "-e", "ASK { ?s ?p ?o }"], 2, "local RDF file"),
         (["convert", "graphs.trig", "--to", "turtle"], 1, "cannot convert named graphs"),
     ]
     for item in cases {
@@ -134,4 +150,26 @@ test "SHACL validation distinguishes conformance, violations and failures" {
     let named = semantic_command(["validate", "graphs.trig", "--shapes", "shapes.ttl"], "", false)?
     assert named.status == 2
     assert named.err.contains("named graphs")
+}
+
+test "query and SHACL opt into the same RDFS graph as infer" {
+    let ask = "ASK { <urn:ex:a> a <urn:schema:Person> }"
+    let asserted = semantic_command(["query", "people.ttl", "-e", ask.clone()], "", false)?
+    assert asserted.status == 0 && asserted.out == "false\n"
+    let queried = semantic_command(["query", "people.ttl", "--rdfs", "--schema", "schema.ttl", "-e", ask], "", false)?
+    assert queried.status == 0 && queried.out == "true\n"
+    let ambiguous = semantic_command(["query", "people.ttl", "--rdfs", "--schema", "schema.ttl",
+        "-e", "ASK { ?s a ex:Person }"], "", false)?
+    assert ambiguous.status == 1 && ambiguous.err.contains("define it differently")
+
+    let checked = semantic_command(["validate", "people.ttl", "--shapes", "person-shapes.ttl"], "", false)?
+    assert checked.status == 0 && checked.out == "Conforms\n"
+    let inferred = semantic_command(["infer", "people.ttl", "--rdfs", "--schema", "schema.ttl"], "", false)?
+    assert inferred.status == 0
+    let piped = semantic_command(["validate", "-", "--from", "turtle", "--shapes", "person-shapes.ttl"], inferred.out, false)?
+    let direct = semantic_command(["validate", "-", "--from", "turtle", "--shapes", "person-shapes.ttl",
+        "--rdfs", "--schema", "schema.ttl"], PEOPLE, false)?
+    assert direct.status == 1 && piped.status == 1
+    assert direct.out == piped.out
+    assert direct.out.contains("<urn:ex:a> <urn:ex:age>")
 }

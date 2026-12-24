@@ -13,6 +13,9 @@ exit status `0` means conforms, `1` means violations were found, and `2` means
 validation could not complete. Multiple data files are merged into one graph.
 The shapes file is loaded separately using its own extension and base IRI.
 
+Add [`--rdfs`](inference.md#rdfs) to apply inference to the data graph before
+checking the shapes. An optional `--schema FILE` supplies the RDF schema.
+
 This preview supports node and class targets (including implicit class targets),
 property shapes with IRI paths, and `sh:minCount`, `sh:maxCount`, `sh:nodeKind`,
 and `sh:class`. Class checks follow `rdfs:subClassOf` in the data graph. Features

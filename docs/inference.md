@@ -15,15 +15,28 @@ It does not evaluate N3 built-ins, nested or backward rules, collections, quoted
 
 ## RDFS
 
+Use `--rdfs` with `query` or `validate --shapes` to infer facts in memory
+before running the query or checking the shapes:
+
 ```sh
-./semantic infer examples/people.ttl --rdfs --schema examples/people-schema.ttl > people-inferred.ttl
-./semantic validate people-inferred.ttl --shapes examples/people-shapes.ttl
+./semantic query examples/people.ttl --rdfs --schema examples/people-schema.ttl \
+  -e 'SELECT ?name { ?person a foaf:Person ; foaf:name ?name }'
+./semantic validate examples/people.ttl --rdfs --schema examples/people-schema.ttl \
+  --shapes examples/people-shapes.ttl
 ```
 
-`--rdfs` writes one Turtle graph with both asserted and inferred triples.
-`--schema` optionally adds a separate RDF file, preserving the two files'
-blank-node scopes. In this example, the range of `foaf:knows` makes Carol a
-`foaf:Person`, so SHACL reports her missing `foaf:age`.
+The range of `foaf:knows` makes Carol a `foaf:Person`, so the query includes
+her and SHACL reports her missing `foaf:age`. Omit `--schema` if the schema
+triples are already in the data.
+
+Use `infer --rdfs` to save the same graph as Turtle:
+
+```sh
+./semantic infer examples/people.ttl --rdfs --schema examples/people-schema.ttl > people-inferred.ttl
+```
+
+The graph contains both asserted and inferred triples. The optional `--schema`
+file is parsed using its own format, base IRI, and blank-node scope.
 
 This mode supports subclass and subproperty transitivity, type and property
 inheritance, and domain and range typing. It implements a subset of RDFS for
