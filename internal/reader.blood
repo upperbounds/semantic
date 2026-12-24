@@ -68,10 +68,14 @@ pub fn Reader.resume(mut p: Reader, nested: Reader) {
 }
 
 pub fn error(p: Reader, text: str, message: str) -> semantic.syntax.ParseError {
+    error_at(text, p.at, message)
+}
+
+pub fn error_at(text: str, at: u64, message: str) -> semantic.syntax.ParseError {
     let line: u64 = 1
     let column: u64 = 1
     let last_cr = false
-    for i in 0..std.num.min(p.at, text.len()) {
+    for i in 0..std.num.min(at, text.len()) {
         let b = text.byte(i)
         if b == '\r' || b == '\n' {
             if b == '\r' || !last_cr { line += 1 }

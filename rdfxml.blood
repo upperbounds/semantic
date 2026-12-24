@@ -1,0 +1,822 @@
+namespace semantic.rdfxml
+
+priv const RDF: str = semantic.rdf.RDF
+priv const XML: str = "http://www.w3.org/XML/1998/namespace"
+priv const XMLNS: str = "http://www.w3.org/2000/xmlns/"
+priv const OWL: str = "http://www.w3.org/2002/07/owl#"
+priv const SEPARATOR: str = "\u{1}"
+
+priv struct Namespace {
+    iri: str,
+    is_rdf: bool,
+    // The IRI is absolute and has only characters that IRIs allow.
+    usable: bool,
+}
+
+priv struct Binding {
+    prefix: str,
+    previous: Option<u64>,
+}
+
+// Prefixes in scope, with what each binding replaced so that the end of an element can restore it.
+priv struct Scope {
+    current: Map<str, u64>,
+    bindings: Vec<Binding>,
+}
+
+priv struct Attribute {
+    name: semantic.internal.xml.Name,
+    ns: Option<u64>,
+    value: str,
+    // The predicate, when the attribute states a property.
+    predicate: str,
+}
+
+// Positions in the attribute list of the attributes that RDF/XML itself defines.
+priv struct Syntax {
+    id: Option<u64>,
+    about: Option<u64>,
+    node_id: Option<u64>,
+    resource: Option<u64>,
+    datatype: Option<u64>,
+    parse_type: Option<u64>,
+    has_properties: bool,
+}
+
+@derive(Copy, Eq)
+priv enum Kind {
+    // rdf:RDF, which contains node elements.
+    Root,
+    // A node, which contains property elements.
+    Node,
+    // A property that contains text or one node element.
+    Property,
+    // A property whose attributes already gave its object.
+    Empty,
+    Collection,
+    // A property that contains an XML literal.
+    Literal,
+    // An element inside an XML literal.
+    Markup,
+}
+
+// An open element. Keeping these in a list lets elements nest without using the call stack.
+priv struct Frame {
+    kind: Kind,
+    name: semantic.internal.xml.Name,
+    // List lengths to restore when the element ends.
+    bindings: u64,
+    rendered: u64,
+    bases: u64,
+    languages: u64,
+    // What a node's properties describe, or the last cell of a collection.
+    subject: semantic.rdf.Node,
+    // The last number given to an rdf:li property.
+    members: u64,
+    predicate: str,
+    datatype: Option<str>,
+    // The IRI that rdf:ID gives to a property's triple, or empty.
+    statement: str,
+    has_object: bool,
+}
+
+priv struct Parser {
+    cursor: semantic.internal.xml.Cursor,
+    triples: Vec<semantic.rdf.Triple>,
+    prefixes: Map<str, str>,
+    frames: Vec<Frame>,
+    attributes: Vec<Attribute>,
+    namespaces: Vec<Namespace>,
+    scope: Scope,
+    // Prefixes already declared in the XML literal being written.
+    rendered: Scope,
+    // The last entry of each applies to the current element.
+    bases: Vec<str>,
+    languages: Vec<str>,
+    ids: Set<str>,
+    labels: Map<str, str>,
+    next_blank: u64,
+    text: str,
+    literal: str,
+    is_owl_xml: bool,
+}
+
+priv fn Scope.bind(mut s: Scope, prefix: str, ns: u64) {
+    s.bindings.push(Binding { prefix: prefix.clone(), previous: s.current.lookup(prefix) })
+    s.current.insert(prefix.clone(), ns)
+}
+
+priv fn Scope.restore(mut s: Scope, length: u64) {
+    while s.bindings.len() > length {
+        let Binding { prefix, previous } = s.bindings.pop() ?? Binding { prefix: "", previous: .None }
+        if previous is .Some(ns) { s.current.insert(move prefix, ns) } else { let _ = s.current.remove(prefix) }
+    }
+}
+
+priv fn fault(text: str, at: u64, message: str) -> semantic.syntax.ParseError {
+    semantic.internal.reader.error_at(text, at, message)
+}
+
+priv fn fresh(mut p: Parser) -> semantic.rdf.Node {
+    let label = "b${p.next_blank}"
+    p.next_blank += 1
+    .Blank(move label)
+}
+
+priv fn emit(mut triples: Vec<semantic.rdf.Triple>, subject: semantic.rdf.Node, predicate: str,
+ move object: semantic.rdf.Object) {
+    triples.push(semantic.rdf.Triple { subject: subject.clone(), predicate: predicate.clone(), object: move object })
+}
+
+priv fn iri(value: str) -> semantic.rdf.Object { .Resource(.Iri(value.clone())) }
+
+// States the innermost property, and describes the triple itself when the property has an rdf:ID.
+priv fn emit_property(mut p: Parser, move object: semantic.rdf.Object) {
+    let last = p.frames.len() - 1
+    p.frames[last].has_object = true
+    let subject = p.frames[last - 1].subject
+    let property = p.frames[last]
+    if !property.statement.is_empty() {
+        let statement = semantic.rdf.Node.Iri(property.statement.clone())
+        emit(mut p.triples, subject, property.predicate, object.clone())
+        emit(mut p.triples, statement, "${RDF}type", iri("${RDF}Statement"))
+        emit(mut p.triples, statement, "${RDF}subject", .Resource(subject.clone()))
+        emit(mut p.triples, statement, "${RDF}predicate", iri(property.predicate))
+        emit(mut p.triples, statement, "${RDF}object", move object)
+    } else {
+        emit(mut p.triples, subject, property.predicate, move object)
+    }
+}
+
+priv fn last(values: Vec<str>) -> view str { values[values.len() - 1] }
+
+priv fn has_iri_characters(value: str) -> bool {
+    for cp in value.chars() {
+        if semantic.iri.forbidden(cp) { return false }
+    }
+    true
+}
+
+priv fn resolve(p: Parser, text: str, reference: str, at: u64) -> str fails { semantic.syntax.ParseError } {
+    if !has_iri_characters(reference) { fail fault(text, at, "invalid IRI character in '$reference'") }
+    if semantic.iri.is_absolute(reference) { return reference.clone() }
+    let base = last(p.bases)
+    if base.is_empty() { fail fault(text, at, "relative IRI requires a base IRI") }
+    semantic.iri.resolve(base, reference)
+}
+
+// Language tags follow Turtle's grammar, so that every tag can be written again.
+priv fn is_language(tag: str) -> bool {
+    let bytes: [u8] = tag
+    let start: u64 = 0
+    let first = true
+    for i in 0..bytes.len {
+        let b = bytes[i]
+        if b == '-' {
+            if i == start { return false }
+            start = i + 1
+            first = false
+        } else if !(b >= 'a' && b <= 'z' || !first && b >= '0' && b <= '9') {
+            return false
+        }
+    }
+    start < bytes.len
+}
+
+priv fn plain(p: Parser, move lexical: str) -> semantic.rdf.Object {
+    let language = last(p.languages)
+    let kind: semantic.rdf.LiteralKind = if language.is_empty() {
+        .Datatype(semantic.rdf.STRING)
+    } else {
+        .Language(language.to_owned())
+    }
+    .Value(semantic.rdf.Literal { lexical: move lexical, kind: move kind })
+}
+
+priv fn declare(mut p: Parser, text: str, prefix: str, move value: str, at: u64) fails { semantic.syntax.ParseError } {
+    if prefix == "xmlns" || value == XMLNS || (prefix == "xml") != (value == XML) {
+        fail fault(text, at, "the xml and xmlns namespaces cannot be redefined")
+    }
+    if value.is_empty() && !prefix.is_empty() { fail fault(text, at, "a prefix cannot have an empty namespace") }
+    // Some files declare the xml prefix, which is always in scope.
+    if prefix == "xml" { return }
+    // Prefixes make output readable, so keep the first meaning of each one that Turtle can write.
+    if !p.prefixes.contains(prefix) && semantic.iri.is_portable(value) &&
+        semantic.internal.reader.prefix_end(prefix, 0) == prefix.len() {
+        p.prefixes.insert(prefix.clone(), value.clone())
+    }
+    let usable = semantic.iri.is_absolute(value) && has_iri_characters(value)
+    p.scope.bind(prefix, p.namespaces.len())
+    p.namespaces.push(Namespace { is_rdf: value == RDF, usable, iri: move value })
+}
+
+priv fn find_namespace(p: Parser, text: str, name: semantic.internal.xml.Name, is_attribute: bool) -> Option<u64>
+fails { semantic.syntax.ParseError } {
+    let has_prefix = name.local > name.start
+    if !has_prefix && is_attribute { return .None }
+    let prefix = if has_prefix { text[name.start..name.local - 1] } else { text[name.start..name.start] }
+    let found = p.scope.current.lookup(prefix)
+    if found is .Some(index) && !p.namespaces[index].iri.is_empty() { return found }
+    if has_prefix { fail fault(text, name.start, "undefined prefix '$prefix'") }
+    .None
+}
+
+priv fn namespace_iri(p: Parser, ns: Option<u64>) -> view str {
+    if ns is .Some(index) { p.namespaces[index].iri } else { p.bases[0][0..0] }
+}
+
+priv fn read_attributes(mut p: Parser, text: str) -> bool fails { semantic.syntax.ParseError } {
+    p.attributes.clear()
+    while true {
+        let separated = semantic.internal.xml.skip_space(mut p.cursor, text)
+        if semantic.internal.xml.peek(p.cursor, text) == '>' {
+            p.cursor.at += 1
+            return false
+        }
+        if semantic.internal.xml.starts(p.cursor, text, "/>") {
+            p.cursor.at += 2
+            return true
+        }
+        if p.cursor.at == text.len() { fail semantic.internal.xml.error(p.cursor, text, "unterminated tag") }
+        if !separated { fail semantic.internal.xml.error(p.cursor, text, "expected '>' or a space in a tag") }
+        let name = semantic.internal.xml.read_name(mut p.cursor, text)?
+        let _ = semantic.internal.xml.skip_space(mut p.cursor, text)
+        if semantic.internal.xml.peek(p.cursor, text) != '=' {
+            fail semantic.internal.xml.error(p.cursor, text, "expected '=' after an attribute name")
+        }
+        p.cursor.at += 1
+        let _ = semantic.internal.xml.skip_space(mut p.cursor, text)
+        let value = semantic.internal.xml.read_value(mut p.cursor, text)?
+        p.attributes.push(Attribute { name, ns: .None, value: move value, predicate: "" })
+    }
+    false
+}
+
+// Applies namespace declarations, which can follow the names that use them, and checks for repeats.
+priv fn resolve_attributes(mut p: Parser, text: str) fails { semantic.syntax.ParseError } {
+    let count = p.attributes.len()
+    if count == 0 { return }
+    let kept: Vec<Attribute> = []
+    let declared: Set<str> = Set.new()
+    for attribute in move std.mem.take(mut p.attributes) {
+        let name = attribute.name
+        let is_default = name.local == name.start && text[name.start..name.end] == "xmlns"
+        if is_default || name.local == name.start + 6 && text[name.start..name.local] == "xmlns:" {
+            let prefix = if is_default { "" } else { text[name.local..name.end].clone() }
+            if !declared.insert(prefix.clone()) { fail fault(text, name.start, "repeated namespace declaration") }
+            let Attribute { value, .. } = move attribute
+            declare(mut p, text, prefix, move value, name.start)?
+        } else {
+            kept.push(move attribute)
+        }
+    }
+    let seen: Set<str> = Set.new()
+    for i in 0..kept.len() {
+        let name = kept[i].name
+        let found = find_namespace(p, text, name, true)?
+        kept[i].ns = found
+        if kept.len() > 1 && !seen.insert("${namespace_iri(p, found)} ${text[name.local..name.end]}") {
+            fail fault(text, name.start, "repeated attribute '${text[name.start..name.end]}'")
+        }
+    }
+    p.attributes = move kept
+}
+
+// Applies xml:base and xml:lang to the element that has them and everything inside it.
+priv fn apply_context(mut p: Parser, text: str) fails { semantic.syntax.ParseError } {
+    for i in 0..p.attributes.len() {
+        if p.attributes[i].ns != .Some(0) { continue }
+        let name = p.attributes[i].name
+        match text[name.local..name.end] {
+            "base" => {
+                // Each relative base is longer than the one around it, so nesting them can use a lot of memory.
+                if p.bases.len() > 256 { fail fault(text, name.start, "xml:base nesting exceeds 256 levels") }
+                let base = resolve(p, text, p.attributes[i].value, name.start)?
+                p.bases.push(move base)
+            },
+            "lang" => {
+                let language = std.text.ascii_lower_str(p.attributes[i].value)
+                if !language.is_empty() && !is_language(language) {
+                    fail fault(text, name.start, "'${p.attributes[i].value}' is not a language tag")
+                }
+                p.languages.push(move language)
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn claim(text: str, mut slot: Option<u64>, index: u64, at: u64) fails { semantic.syntax.ParseError } {
+    if slot.is_some() { fail fault(text, at, "repeated RDF attribute") }
+    slot = .Some(index)
+}
+
+// Sorts attributes into the ones that RDF/XML defines and the ones that state properties.
+priv fn classify(mut p: Parser, text: str) -> Syntax fails { semantic.syntax.ParseError } {
+    let syntax = Syntax {
+        id: .None, about: .None, node_id: .None, resource: .None, datatype: .None, parse_type: .None,
+        has_properties: false,
+    }
+    for i in 0..p.attributes.len() {
+        let name = p.attributes[i].name
+        let local = text[name.local..name.end]
+        let is_rdf = true
+        if p.attributes[i].ns is .Some(index) {
+            // Other xml: attributes, such as xml:space, have no meaning in RDF.
+            if index == 0 { continue }
+            is_rdf = p.namespaces[index].is_rdf
+        } else if local.starts_with("xml") {
+            continue
+        } else if p.is_owl_xml {
+            fail fault(text, name.start, "this is OWL/XML, not RDF/XML")
+        } else if !(local is "ID" | "about" | "resource" | "parseType" | "type") {
+            // RDF/XML once allowed these five without a prefix, and some old files rely on it.
+            fail fault(text, name.start, "attribute '$local' needs a namespace prefix")
+        }
+        if is_rdf {
+            let is_syntax = true
+            match local {
+                "ID" => claim(text, mut syntax.id, i, name.start)?,
+                "about" => claim(text, mut syntax.about, i, name.start)?,
+                "nodeID" => claim(text, mut syntax.node_id, i, name.start)?,
+                "resource" => claim(text, mut syntax.resource, i, name.start)?,
+                "datatype" => claim(text, mut syntax.datatype, i, name.start)?,
+                "parseType" => claim(text, mut syntax.parse_type, i, name.start)?,
+                "RDF" | "Description" | "li" | "aboutEach" | "aboutEachPrefix" | "bagID" =>
+                    fail fault(text, name.start, "rdf:$local cannot be used as an attribute"),
+                _ => { is_syntax = false },
+            }
+            if is_syntax { continue }
+        }
+        syntax.has_properties = true
+        let predicate = if p.attributes[i].ns is .Some(index) {
+            element_iri(p, text, name, index)?
+        } else {
+            "$RDF$local"
+        }
+        p.attributes[i].predicate = move predicate
+    }
+    syntax
+}
+
+priv fn element_iri(p: Parser, text: str, name: semantic.internal.xml.Name, index: u64) -> str
+fails { semantic.syntax.ParseError } {
+    let ns = p.namespaces[index]
+    if !ns.usable { fail fault(text, name.start, "namespace '${ns.iri}' is not a valid absolute IRI") }
+    "${ns.iri}${text[name.local..name.end]}"
+}
+
+// Reads rdf:ID, which names a new resource and can be used only once for each base IRI.
+priv fn read_id(mut p: Parser, text: str, index: u64) -> str fails { semantic.syntax.ParseError } {
+    let at = p.attributes[index].name.start
+    let value = p.attributes[index].value.clone()
+    if !semantic.internal.xml.is_name(value) { fail fault(text, at, "rdf:ID '$value' is not an XML name") }
+    let id = resolve(p, text, "#$value", at)?
+    if !p.ids.insert(id.clone()) { fail fault(text, at, "repeated rdf:ID '$value'") }
+    move id
+}
+
+// Labels are replaced, so that none can match a generated one.
+priv fn read_node_id(mut p: Parser, text: str, index: u64) -> semantic.rdf.Node fails { semantic.syntax.ParseError } {
+    let label = p.attributes[index].value.clone()
+    if !semantic.internal.xml.is_name(label) {
+        fail fault(text, p.attributes[index].name.start, "rdf:nodeID '$label' is not an XML name")
+    }
+    if p.labels.lookup(label) is .Some(known) { return .Blank(move known) }
+    let node = fresh(mut p)
+    if node is .Blank(known) { p.labels.insert(move label, known.clone()) }
+    move node
+}
+
+priv fn emit_attributes(mut p: Parser, text: str, subject: semantic.rdf.Node) fails { semantic.syntax.ParseError } {
+    for i in 0..p.attributes.len() {
+        let attribute = p.attributes[i]
+        if attribute.predicate.is_empty() { continue }
+        let object = if attribute.predicate == "${RDF}type" {
+            semantic.rdf.Object.Resource(.Iri(resolve(p, text, attribute.value, attribute.name.start)?))
+        } else {
+            plain(p, attribute.value.clone())
+        }
+        emit(mut p.triples, subject, attribute.predicate, move object)
+    }
+}
+
+priv fn start_node(mut p: Parser, text: str, move frame: Frame, ns: Option<u64>)
+fails { semantic.syntax.ParseError } {
+    let name = frame.name
+    let local = text[name.local..name.end]
+    let .Some(index) = ns else { fail fault(text, name.start, "element '$local' needs a namespace") }
+    let is_rdf = p.namespaces[index].is_rdf
+    let syntax = classify(mut p, text)?
+    if is_rdf && local == "RDF" && p.frames.is_empty() {
+        for i in 0..p.attributes.len() {
+            let attribute = p.attributes[i].name
+            if p.attributes[i].ns != .Some(0) && !text[attribute.start..attribute.end].starts_with("xml") {
+                fail fault(text, attribute.start, "rdf:RDF cannot have this attribute")
+            }
+        }
+        frame.kind = .Root
+        p.frames.push(move frame)
+        return
+    }
+    if is_rdf && (local is "RDF" | "ID" | "about" | "parseType" | "resource" | "nodeID" | "datatype" | "li" |
+        "aboutEach" | "aboutEachPrefix" | "bagID") {
+        fail fault(text, name.start, "rdf:$local cannot be used as a node element")
+    }
+    for misplaced in [syntax.resource, syntax.datatype, syntax.parse_type] {
+        if misplaced is .Some(at) {
+            fail fault(text, p.attributes[at].name.start, "this attribute can be used only on a property element")
+        }
+    }
+    let type_iri = if is_rdf && local == "Description" { "" } else { element_iri(p, text, name, index)? }
+
+    let named: u64 = (if syntax.id.is_some() { 1 } else { 0 }) + (if syntax.about.is_some() { 1 } else { 0 }) +
+        (if syntax.node_id.is_some() { 1 } else { 0 })
+    if named > 1 { fail fault(text, name.start, "use only one of rdf:about, rdf:ID, and rdf:nodeID") }
+    let subject: semantic.rdf.Node = if syntax.about is .Some(at) {
+        .Iri(resolve(p, text, p.attributes[at].value, p.attributes[at].name.start)?)
+    } else if syntax.id is .Some(at) {
+        .Iri(read_id(mut p, text, at)?)
+    } else if syntax.node_id is .Some(at) {
+        read_node_id(mut p, text, at)?
+    } else {
+        fresh(mut p)
+    }
+
+    // Connect the node to the property or collection that contains it.
+    if !p.frames.is_empty() {
+        let parent = p.frames.len() - 1
+        if p.frames[parent].kind == .Property {
+            if p.frames[parent].has_object { fail fault(text, name.start, "a property can contain only one node") }
+            if p.frames[parent].datatype.is_some() { fail fault(text, name.start, "a property with rdf:datatype must contain text") }
+            if !semantic.internal.xml.is_blank(p.text) { fail fault(text, name.start, "a property cannot contain both text and a node") }
+            emit_property(mut p, .Resource(subject.clone()))
+        } else if p.frames[parent].kind == .Collection {
+            let cell = fresh(mut p)
+            if p.frames[parent].has_object {
+                emit(mut p.triples, p.frames[parent].subject, "${RDF}rest", .Resource(cell.clone()))
+            } else {
+                emit_property(mut p, .Resource(cell.clone()))
+            }
+            emit(mut p.triples, cell, "${RDF}first", .Resource(subject.clone()))
+            p.frames[parent].subject = move cell
+        }
+    }
+    if !type_iri.is_empty() { emit(mut p.triples, subject, "${RDF}type", iri(type_iri)) }
+    if syntax.has_properties { emit_attributes(mut p, text, subject)? }
+    frame.kind = .Node
+    frame.subject = move subject
+    p.frames.push(move frame)
+}
+
+priv fn start_property(mut p: Parser, text: str, move frame: Frame, ns: Option<u64>)
+fails { semantic.syntax.ParseError } {
+    let name = frame.name
+    let local = text[name.local..name.end]
+    let .Some(index) = ns else { fail fault(text, name.start, "element '$local' needs a namespace") }
+    let is_rdf = p.namespaces[index].is_rdf
+    if is_rdf && (local is "RDF" | "Description" | "ID" | "about" | "parseType" | "resource" | "nodeID" |
+        "datatype" | "aboutEach" | "aboutEachPrefix" | "bagID") {
+        fail fault(text, name.start, "rdf:$local cannot be used as a property element")
+    }
+    if is_rdf && local == "li" {
+        let parent = p.frames.len() - 1
+        p.frames[parent].members += 1
+        frame.predicate = "${RDF}_${p.frames[parent].members}"
+    } else {
+        frame.predicate = element_iri(p, text, name, index)?
+    }
+    let syntax = classify(mut p, text)?
+    if syntax.about is .Some(at) {
+        fail fault(text, p.attributes[at].name.start, "rdf:about cannot be used on a property element")
+    }
+    if syntax.id is .Some(at) { frame.statement = read_id(mut p, text, at)? }
+    let has_object = syntax.resource.is_some() || syntax.node_id.is_some() || syntax.has_properties
+    if syntax.parse_type is .Some(at) {
+        if has_object || syntax.datatype.is_some() {
+            fail fault(text, p.attributes[at].name.start, "rdf:parseType can be combined only with rdf:ID")
+        }
+        match p.attributes[at].value {
+            "Resource" => {
+                let node = fresh(mut p)
+                frame.kind = .Node
+                frame.subject = node.clone()
+                p.frames.push(move frame)
+                emit_property(mut p, .Resource(move node))
+            },
+            "Collection" => {
+                frame.kind = .Collection
+                p.frames.push(move frame)
+            },
+            // Other values mean the same as Literal.
+            _ => {
+                frame.kind = .Literal
+                p.literal = ""
+                p.frames.push(move frame)
+            },
+        }
+        return
+    }
+    if has_object {
+        if syntax.datatype.is_some() || syntax.resource.is_some() && syntax.node_id.is_some() {
+            fail fault(text, name.start, "use only one of rdf:resource, rdf:nodeID, and rdf:datatype")
+        }
+        let object: semantic.rdf.Node = if syntax.resource is .Some(at) {
+            .Iri(resolve(p, text, p.attributes[at].value, p.attributes[at].name.start)?)
+        } else if syntax.node_id is .Some(at) {
+            read_node_id(mut p, text, at)?
+        } else {
+            fresh(mut p)
+        }
+        frame.kind = .Empty
+        p.frames.push(move frame)
+        emit_property(mut p, .Resource(object.clone()))
+        if syntax.has_properties { emit_attributes(mut p, text, object)? }
+        return
+    }
+    if syntax.datatype is .Some(at) {
+        frame.datatype = .Some(resolve(p, text, p.attributes[at].value, p.attributes[at].name.start)?)
+    }
+    p.frames.push(move frame)
+}
+
+// Escapes text as canonical XML requires.
+priv fn push_escaped(mut out: str, value: str, in_attribute: bool) {
+    let bytes: [u8] = value
+    let start: u64 = 0
+    for i in 0..bytes.len {
+        let escaped = match bytes[i] {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '\r' => "&#xD;",
+            '>' => if in_attribute { "" } else { "&gt;" },
+            '"' => if in_attribute { "&quot;" } else { "" },
+            '\t' => if in_attribute { "&#x9;" } else { "" },
+            '\n' => if in_attribute { "&#xA;" } else { "" },
+            _ => "",
+        }
+        if !escaped.is_empty() {
+            out.push(value[start..i])
+            out.push(escaped)
+            start = i + 1
+        }
+    }
+    out.push(value[start..value.len()])
+}
+
+// Writes a start tag inside an XML literal in exclusive canonical form: only the namespaces that
+// its names use, then its attributes in order of namespace and name.
+priv fn start_markup(mut p: Parser, text: str, move frame: Frame) {
+    let name = frame.name
+    p.literal.push("<")
+    p.literal.push(text[name.start..name.end])
+    let prefixes: Vec<str> = [prefix_of(text, name)]
+    let attributes: Vec<str> = []
+    for attribute in p.attributes {
+        let prefix = prefix_of(text, attribute.name)
+        if !prefix.is_empty() { prefixes.push(move prefix) }
+        // Sort by the text before the last separator, which is a character that XML does not allow.
+        let entry = namespace_iri(p, attribute.ns).to_owned()
+        entry.push(SEPARATOR)
+        entry.push(text[attribute.name.local..attribute.name.end])
+        entry.push(SEPARATOR)
+        entry.push(text[attribute.name.start..attribute.name.end])
+        entry.push("=\"")
+        push_escaped(mut entry, attribute.value, true)
+        attributes.push(move entry)
+    }
+    prefixes.sort()
+    for i in 0..prefixes.len() {
+        let prefix = prefixes[i]
+        if prefix == "xml" || i > 0 && prefixes[i - 1] == prefix { continue }
+        let written = p.rendered.current.lookup(prefix)
+        // Without a default namespace, use the empty one at position 1.
+        let wanted = p.scope.current.lookup(prefix) ?? 1
+        let iri = p.namespaces[wanted].iri.clone()
+        if namespace_iri(p, written) == iri { continue }
+        p.literal.push(if prefix.is_empty() { " xmlns" } else { " xmlns:" })
+        p.literal.push(prefix)
+        p.literal.push("=\"")
+        push_escaped(mut p.literal, iri, true)
+        p.literal.push("\"")
+        p.rendered.bind(prefix, wanted)
+    }
+    attributes.sort()
+    for entry in attributes {
+        let parts = entry.split(SEPARATOR)
+        p.literal.push(" ")
+        p.literal.push(parts[2])
+        p.literal.push("\"")
+    }
+    p.literal.push(">")
+    frame.kind = .Markup
+    p.frames.push(move frame)
+}
+
+priv fn prefix_of(text: str, name: semantic.internal.xml.Name) -> str {
+    if name.local > name.start { text[name.start..name.local - 1].clone() } else { "" }
+}
+
+priv fn start_element(mut p: Parser, text: str) fails { semantic.syntax.ParseError } {
+    let is_root = p.frames.is_empty()
+    let kind = if is_root { Kind.Root } else { p.frames[p.frames.len() - 1].kind }
+    let open = p.cursor.at
+    if kind == .Empty { fail fault(text, open, "this property's attributes already give its value, so it must be empty") }
+    p.cursor.at += 1
+    let name = semantic.internal.xml.read_name(mut p.cursor, text)?
+    let frame = Frame {
+        kind: .Property, name, bindings: p.scope.bindings.len(), rendered: p.rendered.bindings.len(),
+        bases: p.bases.len(), languages: p.languages.len(), subject: .Blank(""), members: 0, predicate: "",
+        datatype: .None, statement: "", has_object: false,
+    }
+    let is_empty = read_attributes(mut p, text)?
+    resolve_attributes(mut p, text)?
+    let ns = find_namespace(p, text, name, false)?
+    if kind == .Literal || kind == .Markup {
+        start_markup(mut p, text, move frame)
+    } else {
+        apply_context(mut p, text)?
+        if is_root { p.is_owl_xml = namespace_iri(p, ns) == OWL && text[name.local..name.end] == "Ontology" }
+        if kind == .Node {
+            start_property(mut p, text, move frame, ns)?
+        } else {
+            start_node(mut p, text, move frame, ns)?
+        }
+    }
+    p.text = ""
+    if is_empty { end_element(mut p, text) }
+}
+
+// Finishes the innermost element and restores what applied outside it.
+priv fn end_element(mut p: Parser, text: str) {
+    let last = p.frames.len() - 1
+    match p.frames[last].kind {
+        .Property => if !p.frames[last].has_object {
+            let lexical = std.mem.take(mut p.text)
+            let object = if p.frames[last].datatype is .Some(datatype) {
+                semantic.rdf.Object.Value(semantic.rdf.Literal { lexical: move lexical, kind: .Datatype(datatype.clone()) })
+            } else {
+                plain(p, move lexical)
+            }
+            emit_property(mut p, move object)
+        },
+        .Collection => {
+            if p.frames[last].has_object {
+                emit(mut p.triples, p.frames[last].subject, "${RDF}rest", iri("${RDF}nil"))
+            } else {
+                emit_property(mut p, iri("${RDF}nil"))
+            }
+        },
+        .Literal => {
+            let lexical = std.mem.take(mut p.literal)
+            emit_property(mut p, .Value(semantic.rdf.Literal { lexical: move lexical, kind: .Datatype("${RDF}XMLLiteral") }))
+        },
+        .Markup => {
+            let name = p.frames[last].name
+            p.literal.push("</")
+            p.literal.push(text[name.start..name.end])
+            p.literal.push(">")
+        },
+        .Root | .Node | .Empty => {},
+    }
+    p.scope.restore(p.frames[last].bindings)
+    // The first two namespaces are built in, and each binding adds one.
+    p.namespaces.truncate(p.frames[last].bindings + 2)
+    p.rendered.restore(p.frames[last].rendered)
+    p.bases.truncate(p.frames[last].bases)
+    p.languages.truncate(p.frames[last].languages)
+    p.frames.truncate(last)
+    p.text = ""
+}
+
+priv fn read_end_tag(mut p: Parser, text: str) fails { semantic.syntax.ParseError } {
+    let open = p.cursor.at
+    p.cursor.at += 2
+    let name = semantic.internal.xml.read_name(mut p.cursor, text)?
+    let _ = semantic.internal.xml.skip_space(mut p.cursor, text)
+    if semantic.internal.xml.peek(p.cursor, text) != '>' {
+        fail semantic.internal.xml.error(p.cursor, text, "expected '>' after an end tag")
+    }
+    p.cursor.at += 1
+    let expected = p.frames[p.frames.len() - 1].name
+    if text[name.start..name.end] != text[expected.start..expected.end] {
+        fail fault(text, open, "expected the end tag '</${text[expected.start..expected.end]}>'")
+    }
+    end_element(mut p, text)
+}
+
+// XML reads every line ending as a line feed.
+priv fn line_feeds(text: str) -> str {
+    let single = text.replace("\r\n", "\n")
+    single.replace("\r", "\n")
+}
+
+// Reads text, one tag, or one comment inside the innermost element.
+priv fn read_content(mut p: Parser, text: str) fails { semantic.syntax.ParseError } {
+    let frame = p.frames.len() - 1
+    let kind = p.frames[frame].kind
+    let is_literal = kind == .Literal || kind == .Markup
+    let start = p.cursor.at
+    let is_text = semantic.internal.xml.peek(p.cursor, text) != '<'
+    if is_text {
+        semantic.internal.xml.read_text(mut p.cursor, text, mut p.text)?
+    } else if semantic.internal.xml.starts(p.cursor, text, "</") {
+        return read_end_tag(mut p, text)?
+    } else if semantic.internal.xml.starts(p.cursor, text, "<!--") {
+        semantic.internal.xml.skip_comment(mut p.cursor, text)?
+        if is_literal { p.literal.push(line_feeds(text[start..p.cursor.at].clone())) }
+        return
+    } else if semantic.internal.xml.starts(p.cursor, text, "<![CDATA[") {
+        semantic.internal.xml.read_cdata(mut p.cursor, text, mut p.text)?
+    } else if semantic.internal.xml.starts(p.cursor, text, "<?") {
+        let target = semantic.internal.xml.skip_instruction(mut p.cursor, text)?
+        if is_literal {
+            p.literal.push(text[start..target])
+            let data = line_feeds(text[target..p.cursor.at - 2].clone())
+            let content: u64 = 0
+            while content < data.len() && semantic.internal.xml.space(data.byte(content)) { content += 1 }
+            if content < data.len() { p.literal.push(" ") }
+            p.literal.push(data[content..data.len()])
+            p.literal.push("?>")
+        }
+        return
+    } else {
+        return start_element(mut p, text)?
+    }
+    if is_literal {
+        push_escaped(mut p.literal, p.text, false)
+        p.text = ""
+    } else if kind != .Property || p.frames[frame].has_object {
+        if !semantic.internal.xml.is_blank(p.text) {
+            let at = start
+            while at < text.len() && semantic.internal.xml.space(text.byte(at)) { at += 1 }
+            fail fault(text, at, match kind {
+                .Property => "a property cannot contain both text and a node",
+                .Empty => "this property's attributes already give its value, so it must be empty",
+                _ => "text is allowed only inside a property element",
+            })
+        }
+        p.text = ""
+    }
+    if p.cursor.at == text.len() {
+        let name = p.frames[frame].name
+        fail fault(text, p.cursor.at, "expected the end tag '</${text[name.start..name.end]}>'")
+    }
+}
+
+// Explains the likely problem when a document, such as an .owl file, holds another syntax.
+priv fn check_is_xml(move c: semantic.internal.xml.Cursor, text: str) fails { semantic.syntax.ParseError } {
+    let _ = semantic.internal.xml.skip_space(mut c, text)
+    let end = c.at
+    while end < text.len() && text.byte(end) != '>' && !semantic.internal.xml.space(text.byte(end)) { end += 1 }
+    let first = text[c.at..end]
+    // A Turtle document can also start with '<', followed by an IRI.
+    let is_iri = !first.starts_with("<!") && !first.starts_with("<?") && (first.contains("//") || first.contains("#"))
+    if !first.starts_with("<") || is_iri {
+        fail semantic.internal.xml.error(c, text, "expected XML; the document may be in another format, such as Turtle")
+    }
+}
+
+/// A parsed graph with the namespaces and base that its source declares.
+pub struct Document {
+    pub triples: Vec<semantic.rdf.Triple>,
+    pub prefixes: Map<str, str>,
+    /// The base IRI of the root element.
+    pub base: str,
+}
+
+/// Parses RDF/XML and keeps its namespace prefixes. An empty base requires all IRI references to be
+/// absolute, except where `xml:base` applies. External entities are never loaded.
+pub fn parse_document(text: str, base: str) -> Document fails { semantic.syntax.ParseError } {
+    if !base.is_empty() && !semantic.iri.is_absolute(base) { fail fault(text, 0, "base IRI must be absolute") }
+    let p = Parser {
+        cursor: semantic.internal.xml.Cursor.new(text), triples: [], prefixes: Map.new(), frames: [], attributes: [],
+        namespaces: [
+            Namespace { iri: XML, is_rdf: false, usable: true }, Namespace { iri: "", is_rdf: false, usable: false },
+        ],
+        scope: Scope { current: Map.new(), bindings: [] }, rendered: Scope { current: Map.new(), bindings: [] },
+        bases: [base.clone()], languages: [""], ids: Set.new(), labels: Map.new(), next_blank: 0, text: "",
+        literal: "", is_owl_xml: false,
+    }
+    p.scope.current.insert("xml", 0)
+    check_is_xml(semantic.internal.xml.Cursor.new(text), text)?
+    semantic.internal.xml.read_prolog(mut p.cursor, text)?
+    if semantic.internal.xml.peek(p.cursor, text) != '<' {
+        fail semantic.internal.xml.error(p.cursor, text, "expected the root element")
+    }
+    start_element(mut p, text)?
+    let document_base = last(p.bases).to_owned()
+    while !p.frames.is_empty() { read_content(mut p, text)? }
+    semantic.internal.xml.skip_misc(mut p.cursor, text)?
+    if p.cursor.at < text.len() {
+        fail semantic.internal.xml.error(p.cursor, text, "expected nothing after the root element")
+    }
+    Document { triples: move p.triples, prefixes: move p.prefixes, base: move document_base }
+}
+
+/// Parses RDF/XML. An empty base requires all IRI references to be absolute, except where
+/// `xml:base` applies. Error columns count bytes.
+pub fn parse(text: str, base: str) -> Vec<semantic.rdf.Triple> fails { semantic.syntax.ParseError } {
+    let document = parse_document(text, base)?
+    move document.triples
+}

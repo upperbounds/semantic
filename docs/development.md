@@ -51,16 +51,17 @@ python3 -m venv .venv
 python3 -m pip install --require-hashes -r tests/requirements.txt
 python3 tests/n3_conformance.py --binary ./semantic
 python3 tests/jsonld_conformance.py --binary ./semantic
+python3 tests/rdfxml_conformance.py --binary ./semantic
 python3 tests/sparql_conformance.py --binary ./semantic
 python3 tests/shacl_conformance.py --binary ./semantic
 ```
 
-CI runs the SHACL suite on both platforms and the other three on Linux only, because both platforms build the same engine source. A regression in any of them fails the build.
+CI runs the SHACL suite on both platforms and the other four on Linux only, because both platforms build the same engine source. A regression in any of them fails the build.
 
 Add `--all-core` to the SHACL runner to audit every case listed in the
 pinned SHACL 1.0 Core manifest, including cases outside the CI selection.
 
-Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout at the required revision. The N3 and JSON-LD runners accept `--jobs N`. The SPARQL runner accepts `--compare-rdflib` to also compare RDFLib's evaluator against the W3C results. These runners cover selected fixtures; see `tests/jsonld_cases.json` and `tests/sparql_cases.json`.
+Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout at the required revision. The N3, JSON-LD, and RDF/XML runners accept `--jobs N`. The SPARQL runner accepts `--compare-rdflib` to also compare RDFLib's evaluator against the W3C results. The RDF/XML runner covers every case in its manifest. The others cover selected fixtures; see `tests/jsonld_cases.json` and `tests/sparql_cases.json`.
 
 ## SPARQL benchmark
 

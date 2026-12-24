@@ -56,6 +56,11 @@ pub fn parse(text: str, format: semantic.format.Format, base: str) -> Document f
                 }
                 Document { dataset: move dataset, prefixes: Map.new(), base: "" }
             },
+            .RdfXml => {
+                let source = semantic.rdfxml.parse_document(text, base)?
+                let dataset = semantic.rdf.Dataset { default_graph: move source.triples, named_graphs: Map.new() }
+                Document { dataset: move dataset, prefixes: move source.prefixes, base: move source.base }
+            },
         }
     } catch {
         semantic.syntax.ParseError { line, column, message } |

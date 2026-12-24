@@ -16,7 +16,13 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
         std.sys.write_text("people.ttl", PEOPLE)?
         std.sys.write_text("UPPER.TTL", PEOPLE)?
         std.sys.write_text("other.ttl", "@prefix ex: <urn:other:> .\nex:b ex:name \"Bob\" .\n")?
-        std.sys.write_text("data.rdf", "")?
+        std.sys.write_text("data.rdf", """
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="urn:ex:">
+              <rdf:Description rdf:about="urn:ex:a" ex:name="Ann"/>
+            </rdf:RDF>
+            """)?
+        std.sys.write_text("turtle.owl", PEOPLE)?
+        std.sys.write_text("data.xml", "")?
         std.sys.write_text("graphs.trig", "<urn:g> { <urn:s> <urn:p> 1 }")?
         std.sys.write_text("shapes.ttl", """
             @prefix sh: <http://www.w3.org/ns/shacl#> .
@@ -95,7 +101,10 @@ test "mistakes name the problem and use distinct exit statuses" {
     let cases: Vec<(Vec<str>, u8, str)> = [
         (["convert", "people.ttl"], 2, "--to <FORMAT>"),
         (["convert", "missing.ttl", "--to", "nt"], 1, "missing.ttl: no such file"),
-        (["validate", "data.rdf"], 2, "RDF/XML is not supported"),
+        (["validate", "data.xml"], 2, "pass --from rdfxml"),
+        (["validate", "turtle.owl"], 1, "turtle.owl:1:1: expected XML; the document may be in another format"),
+        (["convert", "missing.ttl", "--to", "rdfxml"], 2, "RDF/XML can be read but not written"),
+        (["merge", "missing.ttl", "--to", "rdfxml"], 2, "RDF/XML can be read but not written"),
         (["validate", "names.rq"], 2, "pass --from FORMAT"),
         (["validate", "-"], 2, "standard input needs --from"),
         (["validate"], 2, "expected at least one FILE"),
@@ -128,6 +137,15 @@ test "convert keeps prefixes and validate checks every file" {
     assert checked.status == 1
     assert checked.out == "people.ttl: valid turtle, 1 triple\n"
     assert semantic_command(["compare", "people.ttl", "other.ttl"], "", false)?.status == 1
+}
+
+test "RDF/XML files work like the other formats" {
+    assert semantic_command(["query", "data.rdf", "names.rq"], "", false)?.out == "?name\n\"Ann\"\n"
+    assert semantic_command(["compare", "data.rdf", "people.ttl"], "", false)?.status == 0
+    assert semantic_command(["validate", "turtle.owl", "--from", "turtle"], "", false)?.status == 0
+    let input = "<a:T xmlns:a='urn:ex:' xmlns:r='http://www.w3.org/1999/02/22-rdf-syntax-ns#' r:about='#s'/>"
+    assert semantic_command(["convert", "-", "--from", "rdf-xml", "--to", "nt", "--base", "urn:x:y"], input, false)?.out ==
+        "<urn:x:y#s> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:ex:T> .\n"
 }
 
 test "JSON-LD contexts supply prefixes" {

@@ -1,6 +1,6 @@
 namespace semantic.format
 
-/// The RDF syntaxes the toolkit reads and writes.
+/// The RDF syntaxes the toolkit reads and writes. RDF/XML is only read.
 @derive(cli.Value, Copy, Eq)
 pub enum Format {
     @cli.Value(alias: "ttl") Turtle,
@@ -9,6 +9,7 @@ pub enum Format {
     N3,
     @cli.Value(name: "nquads", alias: "nq n-quads") NQuads,
     @cli.Value(name: "ntriples", alias: "nt n-triples") NTriples,
+    @cli.Value(name: "rdfxml", alias: "rdf-xml rdf/xml rdf") RdfXml,
 }
 
 /// The name that `--from` and `--to` accept.
@@ -20,8 +21,12 @@ pub fn Format.name(format: Format) -> str {
         .N3 => "n3",
         .NQuads => "nquads",
         .NTriples => "ntriples",
+        .RdfXml => "rdfxml",
     }
 }
+
+/// Whether the toolkit can write this syntax.
+pub fn Format.is_writable(format: Format) -> bool { format != .RdfXml }
 
 /// Whether documents in this syntax can contain relative IRIs.
 pub fn Format.has_base(format: Format) -> bool {
@@ -49,6 +54,7 @@ pub fn from_path(path: str) -> Option<Format> {
         "n3" => .Some(.N3),
         "nq" | "nquads" => .Some(.NQuads),
         "nt" | "ntriples" => .Some(.NTriples),
+        "rdf" | "owl" => .Some(.RdfXml),
         _ => .None,
     }
 }

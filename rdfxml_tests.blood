@@ -1,0 +1,187 @@
+namespace semantic.rdfxml
+
+priv const HEAD: str = """
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="urn:ex:" xml:base="http://a/b/c">
+"""
+
+priv fn wrapped(body: str) -> str { "$HEAD$body\n</rdf:RDF>" }
+
+// Whether a body gives the same graph as a Turtle document.
+priv fn same(body: str, turtle: str) -> bool fails { semantic.syntax.ParseError } {
+    let expected = semantic.turtle.parse("@prefix rdf: <$RDF> . @prefix ex: <urn:ex:> . @base <http://a/b/c> . $turtle", "")?
+    let actual = parse(wrapped(body), "")?
+    let left = semantic.rdf.Dataset { default_graph: move actual, named_graphs: Map.new() }
+    let right = semantic.rdf.Dataset { default_graph: move expected, named_graphs: Map.new() }
+    semantic.compare.isomorphic(left, right)
+}
+
+priv fn error_in(text: str) -> semantic.syntax.ParseError {
+    try {
+        let _ = parse(text, "")?
+        semantic.syntax.ParseError { line: 0, column: 0, message: "no error" }
+    } catch {
+        semantic.syntax.ParseError { line, column, message } => semantic.syntax.ParseError { line, column, message },
+    }
+}
+
+priv fn literal_in(body: str) -> str fails { semantic.syntax.ParseError } {
+    let triples = parse(wrapped("<rdf:Description><ex:p rdf:parseType=\"Literal\">$body</ex:p></rdf:Description>"), "")?
+    if triples[0].object is .Value(literal) { literal.lexical.clone() } else { "" }
+}
+
+test "RDF/XML reads typed nodes, property attributes, and nested nodes" {
+    assert same("""
+        <ex:T rdf:about="#s" ex:name="A" rdf:type="t">
+          <ex:p rdf:resource="../o"/> <ex:p><ex:U rdf:ID="u"/></ex:p>
+          <ex:q ex:r="1"/> <ex:n rdf:datatype="#d"> 5 </ex:n> <ex:e/>
+        </ex:T>
+        """, """
+        <#s> a ex:T, <t> ; ex:name "A" ; ex:p <../o>, <#u> ; ex:q [ ex:r "1" ] ; ex:n " 5 "^^<#d> ; ex:e "" .
+        <#u> a ex:U .
+        """)?
+}
+
+test "RDF/XML reads collections, containers, and parseType Resource" {
+    assert same("""
+        <rdf:Bag rdf:about="s"><rdf:li>x</rdf:li><rdf:_7>y</rdf:_7><rdf:li rdf:parseType="Resource"><rdf:li>z</rdf:li></rdf:li>
+          <ex:l rdf:parseType="Collection"><ex:T/><rdf:Description rdf:about="o"/></ex:l>
+          <ex:l rdf:parseType="Collection"/>
+        </rdf:Bag>
+        """, "<s> a rdf:Bag ; rdf:_1 'x' ; rdf:_7 'y' ; rdf:_2 [ rdf:_1 'z' ] ; ex:l ([ a ex:T ] <o>), () .")?
+}
+
+test "rdf:ID on a property describes its triple" {
+    assert same("<rdf:Description rdf:about='s'><ex:p rdf:ID='r'>v</ex:p></rdf:Description>",
+        "<s> ex:p 'v' . <#r> a rdf:Statement ; rdf:subject <s> ; rdf:predicate ex:p ; rdf:object 'v' .")?
+}
+
+test "xml:lang and xml:base apply until their element ends" {
+    assert same("""
+        <rdf:Description rdf:about="" xml:lang="EN" xml:base="http://x/y/" xmlns:xml="http://www.w3.org/XML/1998/namespace">
+          <ex:p>a</ex:p> <ex:p xml:lang="">b</ex:p> <ex:p rdf:datatype="d">c</ex:p> <ex:p xml:base="z/" rdf:resource="w"/>
+        </rdf:Description>
+        <rdf:Description rdf:about="" ex:p="d"/>
+        """, "<http://x/y/> ex:p 'a'@en, 'b', 'c'^^<http://x/y/d>, <http://x/y/z/w> . <http://a/b/c> ex:p 'd' .")?
+}
+
+test "rdf:nodeID labels cannot match generated ones" {
+    assert same("<rdf:Description><ex:p rdf:nodeID='b0'/></rdf:Description><rdf:Description rdf:nodeID='b0' ex:q='v'/>",
+        "[] ex:p _:x . _:x ex:q 'v' .")?
+}
+
+test "RDF/XML keeps prefixes and the root base" {
+    let document = parse_document(wrapped("<ex:T xmlns:ex='urn:other:' xmlns='urn:d:' xmlns:_x='urn:x:'/>"), "")?
+    assert document.base == "http://a/b/c"
+    assert document.prefixes.len() == 3
+    assert (document.prefixes.lookup("ex") ?? "") == "urn:ex:" && (document.prefixes.lookup("") ?? "") == "urn:d:"
+}
+
+test "text joins across comments, CDATA, references, and line endings" {
+    let body = "<rdf:Description><ex:p>a&lt;<!-- & -->\r\n<![CDATA[<b>&amp;]]>&#x41;&#66;<?x y?>\r</ex:p></rdf:Description>"
+    let triples = parse(wrapped(body), "")?
+    assert triples[0].object is .Value(literal) && literal.lexical == "a<\n<b>&amp;AB\n"
+}
+
+test "internal entities work in text and attributes" {
+    let doctype = """
+        <?xml version="1.0"?>
+        <!DOCTYPE rdf:RDF SYSTEM "none.dtd" [
+          <!ENTITY ns "urn:&#101;x:"> <!ENTITY ns "urn:ignored:"> <!-- note --> <!ELEMENT a ANY>
+          <!ENTITY both "&ns;&#38;amp;"> <!ENTITY ext SYSTEM "file:///etc/passwd"> <!ENTITY tag "<b/>">
+          <!ENTITY % pe SYSTEM "none"> %pe; <!ENTITY late "x">
+        ]>
+        """
+    let triples = parse("$doctype${wrapped("<ex:T ex:p=\"&both;\"><ex:q rdf:datatype=\"&ns;d\">[&both;]</ex:q></ex:T>")}", "")?
+    assert triples[1].object is .Value(attribute) && attribute.lexical == "urn:ex:&"
+    assert triples[2].object is .Value(text) && text.lexical == "[urn:ex:&]" && text.kind == .Datatype("urn:ex:d")
+    assert error_in("$doctype${wrapped("<ex:T ex:p='&ext;'/>")}").message.contains("external entities are not loaded")
+    assert error_in("$doctype${wrapped("<ex:T><ex:p>&tag;</ex:p></ex:T>")}").message.contains("contains markup")
+    assert error_in("$doctype${wrapped("<ex:T ex:p='&late;'/>")}").message == "undefined entity 'late'"
+    assert error_in("<!DOCTYPE a [<!ATTLIST a b CDATA 'c'>]><a/>").message.contains("default attribute values")
+}
+
+test "entity expansion is limited in size and depth" {
+    for seed in ["ha", ""] {
+        let doctype = "<!DOCTYPE a [<!ENTITY e0 '$seed'>"
+        for i in 1..13 {
+            let previous = "&e${i - 1};"
+            doctype.push("<!ENTITY e$i '$previous$previous$previous$previous$previous$previous$previous$previous'>")
+        }
+        doctype.push("]>")
+        assert error_in("$doctype${wrapped("<ex:T ex:p='&e12;'/>")}").message == "entities expand to too much text"
+        assert error_in("$doctype${wrapped("<ex:T><ex:p>&e12;</ex:p></ex:T>")}").message == "entities expand to too much text"
+        assert parse("$doctype${wrapped("<ex:T ex:p='&e3;'/>")}", "")?.len() == 2
+    }
+    let cycle = "<!DOCTYPE a [<!ENTITY a '&b;'><!ENTITY b '&a;'>]>"
+    assert error_in("$cycle${wrapped("<ex:T ex:p='&a;'/>")}").message.contains("nesting exceeds 16 levels")
+}
+
+test "XML literals use exclusive canonical XML" {
+    assert literal_in("a &gt; <b/>")? == "a &gt; <b></b>"
+    assert literal_in("<ex:b z='1' ex:a='&quot;&#9;' b=\"'\"><ex:c/></ex:b>")? ==
+        "<ex:b xmlns:ex=\"urn:ex:\" b=\"'\" z=\"1\" ex:a=\"&quot;&#x9;\"><ex:c></ex:c></ex:b>"
+    assert literal_in("<a xmlns='urn:1' xmlns:un='urn:2'><b xmlns=''/><c/></a><d/>")? ==
+        "<a xmlns=\"urn:1\"><b xmlns=\"\"></b><c></c></a><d></d>"
+    assert literal_in("<!--c--><?p  d?><![CDATA[<&]]><b xml:lang='EN'/>")? == "<!--c--><?p d?>&lt;&amp;<b xml:lang=\"EN\"></b>"
+}
+
+test "deeply nested elements do not use the call stack" {
+    let body = ""
+    for _ in 0..50000 { body.push("<ex:T><ex:p>") }
+    for _ in 0..50000 { body.push("</ex:p></ex:T>") }
+    assert parse(wrapped(body), "")?.len() == 100000
+    let bases = ""
+    for _ in 0..200 { bases.push("<ex:T xml:base='x/'><ex:p xml:base='y/'>") }
+    assert error_in(wrapped(bases)).message == "xml:base nesting exceeds 256 levels"
+}
+
+test "RDF/XML errors give a line and column" {
+    let failure = error_in("${HEAD}<ex:T>\r\n  <missing:p/>\r\n</ex:T></rdf:RDF>")
+    assert failure.line == 2 && failure.column == 4
+    assert failure.message == "undefined prefix 'missing'"
+    let unclosed = error_in("${HEAD}<ex:T>\n</ex:U>")
+    assert unclosed.line == 2 && unclosed.column == 1 && unclosed.message == "expected the end tag '</ex:T>'"
+}
+
+test "RDF/XML refuses misplaced names, attributes, and content" {
+    let cases = [
+        ("<rdf:li/>", "cannot be used as a node element"),
+        ("<ex:T><rdf:Description/></ex:T>", "cannot be used as a property element"),
+        ("<ex:T rdf:aboutEach='x'/>", "cannot be used as an attribute"),
+        ("<ex:T name='x'/>", "needs a namespace prefix"),
+        ("<ex:T rdf:ID='a'/><ex:T rdf:ID='a'/>", "repeated rdf:ID"),
+        ("<ex:T rdf:ID='1'/>", "not an XML name"),
+        ("<ex:T rdf:nodeID='a:b'/>", "not an XML name"),
+        ("<ex:T rdf:ID='a' rdf:about='b'/>", "use only one of"),
+        ("<ex:T ex:p='1' ex:p='2'/>", "repeated attribute"),
+        ("<ex:T xmlns:e2='urn:ex:' ex:p='1' e2:p='2'/>", "repeated attribute"),
+        ("<ex:T rdf:about='a b'/>", "invalid IRI character"),
+        ("<ex:T xml:lang='e_n'/>", "not a language tag"),
+        ("<ex:T>text</ex:T>", "text is allowed only inside a property"),
+        ("<ex:T><ex:p>text<ex:U/></ex:p></ex:T>", "both text and a node"),
+        ("<ex:T><ex:p><ex:U/>text</ex:p></ex:T>", "both text and a node"),
+        ("<ex:T><ex:p><ex:U/><ex:U/></ex:p></ex:T>", "only one node"),
+        ("<ex:T><ex:p rdf:resource='x'>text</ex:p></ex:T>", "must be empty"),
+        ("<ex:T><ex:p rdf:parseType='Literal' rdf:resource='x'/></ex:T>", "only with rdf:ID"),
+        ("<ex:T><ex:p>&nbsp;</ex:p></ex:T>", "undefined entity 'nbsp'"),
+        ("<ex:T><ex:p>&#0;</ex:p></ex:T>", "invalid character reference"),
+        ("<ex:T><ex:p>]]></ex:p></ex:T>", "cannot contain ']]>'"),
+        ("<ex:T ex:p='1'ex:q='2'/>", "expected '>' or a space"),
+        ("</rdf:RDF><rdf:RDF>", "nothing after the root"),
+        ("<!-- a -- b -->", "cannot contain '--'"),
+    ]
+    for case in cases {
+        assert error_in(wrapped(case.0)).message.contains(case.1)
+    }
+    assert error_in("<a xmlns='urn:x:' xmlns:r='$RDF' r:about='s'/>").message == "relative IRI requires a base IRI"
+}
+
+test "other syntaxes in an .owl file get a clear error" {
+    let others = [
+        "@prefix ex: <urn:ex:> .", "# note\n", "<http://example.com/> a <#T> .", "Prefix(:=<urn:x>)", "{}", "",
+    ]
+    for text in others { assert error_in(text).message.contains("may be in another format") }
+    let owl = error_in("<Ontology xmlns='http://www.w3.org/2002/07/owl#' ontologyIRI='urn:x'/>")
+    assert owl.message == "this is OWL/XML, not RDF/XML"
+    assert error_in("<?xml version='1.0' encoding='latin1'?><a b='é'/>").message.contains("convert it to UTF-8")
+}
