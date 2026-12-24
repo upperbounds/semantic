@@ -21,7 +21,7 @@ priv fn table_row(mut out: str, cells: Vec<str>, widths: Vec<u64>) {
 
 /// Lays out SELECT results for reading in a terminal, with IRIs shortened by `prefixes`.
 pub fn table(result: Result, prefixes: Map<str, str>) -> str {
-    let names = semantic.turtle.Names.new(prefixes)
+    let names = semantic.internal.names.Names.new(prefixes)
     let header: Vec<str> = []
     for column in result.columns { header.push("?$column") }
     let rows: Vec<Vec<str>> = [move header]

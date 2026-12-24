@@ -1,0 +1,119 @@
+// Internal: this namespace can change without notice.
+// Prefix shortening shared by the Turtle, N3, and table writers.
+namespace semantic.internal.names
+
+priv const RDF: str = semantic.rdf.RDF
+priv const XSD: str = semantic.rdf.XSD
+
+/// Shortens IRIs with a document's prefixes and records which prefixes the output needs.
+pub struct Names {
+    prefixes: Map<str, str>,
+    used: Set<str>,
+}
+
+/// Prefixes that Turtle cannot declare, such as some JSON-LD terms, are ignored.
+pub fn Names.new(prefixes: Map<str, str>) -> Names {
+    let valid: Map<str, str> = Map.new()
+    let names = prefixes.keys_view()
+    let iris = prefixes.values_view()
+    for i in 0..names.len() {
+        if semantic.internal.reader.prefix_end(names[i], 0) == names[i].len() && writable_iri(iris[i]) {
+            valid.insert(names[i].clone(), iris[i].clone())
+        }
+    }
+    Names { prefixes: move valid, used: Set.new() }
+}
+
+priv fn writable_iri(iri: str) -> bool {
+    if !semantic.iri.is_absolute(iri) { return false }
+    for cp in iri.chars() {
+        if semantic.iri.forbidden(cp) { return false }
+    }
+    true
+}
+
+// Accepts only local names that need no escaping. Anything else is written as a full IRI.
+priv fn plain_local(iri: str, start: u64) -> bool {
+    let at = start
+    let dot = false
+    while at < iri.len() {
+        let d = std.text.decode_char(iri, at)
+        dot = d.c == 46
+        let leading = semantic.internal.reader.name_base(d.c) || semantic.internal.reader.digit(d.c) || d.c == 95 || d.c == 58
+        if !leading && (at == start || !(dot || semantic.internal.reader.name_tail(d.c))) { return false }
+        at += d.len
+    }
+    !dot
+}
+
+pub fn Names.write_iri(mut names: Names, mut out: str, iri: str) {
+    let best: Option<u64> = .None
+    let width: u64 = 0
+    let namespaces = names.prefixes.values_view()
+    for i in 0..namespaces.len() {
+        let length = namespaces[i].len()
+        if length > width && iri.starts_with(namespaces[i]) && plain_local(iri, length) {
+            best = .Some(i)
+            width = length
+        }
+    }
+    let .Some(index) = best else {
+        out.push("<$iri>")
+        return
+    }
+    let prefix = names.prefixes.keys_view()[index].clone()
+    out.push("$prefix:")
+    out.push(iri[width..iri.len()])
+    let _ = names.used.insert(move prefix)
+}
+
+pub fn Names.write_node(mut names: Names, mut out: str, node: semantic.rdf.Node) {
+    match node {
+        .Iri(iri) => names.write_iri(mut out, iri),
+        .Blank(label) => out.push("_:$label"),
+    }
+}
+
+pub fn Names.write_predicate(mut names: Names, mut out: str, predicate: str) {
+    if predicate == "${RDF}type" { out.push("a") } else { names.write_iri(mut out, predicate) }
+}
+
+pub fn Names.write_literal(mut names: Names, mut out: str, literal: semantic.rdf.Literal) {
+    match literal.kind {
+        .Language(tag) => {
+            semantic.ntriples.write_string(mut out, literal.lexical, true)
+            out.push("@$tag")
+        },
+        .Datatype(iri) => {
+            let boolean = iri == "${XSD}boolean" && (literal.lexical == "true" || literal.lexical == "false")
+            if boolean || semantic.internal.reader.numeric_shorthand(literal.lexical, iri) {
+                out.push(literal.lexical)
+                return
+            }
+            semantic.ntriples.write_string(mut out, literal.lexical, true)
+            if iri != semantic.rdf.STRING {
+                out.push("^^")
+                names.write_iri(mut out, iri)
+            }
+        },
+    }
+}
+
+pub fn Names.write_object(mut names: Names, mut out: str, object: semantic.rdf.Object) {
+    match object {
+        .Resource(node) => names.write_node(mut out, node),
+        .Value(literal) => names.write_literal(mut out, literal),
+    }
+}
+
+/// Declares the prefixes used so far, followed by a blank line. Empty when none were used.
+pub fn Names.header(names: Names) -> str {
+    let out = ""
+    let prefixes = names.prefixes.keys_view()
+    let iris = names.prefixes.values_view()
+    for i in 0..prefixes.len() {
+        if names.used.contains(prefixes[i]) { out.push("@prefix ${prefixes[i]}: <${iris[i]}> .\n") }
+    }
+    if !out.is_empty() { out.push("\n") }
+    move out
+}

@@ -23,7 +23,7 @@ test "TriG disallows nested graph blocks and directives inside graphs" {
         let accepted = try {
             let _ = parse(input, "")?
             true
-        } catch { semantic.turtle.ParseError { .. } => false }
+        } catch { semantic.syntax.ParseError { .. } => false }
         assert !accepted
     }
 }

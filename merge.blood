@@ -1,11 +1,13 @@
 namespace semantic.merge
 
+/// Combines datasets, renaming blank nodes so that those from different sources stay distinct.
 pub struct Merger {
     dataset: semantic.rdf.Dataset,
     seen: Set<semantic.rdf.Quad>,
     sources: u64,
 }
 
+/// Starts with an empty dataset.
 pub fn Merger.new() -> Merger {
     Merger {
         dataset: semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() },
@@ -65,6 +67,7 @@ pub fn Merger.append_default_graph(mut merger: Merger, triples: Vec<semantic.rdf
     merger.sources += 1
 }
 
+/// Returns the combined dataset.
 pub fn Merger.finish(move merger: Merger) -> semantic.rdf.Dataset {
     move merger.dataset
 }

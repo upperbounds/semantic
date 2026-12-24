@@ -21,6 +21,7 @@ priv fn scheme_end(value: str) -> u64 {
     0
 }
 
+/// Whether a value starts with a scheme. This does not check the characters after it.
 pub fn is_absolute(value: str) -> bool {
     scheme_end(value) != 0
 }

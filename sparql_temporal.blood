@@ -226,14 +226,14 @@ priv fn temporal_text(parts: TemporalParts, kind: TemporalKind) -> str {
 }
 
 priv fn date_time_function(p: Parser, text: str) -> Option<(DateTimePart, str)> {
-    if semantic.turtle.query_keyword(p.reader, text, "YEAR") { return .Some((.Year, "YEAR")) }
-    if semantic.turtle.query_keyword(p.reader, text, "MONTH") { return .Some((.Month, "MONTH")) }
-    if semantic.turtle.query_keyword(p.reader, text, "DAY") { return .Some((.Day, "DAY")) }
-    if semantic.turtle.query_keyword(p.reader, text, "HOURS") { return .Some((.Hours, "HOURS")) }
-    if semantic.turtle.query_keyword(p.reader, text, "MINUTES") { return .Some((.Minutes, "MINUTES")) }
-    if semantic.turtle.query_keyword(p.reader, text, "SECONDS") { return .Some((.Seconds, "SECONDS")) }
-    if semantic.turtle.query_keyword(p.reader, text, "TZ") { return .Some((.Tz, "TZ")) }
-    if semantic.turtle.query_keyword(p.reader, text, "TIMEZONE") { return .Some((.Timezone, "TIMEZONE")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "YEAR") { return .Some((.Year, "YEAR")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "MONTH") { return .Some((.Month, "MONTH")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "DAY") { return .Some((.Day, "DAY")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "HOURS") { return .Some((.Hours, "HOURS")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "MINUTES") { return .Some((.Minutes, "MINUTES")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "SECONDS") { return .Some((.Seconds, "SECONDS")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "TZ") { return .Some((.Tz, "TZ")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "TIMEZONE") { return .Some((.Timezone, "TIMEZONE")) }
     .None
 }
 

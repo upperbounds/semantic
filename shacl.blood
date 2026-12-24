@@ -1,5 +1,6 @@
 namespace semantic.shacl
 
+/// The SHACL namespace.
 pub const SH: str = "http://www.w3.org/ns/shacl#"
 priv const TYPE: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 priv const SUBCLASS: str = "http://www.w3.org/2000/01/rdf-schema#subClassOf"
@@ -7,10 +8,12 @@ priv const RDFS_CLASS: str = "http://www.w3.org/2000/01/rdf-schema#Class"
 priv const INTEGER: str = "http://www.w3.org/2001/XMLSchema#integer"
 priv const BOOLEAN: str = "http://www.w3.org/2001/XMLSchema#boolean"
 
+/// Why a shapes graph could not be used, such as an unsupported constraint.
 pub struct Error {
     pub message: str,
 }
 
+/// One node or value that breaks a constraint.
 pub struct Violation {
     pub focus: semantic.rdf.Object,
     pub shape: semantic.rdf.Node,
@@ -20,6 +23,7 @@ pub struct Violation {
     pub message: str,
 }
 
+/// The result of a validation. The data conforms when there are no violations.
 pub struct Report {
     pub violations: Vec<Violation>,
 }
@@ -314,6 +318,7 @@ pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>
     move report
 }
 
+/// Formats a report for reading in a terminal.
 pub fn text(report: Report) -> str {
     if report.violations.is_empty() { return "Conforms\n" }
     let out = "Does not conform (${report.violations.len()} validation results)\n"

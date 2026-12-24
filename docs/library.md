@@ -38,22 +38,27 @@ They reject relative or malformed IRIs, blank node labels, and language tags. `L
 
 ## Modules
 
+Everything under `semantic.internal` can change without notice, so do not call it from another project. Blood has no visibility level for this, so the compiler does not stop you.
+
+Turtle, TriG, N3, N-Quads, N-Triples, and SPARQL report syntax errors as `semantic.syntax.ParseError`, with a line and column.
+
 | File | Purpose |
 | --- | --- |
-| `load.blood`, `format.blood` | Reading any supported format, with its prefixes and base |
+| `load.blood`, `format.blood`, `syntax.blood` | Reading any supported format, with its prefixes, base, and errors |
 | `store.blood` | A read-only dataset, indexed for repeated queries |
 | `rdf.blood`, `rdf_terms.blood`, `rdf_language.blood` | RDF triple and dataset types, and checked constructors |
 | `iri.blood` | Absolute-IRI checks and reference resolution |
 | `ntriples.blood`, `nquads.blood` | Line-oriented parsing and serialization |
 | `turtle.blood`, `turtle_write.blood`, `trig.blood` | Turtle and TriG parsing and readable output |
-| `jsonld.blood`, `jsonld_context.blood` | JSON-LD expansion, contexts, and expanded output |
+| `jsonld.blood` | JSON-LD expansion and expanded output |
 | `n3.blood`, `reasoner.blood` | N3 documents, forward inference, and explanations |
 | `rdfs.blood` | RDFS materialization |
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
 | `inspect.blood` | Dataset summaries |
 | `shacl.blood` | SHACL validation and RDF reports |
-| `sparql*.blood`, `matching.blood` | SPARQL parsing, evaluation, and result formats |
+| `sparql*.blood` | SPARQL parsing, evaluation, and result formats |
 | `main.blood` | Command-line interface |
+| `internal/` | Code shared between modules, such as the tokenizer |
 | `server/` | The `semantic-serve` package. It is separate so that the library does not depend on networking |
 
 Use `blood map --docs` for public signatures, or `blood show --docs SYMBOL` for one definition.

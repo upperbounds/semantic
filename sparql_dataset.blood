@@ -10,15 +10,15 @@ pub struct MissingGraph {
     pub iri: str,
 }
 
-priv fn dataset_sources(mut p: Parser, text: str) -> Vec<DatasetSource> fails { semantic.turtle.ParseError } {
+priv fn dataset_sources(mut p: Parser, text: str) -> Vec<DatasetSource> fails { semantic.syntax.ParseError } {
     let sources: Vec<DatasetSource> = []
     while take_keyword(mut p, text, "FROM") {
         if p.subquery_depth != 0 {
-            fail semantic.turtle.error(p.reader, text, "dataset clauses are not allowed in SELECT subqueries")
+            fail semantic.internal.reader.error(p.reader, text, "dataset clauses are not allowed in SELECT subqueries")
         }
         let named = take_keyword(mut p, text, "NAMED")
-        let iri = semantic.turtle.read_iri(mut p.reader, text)?
-        semantic.turtle.skip(mut p.reader, text)
+        let iri = semantic.internal.reader.read_iri(mut p.reader, text)?
+        semantic.internal.reader.skip(mut p.reader, text)
         sources.push(DatasetSource { iri: move iri, named })
     }
     move sources

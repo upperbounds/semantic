@@ -1,26 +1,26 @@
 namespace semantic.sparql
 
 priv fn describe_target_end(p: Parser, text: str) -> bool {
-    if p.reader.at == text.len() || semantic.turtle.peek(p.reader, text) == '{' { return true }
+    if p.reader.at == text.len() || semantic.internal.reader.peek(p.reader, text) == '{' { return true }
     for word in ["WHERE", "FROM", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "VALUES"] {
-        if semantic.turtle.query_keyword(p.reader, text, word) { return true }
+        if semantic.internal.reader.query_keyword(p.reader, text, word) { return true }
     }
     false
 }
 
 priv fn describe_targets(mut p: Parser, text: str, mut columns: Vec<Column>) -> Vec<semantic.rdf.Node>
-fails { semantic.turtle.ParseError } {
+fails { semantic.syntax.ParseError } {
     let resources: Vec<semantic.rdf.Node> = []
     while !describe_target_end(p, text) {
         if is_variable(p, text) {
             columns.push(variable(mut p, text)?)
         } else {
-            resources.push(.Iri(semantic.turtle.read_iri(mut p.reader, text)?))
+            resources.push(.Iri(semantic.internal.reader.read_iri(mut p.reader, text)?))
         }
-        semantic.turtle.skip(mut p.reader, text)
+        semantic.internal.reader.skip(mut p.reader, text)
     }
     if resources.is_empty() && columns.is_empty() {
-        fail semantic.turtle.error(p.reader, text, "DESCRIBE expects an IRI, a variable, or '*'")
+        fail semantic.internal.reader.error(p.reader, text, "DESCRIBE expects an IRI, a variable, or '*'")
     }
     move resources
 }

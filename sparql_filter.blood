@@ -1,7 +1,7 @@
 namespace semantic.sparql
 
 priv enum Expression {
-    Term(semantic.matching.Slot),
+    Term(semantic.internal.matching.Slot),
     Bound(u64),
     Cast { kind: CastKind, argument: Expression },
     DateTimePart { kind: DateTimePart, argument: Expression },
@@ -65,24 +65,24 @@ priv enum TermTest {
     Numeric,
 }
 
-priv const XSD: str = "http://www.w3.org/2001/XMLSchema#"
+priv const XSD: str = semantic.rdf.XSD
 
 priv fn symbol(mut p: Parser, text: str, token: str) -> bool {
-    if !semantic.turtle.starts(p.reader, text, token) { return false }
+    if !semantic.internal.reader.starts(p.reader, text, token) { return false }
     p.reader.at += token.len()
-    semantic.turtle.skip(mut p.reader, text)
+    semantic.internal.reader.skip(mut p.reader, text)
     true
 }
 
-priv fn expression_list(mut p: Parser, text: str, depth: u64, name: str) -> Vec<Expression> fails { semantic.turtle.ParseError } {
-    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after $name") }
+priv fn expression_list(mut p: Parser, text: str, depth: u64, name: str) -> Vec<Expression> fails { semantic.syntax.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' after $name") }
     let arguments: Vec<Expression> = []
     if !symbol(mut p, text, ")") {
         while true {
             arguments.push(expression_or(mut p, text, depth)?)
             if symbol(mut p, text, ")") { break }
             if !symbol(mut p, text, ",") {
-                fail semantic.turtle.error(p.reader, text, "expected ',' or ')' after $name argument")
+                fail semantic.internal.reader.error(p.reader, text, "expected ',' or ')' after $name argument")
             }
         }
     }
@@ -90,63 +90,63 @@ priv fn expression_list(mut p: Parser, text: str, depth: u64, name: str) -> Vec<
 }
 
 priv fn string_binary(p: Parser, text: str) -> Option<(StringBinaryOp, str)> {
-    if semantic.turtle.query_keyword(p.reader, text, "CONTAINS") { return .Some((.Contains, "CONTAINS")) }
-    if semantic.turtle.query_keyword(p.reader, text, "STRSTARTS") { return .Some((.Starts, "STRSTARTS")) }
-    if semantic.turtle.query_keyword(p.reader, text, "STRENDS") { return .Some((.Ends, "STRENDS")) }
-    if semantic.turtle.query_keyword(p.reader, text, "STRBEFORE") { return .Some((.Before, "STRBEFORE")) }
-    if semantic.turtle.query_keyword(p.reader, text, "STRAFTER") { return .Some((.After, "STRAFTER")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "CONTAINS") { return .Some((.Contains, "CONTAINS")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "STRSTARTS") { return .Some((.Starts, "STRSTARTS")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "STRENDS") { return .Some((.Ends, "STRENDS")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "STRBEFORE") { return .Some((.Before, "STRBEFORE")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "STRAFTER") { return .Some((.After, "STRAFTER")) }
     .None
 }
 
 priv fn binary_arguments(mut p: Parser, text: str, depth: u64, name: str)
--> (Expression, Expression) fails { semantic.turtle.ParseError } {
-    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after $name") }
+-> (Expression, Expression) fails { semantic.syntax.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' after $name") }
     let left = expression_or(mut p, text, depth)?
-    if !symbol(mut p, text, ",") { fail semantic.turtle.error(p.reader, text, "expected ',' after first $name argument") }
+    if !symbol(mut p, text, ",") { fail semantic.internal.reader.error(p.reader, text, "expected ',' after first $name argument") }
     let right = expression_or(mut p, text, depth)?
-    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after second $name argument") }
+    if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after second $name argument") }
     (move left, move right)
 }
 
 priv fn term_test(p: Parser, text: str) -> Option<(TermTest, str)> {
-    if semantic.turtle.query_keyword(p.reader, text, "ISIRI") { return .Some((.Iri, "ISIRI")) }
-    if semantic.turtle.query_keyword(p.reader, text, "ISURI") { return .Some((.Iri, "ISURI")) }
-    if semantic.turtle.query_keyword(p.reader, text, "ISBLANK") { return .Some((.Blank, "ISBLANK")) }
-    if semantic.turtle.query_keyword(p.reader, text, "ISLITERAL") { return .Some((.Literal, "ISLITERAL")) }
-    if semantic.turtle.query_keyword(p.reader, text, "ISNUMERIC") { return .Some((.Numeric, "ISNUMERIC")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "ISIRI") { return .Some((.Iri, "ISIRI")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "ISURI") { return .Some((.Iri, "ISURI")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "ISBLANK") { return .Some((.Blank, "ISBLANK")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "ISLITERAL") { return .Some((.Literal, "ISLITERAL")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "ISNUMERIC") { return .Some((.Numeric, "ISNUMERIC")) }
     .None
 }
 
-priv fn parse_if(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after IF") }
+priv fn parse_if(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.syntax.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' after IF") }
     let condition = expression_or(mut p, text, depth)?
-    if !symbol(mut p, text, ",") { fail semantic.turtle.error(p.reader, text, "expected ',' after IF condition") }
+    if !symbol(mut p, text, ",") { fail semantic.internal.reader.error(p.reader, text, "expected ',' after IF condition") }
     let when_true = expression_or(mut p, text, depth)?
-    if !symbol(mut p, text, ",") { fail semantic.turtle.error(p.reader, text, "expected ',' after IF true branch") }
+    if !symbol(mut p, text, ",") { fail semantic.internal.reader.error(p.reader, text, "expected ',' after IF true branch") }
     let when_false = expression_or(mut p, text, depth)?
-    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after IF false branch") }
+    if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after IF false branch") }
     .If { condition: move condition, when_true: move when_true, when_false: move when_false }
 }
 
-priv fn single_argument(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' before function argument") }
+priv fn single_argument(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.syntax.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' before function argument") }
     let argument = expression_or(mut p, text, depth + 1)?
-    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after function argument") }
+    if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after function argument") }
     move argument
 }
 
-priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL expression nesting exceeds 256 levels") }
+priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.syntax.ParseError } {
+    if depth > 256 { fail semantic.internal.reader.error(p.reader, text, "SPARQL expression nesting exceeds 256 levels") }
     if symbol(mut p, text, "(") {
         let inner = expression_or(mut p, text, depth + 1)?
-        if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after expression") }
+        if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after expression") }
         return move inner
     }
     if take_keyword(mut p, text, "BOUND") {
-        if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after BOUND") }
+        if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' after BOUND") }
         let index = variable(mut p, text)?.slot
-        semantic.turtle.skip(mut p.reader, text)
-        if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after BOUND variable") }
+        semantic.internal.reader.skip(mut p.reader, text)
+        if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after BOUND variable") }
         return .Bound(index)
     }
     if take_keyword(mut p, text, "DATATYPE") { return .Datatype(single_argument(mut p, text, depth)?) }
@@ -173,7 +173,7 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     if take_keyword(mut p, text, "SUBSTR") {
         let arguments = expression_list(mut p, text, depth + 1, "SUBSTR")?
         if arguments.len() < 2 || arguments.len() > 3 {
-            fail semantic.turtle.error(p.reader, text, "SUBSTR expects two or three arguments")
+            fail semantic.internal.reader.error(p.reader, text, "SUBSTR expects two or three arguments")
         }
         return .Substr(move arguments)
     }
@@ -187,13 +187,13 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     }
     if take_keyword(mut p, text, "NOW") {
         if !symbol(mut p, text, "(") || !symbol(mut p, text, ")") {
-            fail semantic.turtle.error(p.reader, text, "NOW expects empty parentheses")
+            fail semantic.internal.reader.error(p.reader, text, "NOW expects empty parentheses")
         }
         return .Now
     }
     if take_keyword(mut p, text, "RAND") {
         if !symbol(mut p, text, "(") || !symbol(mut p, text, ")") {
-            fail semantic.turtle.error(p.reader, text, "RAND expects empty parentheses")
+            fail semantic.internal.reader.error(p.reader, text, "RAND expects empty parentheses")
         }
         return .RandomNumber
     }
@@ -201,19 +201,19 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
     if uuid || take_keyword(mut p, text, "STRUUID") {
         if !symbol(mut p, text, "(") || !symbol(mut p, text, ")") {
             let name = if uuid { "UUID" } else { "STRUUID" }
-            fail semantic.turtle.error(p.reader, text, "$name expects empty parentheses")
+            fail semantic.internal.reader.error(p.reader, text, "$name expects empty parentheses")
         }
         return .Uuid { as_iri: uuid }
     }
     if take_keyword(mut p, text, "BNODE") {
         p.has_bnode = true
         if !symbol(mut p, text, "(") {
-            fail semantic.turtle.error(p.reader, text, "expected '(' after BNODE")
+            fail semantic.internal.reader.error(p.reader, text, "expected '(' after BNODE")
         }
         if symbol(mut p, text, ")") { return .FreshBnode }
         let argument = expression_or(mut p, text, depth + 1)?
         if !symbol(mut p, text, ")") {
-            fail semantic.turtle.error(p.reader, text, "BNODE expects zero or one argument")
+            fail semantic.internal.reader.error(p.reader, text, "BNODE expects zero or one argument")
         }
         return .LabeledBnode(move argument)
     }
@@ -234,53 +234,53 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
         return .SameTerm { left: move left, right: move right }
     }
     if take_keyword(mut p, text, "LANGMATCHES") {
-        if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after LANGMATCHES") }
+        if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' after LANGMATCHES") }
         let tag = expression_or(mut p, text, depth + 1)?
-        if !symbol(mut p, text, ",") { fail semantic.turtle.error(p.reader, text, "expected ',' after LANGMATCHES tag") }
+        if !symbol(mut p, text, ",") { fail semantic.internal.reader.error(p.reader, text, "expected ',' after LANGMATCHES tag") }
         let range = expression_or(mut p, text, depth + 1)?
-        if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after LANGMATCHES range") }
+        if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after LANGMATCHES range") }
         return .LangMatches { tag: move tag, range: move range }
     }
     if take_keyword(mut p, text, "COALESCE") { return .Coalesce(expression_list(mut p, text, depth + 1, "COALESCE")?) }
     if take_keyword(mut p, text, "IF") { return parse_if(mut p, text, depth + 1)? }
     let negated = take_keyword(mut p, text, "NOT")
     if take_keyword(mut p, text, "EXISTS") { return parse_exists(mut p, text, negated)? }
-    if negated { fail semantic.turtle.error(p.reader, text, "expected EXISTS after NOT") }
+    if negated { fail semantic.internal.reader.error(p.reader, text, "expected EXISTS after NOT") }
     if p.allow_aggregate && aggregate_call(p, text) is .Some((kind, name)) {
         let _ = take_keyword(mut p, text, name)
         return .Term(.Variable(parse_aggregate_slot(mut p, text, kind)?))
     }
-    let operand: semantic.matching.Slot = if is_variable(p, text) {
+    let operand: semantic.internal.matching.Slot = if is_variable(p, text) {
         .Variable(variable(mut p, text)?.slot)
     } else if take_keyword(mut p, text, "TRUE") {
         .Constant(bool_term(true))
     } else if take_keyword(mut p, text, "FALSE") {
         .Constant(bool_term(false))
-    } else if semantic.turtle.literal(mut p.reader, text)? is .Some(literal) {
+    } else if semantic.internal.reader.literal(mut p.reader, text)? is .Some(literal) {
         .Constant(.Value(move literal))
     } else {
-        let id = semantic.turtle.read_iri(mut p.reader, text) catch {
-            semantic.turtle.ParseError { .. } =>
-                fail semantic.turtle.error(p.reader, text, "unsupported expression operand"),
+        let id = semantic.internal.reader.read_iri(mut p.reader, text) catch {
+            semantic.syntax.ParseError { .. } =>
+                fail semantic.internal.reader.error(p.reader, text, "unsupported expression operand"),
         }
-        semantic.turtle.skip(mut p.reader, text)
-        if semantic.turtle.peek(p.reader, text) == '(' && cast_kind(id) is .Some(kind) {
+        semantic.internal.reader.skip(mut p.reader, text)
+        if semantic.internal.reader.peek(p.reader, text) == '(' && cast_kind(id) is .Some(kind) {
             return .Cast { kind, argument: single_argument(mut p, text, depth)? }
         }
         iri(id)
     }
-    semantic.turtle.skip(mut p.reader, text)
+    semantic.internal.reader.skip(mut p.reader, text)
     .Term(move operand)
 }
 
-priv fn parse_exists(mut p: Parser, text: str, negated: bool) -> Expression fails { semantic.turtle.ParseError } {
-    if p.exists_depth == 64 { fail semantic.turtle.error(p.reader, text, "EXISTS nesting exceeds 64 levels") }
+priv fn parse_exists(mut p: Parser, text: str, negated: bool) -> Expression fails { semantic.syntax.ParseError } {
+    if p.exists_depth == 64 { fail semantic.internal.reader.error(p.reader, text, "EXISTS nesting exceeds 64 levels") }
     p.exists_depth += 1
     let visible = p.visible.clone()
     let allow_aggregate = p.allow_aggregate
     p.allow_aggregate = false
     let group = graph_group(mut p, text, 0)?
-    semantic.turtle.skip(mut p.reader, text)
+    semantic.internal.reader.skip(mut p.reader, text)
     p.visible = move visible
     p.allow_aggregate = allow_aggregate
     p.exists_depth -= 1
@@ -288,10 +288,10 @@ priv fn parse_exists(mut p: Parser, text: str, negated: bool) -> Expression fail
     .Exists { group: move group, negated }
 }
 
-priv fn expression_unary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
-    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL expression nesting exceeds 256 levels") }
+priv fn expression_unary(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.syntax.ParseError } {
+    if depth > 256 { fail semantic.internal.reader.error(p.reader, text, "SPARQL expression nesting exceeds 256 levels") }
     if symbol(mut p, text, "!") { return .Not(expression_unary(mut p, text, depth + 1)?) }
-    let sign = semantic.turtle.peek(p.reader, text)
+    let sign = semantic.internal.reader.peek(p.reader, text)
     if sign == '+' || sign == '-' {
         let after = p.reader.at + 1
         if after < text.len() {
@@ -300,13 +300,13 @@ priv fn expression_unary(mut p: Parser, text: str, depth: u64) -> Expression fai
             if byte == '.' || (byte >= '0' && byte <= '9') { return expression_primary(mut p, text, depth)? }
         }
         p.reader.at = after
-        semantic.turtle.skip(mut p.reader, text)
+        semantic.internal.reader.skip(mut p.reader, text)
         return .NumericSign { operand: expression_unary(mut p, text, depth + 1)?, negate: sign == '-' }
     }
     expression_primary(mut p, text, depth)?
 }
 
-priv fn expression_product(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+priv fn expression_product(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.syntax.ParseError } {
     let first = expression_unary(mut p, text, depth)?
     let rest: Vec<ArithmeticOperand> = []
     while true {
@@ -322,7 +322,7 @@ priv fn expression_product(mut p: Parser, text: str, depth: u64) -> Expression f
     if rest.is_empty() { move first } else { .Arithmetic { first: move first, rest: move rest } }
 }
 
-priv fn expression_sum(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+priv fn expression_sum(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.syntax.ParseError } {
     let first = expression_product(mut p, text, depth)?
     let rest: Vec<ArithmeticOperand> = []
     while true {
@@ -341,7 +341,7 @@ priv fn expression_sum(mut p: Parser, text: str, depth: u64) -> Expression fails
 priv fn relation(mut p: Parser, text: str) -> Option<Relation> {
     if symbol(mut p, text, "!=") { return .Some(.NotEqual) }
     // An IRIREF is a longer token than either '<' or '<='.
-    if semantic.turtle.iri_ref_ahead(p.reader, text) { return .None }
+    if semantic.internal.reader.iri_ref_ahead(p.reader, text) { return .None }
     if symbol(mut p, text, "<=") { return .Some(.LessEqual) }
     if symbol(mut p, text, ">=") { return .Some(.GreaterEqual) }
     if symbol(mut p, text, "=") { return .Some(.Equal) }
@@ -350,7 +350,7 @@ priv fn relation(mut p: Parser, text: str) -> Option<Relation> {
     .None
 }
 
-priv fn expression_relation(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+priv fn expression_relation(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.syntax.ParseError } {
     let left = expression_sum(mut p, text, depth)?
     if relation(mut p, text) is .Some(op) {
         return .Relational { left: move left, op, right: expression_sum(mut p, text, depth)? }
@@ -360,11 +360,11 @@ priv fn expression_relation(mut p: Parser, text: str, depth: u64) -> Expression 
         let choices = expression_list(mut p, text, depth + 1, "IN")?
         return .Membership { left: move left, choices: move choices, negated }
     }
-    if negated { fail semantic.turtle.error(p.reader, text, "expected IN after NOT") }
+    if negated { fail semantic.internal.reader.error(p.reader, text, "expected IN after NOT") }
     move left
 }
 
-priv fn expression_and(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+priv fn expression_and(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.syntax.ParseError } {
     let first = expression_relation(mut p, text, depth)?
     if !symbol(mut p, text, "&&") { return move first }
     let terms: Vec<Expression> = [move first]
@@ -375,7 +375,7 @@ priv fn expression_and(mut p: Parser, text: str, depth: u64) -> Expression fails
     .All(move terms)
 }
 
-priv fn expression_or(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.turtle.ParseError } {
+priv fn expression_or(mut p: Parser, text: str, depth: u64) -> Expression fails { semantic.syntax.ParseError } {
     let first = expression_and(mut p, text, depth)?
     if !symbol(mut p, text, "||") { return move first }
     let terms: Vec<Expression> = [move first]
@@ -387,42 +387,42 @@ priv fn expression_or(mut p: Parser, text: str, depth: u64) -> Expression fails 
 }
 
 priv fn builtin_call(p: Parser, text: str) -> bool {
-    semantic.turtle.query_keyword(p.reader, text, "BOUND") ||
-        semantic.turtle.query_keyword(p.reader, text, "DATATYPE") ||
-        semantic.turtle.query_keyword(p.reader, text, "LANG") ||
-        semantic.turtle.query_keyword(p.reader, text, "LANGMATCHES") ||
-        semantic.turtle.query_keyword(p.reader, text, "STR") ||
-        semantic.turtle.query_keyword(p.reader, text, "IRI") ||
-        semantic.turtle.query_keyword(p.reader, text, "URI") ||
-        semantic.turtle.query_keyword(p.reader, text, "ENCODE_FOR_URI") ||
-        semantic.turtle.query_keyword(p.reader, text, "STRLANG") ||
-        semantic.turtle.query_keyword(p.reader, text, "STRDT") ||
-        semantic.turtle.query_keyword(p.reader, text, "STRLEN") ||
-        semantic.turtle.query_keyword(p.reader, text, "SUBSTR") ||
-        semantic.turtle.query_keyword(p.reader, text, "UCASE") ||
-        semantic.turtle.query_keyword(p.reader, text, "LCASE") ||
+    semantic.internal.reader.query_keyword(p.reader, text, "BOUND") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "DATATYPE") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "LANG") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "LANGMATCHES") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "STR") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "IRI") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "URI") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "ENCODE_FOR_URI") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "STRLANG") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "STRDT") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "STRLEN") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "SUBSTR") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "UCASE") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "LCASE") ||
         numeric_function(p, text).is_some() ||
         date_time_function(p, text).is_some() ||
-        semantic.turtle.query_keyword(p.reader, text, "NOW") ||
-        semantic.turtle.query_keyword(p.reader, text, "RAND") ||
-        semantic.turtle.query_keyword(p.reader, text, "UUID") ||
-        semantic.turtle.query_keyword(p.reader, text, "STRUUID") ||
-        semantic.turtle.query_keyword(p.reader, text, "BNODE") ||
-        semantic.turtle.query_keyword(p.reader, text, "CONCAT") ||
-        semantic.turtle.query_keyword(p.reader, text, "REGEX") ||
-        semantic.turtle.query_keyword(p.reader, text, "REPLACE") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "NOW") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "RAND") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "UUID") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "STRUUID") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "BNODE") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "CONCAT") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "REGEX") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "REPLACE") ||
         string_binary(p, text).is_some() ||
         term_test(p, text).is_some() ||
-        semantic.turtle.query_keyword(p.reader, text, "SAMETERM") ||
-        semantic.turtle.query_keyword(p.reader, text, "COALESCE") ||
-        semantic.turtle.query_keyword(p.reader, text, "EXISTS") ||
-        semantic.turtle.query_keyword(p.reader, text, "NOT") ||
-        semantic.turtle.query_keyword(p.reader, text, "IF") || cast_call(p, text)
+        semantic.internal.reader.query_keyword(p.reader, text, "SAMETERM") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "COALESCE") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "EXISTS") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "NOT") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "IF") || cast_call(p, text)
 }
 
-priv fn parse_filter(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
-    if semantic.turtle.peek(p.reader, text) != '(' && !builtin_call(p, text) {
-        fail semantic.turtle.error(p.reader, text, "FILTER expects a parenthesized expression or supported function call")
+priv fn parse_filter(mut p: Parser, text: str) -> Expression fails { semantic.syntax.ParseError } {
+    if semantic.internal.reader.peek(p.reader, text) != '(' && !builtin_call(p, text) {
+        fail semantic.internal.reader.error(p.reader, text, "FILTER expects a parenthesized expression or supported function call")
     }
     expression_primary(mut p, text, 0)?
 }
@@ -745,7 +745,7 @@ priv fn evaluate_expression(expression: Expression, bindings: Solution, dataset:
 -> Option<semantic.rdf.Object> needs { std.sys.Clock, std.sys.Random } {
     if exhausted(dataset.budget) { return .None }
     match expression {
-        .Term(slot) => semantic.matching.bound(slot, bindings.bindings),
+        .Term(slot) => semantic.internal.matching.bound(slot, bindings.bindings),
         .Bound(slot) => .Some(bool_term(bindings.bindings[slot].is_some())),
         .Cast { kind, argument } => {
             let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }

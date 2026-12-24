@@ -1,14 +1,14 @@
 namespace semantic.sparql
 
 priv enum Step {
-    Triple([semantic.matching.Slot; 3]),
-    Path { subject: semantic.matching.Slot, path: Path, object: semantic.matching.Slot },
+    Triple([semantic.internal.matching.Slot; 3]),
+    Path { subject: semantic.internal.matching.Slot, path: Path, object: semantic.internal.matching.Slot },
     Group(Group),
     Subquery { query: Query, targets: Vec<u64> },
     Union(Vec<Group>),
     Values(Values),
     Bind { expression: Expression, target: u64 },
-    Named { name: semantic.matching.Slot, group: Group },
+    Named { name: semantic.internal.matching.Slot, group: Group },
     Optional(Group),
     Minus(Group),
 }
@@ -49,6 +49,7 @@ pub enum QueryForm {
     Describe,
 }
 
+/// A parsed query, which can run any number of times.
 pub struct Query {
     pub form: QueryForm,
     /// The prefixes in effect, including any supplied by the caller.
@@ -82,7 +83,7 @@ priv struct Blank {
 }
 
 priv struct Parser {
-    reader: semantic.turtle.Reader,
+    reader: semantic.internal.reader.Reader,
     variables: Map<str, u64>,
     blanks: Map<str, Blank>,
     visible: Map<u64, u64>,
@@ -110,14 +111,14 @@ priv const FIRST: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#first"
 priv const REST: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest"
 
 priv fn take_keyword(mut p: Parser, text: str, word: str) -> bool {
-    if !semantic.turtle.query_keyword(p.reader, text, word) { return false }
+    if !semantic.internal.reader.query_keyword(p.reader, text, word) { return false }
     p.reader.at += word.len()
-    semantic.turtle.skip(mut p.reader, text)
+    semantic.internal.reader.skip(mut p.reader, text)
     true
 }
 
 priv fn is_variable(p: Parser, text: str) -> bool {
-    let next = semantic.turtle.peek(p.reader, text)
+    let next = semantic.internal.reader.peek(p.reader, text)
     next == '?' || next == '$'
 }
 
@@ -129,8 +130,8 @@ priv fn slot(mut p: Parser, name: str) -> u64 {
     index
 }
 
-priv fn variable(mut p: Parser, text: str) -> Column fails { semantic.turtle.ParseError } {
-    let name = semantic.turtle.read_query_variable(mut p.reader, text)?
+priv fn variable(mut p: Parser, text: str) -> Column fails { semantic.syntax.ParseError } {
+    let name = semantic.internal.reader.read_query_variable(mut p.reader, text)?
     let index = slot(mut p, name)
     Column { name: move name, slot: index }
 }
@@ -141,29 +142,29 @@ priv fn mark_visible(mut p: Parser, index: u64) {
     let _ = p.bindable.insert(index)
 }
 
-priv fn visible_slot(mut p: Parser, text: str) -> u64 fails { semantic.turtle.ParseError } {
+priv fn visible_slot(mut p: Parser, text: str) -> u64 fails { semantic.syntax.ParseError } {
     let index = variable(mut p, text)?.slot
     mark_visible(mut p, index)
     index
 }
 
-priv fn iri_or_variable(mut p: Parser, text: str) -> semantic.matching.Slot fails { semantic.turtle.ParseError } {
+priv fn iri_or_variable(mut p: Parser, text: str) -> semantic.internal.matching.Slot fails { semantic.syntax.ParseError } {
     if is_variable(p, text) { return .Variable(visible_slot(mut p, text)?) }
-    .Constant(.Resource(.Iri(semantic.turtle.read_iri(mut p.reader, text)?)))
+    .Constant(.Resource(.Iri(semantic.internal.reader.read_iri(mut p.reader, text)?)))
 }
 
-priv fn iri(value: str) -> semantic.matching.Slot {
+priv fn iri(value: str) -> semantic.internal.matching.Slot {
     .Constant(.Resource(.Iri(value.clone())))
 }
 
-priv fn anonymous(mut p: Parser) -> semantic.matching.Slot {
+priv fn anonymous(mut p: Parser) -> semantic.internal.matching.Slot {
     let index = p.slots
     p.slots += 1
     .Variable(index)
 }
 
-priv fn add_triple(mut p: Parser, mut steps: Vec<Step>, subject: semantic.matching.Slot, predicate: semantic.matching.Slot,
-move object: semantic.matching.Slot) {
+priv fn add_triple(mut p: Parser, mut steps: Vec<Step>, subject: semantic.internal.matching.Slot, predicate: semantic.internal.matching.Slot,
+move object: semantic.internal.matching.Slot) {
     // Only build an endpoint index if a preceding pattern could supply its key.
     // This is a planning hint; the matcher still checks which slots are actually bound.
     if subject is .Variable(index) && p.matched_slots.contains(index) { p.endpoints.outgoing = true }
@@ -176,16 +177,16 @@ move object: semantic.matching.Slot) {
 }
 
 priv fn collection(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64, depth: u64)
--> semantic.matching.Slot fails { semantic.turtle.ParseError } {
-    semantic.turtle.skip(mut p.reader, text)
-    if semantic.turtle.consume(mut p.reader, text, ')') { return iri(NIL) }
+-> semantic.internal.matching.Slot fails { semantic.syntax.ParseError } {
+    semantic.internal.reader.skip(mut p.reader, text)
+    if semantic.internal.reader.consume(mut p.reader, text, ')') { return iri(NIL) }
     let head = anonymous(mut p)
     let cell = head.clone()
     while true {
         let item = pattern_term(mut p, text, mut steps, group, depth)?
         add_triple(mut p, mut steps, cell, iri(FIRST), move item)
-        semantic.turtle.skip(mut p.reader, text)
-        if semantic.turtle.consume(mut p.reader, text, ')') {
+        semantic.internal.reader.skip(mut p.reader, text)
+        if semantic.internal.reader.consume(mut p.reader, text, ')') {
             add_triple(mut p, mut steps, cell, iri(REST), iri(NIL))
             break
         }
@@ -197,16 +198,16 @@ priv fn collection(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64, d
 }
 
 priv fn pattern_term(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64, depth: u64)
--> semantic.matching.Slot fails { semantic.turtle.ParseError } {
-    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL term nesting exceeds 256 levels") }
+-> semantic.internal.matching.Slot fails { semantic.syntax.ParseError } {
+    if depth > 256 { fail semantic.internal.reader.error(p.reader, text, "SPARQL term nesting exceeds 256 levels") }
     if is_variable(p, text) { return .Variable(visible_slot(mut p, text)?) }
-    if semantic.turtle.starts(p.reader, text, "_:") {
-        let .Blank(label) = semantic.turtle.read_blank(mut p.reader, text)? else {
-            fail semantic.turtle.error(p.reader, text, "expected a query blank node label")
+    if semantic.internal.reader.starts(p.reader, text, "_:") {
+        let .Blank(label) = semantic.internal.reader.read_blank(mut p.reader, text)? else {
+            fail semantic.internal.reader.error(p.reader, text, "expected a query blank node label")
         }
         if p.blanks.lookup_str(label) is .Some(existing) {
             if existing.group != group {
-                fail semantic.turtle.error(p.reader, text, "blank node label reused across basic graph patterns")
+                fail semantic.internal.reader.error(p.reader, text, "blank node label reused across basic graph patterns")
             }
             return .Variable(existing.slot)
         }
@@ -215,28 +216,28 @@ priv fn pattern_term(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64,
         p.blanks.insert(move label, Blank { slot: index, group })
         return .Variable(index)
     }
-    if semantic.turtle.consume(mut p.reader, text, '[') {
-        semantic.turtle.skip(mut p.reader, text)
+    if semantic.internal.reader.consume(mut p.reader, text, '[') {
+        semantic.internal.reader.skip(mut p.reader, text)
         let node = anonymous(mut p)
-        if !semantic.turtle.consume(mut p.reader, text, ']') {
+        if !semantic.internal.reader.consume(mut p.reader, text, ']') {
             properties(mut p, text, mut steps, group, node, depth + 1)?
-            semantic.turtle.expect(mut p.reader, text, ']', "expected ']' after the blank node pattern")?
+            semantic.internal.reader.expect(mut p.reader, text, ']', "expected ']' after the blank node pattern")?
         }
         return move node
     }
-    if semantic.turtle.consume(mut p.reader, text, '(') {
+    if semantic.internal.reader.consume(mut p.reader, text, '(') {
         return collection(mut p, text, mut steps, group, depth + 1)?
     }
-    if semantic.turtle.literal(mut p.reader, text)? is .Some(value) { return .Constant(.Value(move value)) }
+    if semantic.internal.reader.literal(mut p.reader, text)? is .Some(value) { return .Constant(.Value(move value)) }
     iri_or_variable(mut p, text)?
 }
 
 priv enum Verb {
-    Predicate(semantic.matching.Slot),
+    Predicate(semantic.internal.matching.Slot),
     Path(Path),
 }
 
-priv fn verb(mut p: Parser, text: str) -> Verb fails { semantic.turtle.ParseError } {
+priv fn verb(mut p: Parser, text: str) -> Verb fails { semantic.syntax.ParseError } {
     if is_variable(p, text) { return .Predicate(.Variable(visible_slot(mut p, text)?)) }
     if p.in_template { return .Predicate(iri(path_iri(mut p, text)?)) }
     let path = path_alternative(mut p, text, 0)?
@@ -252,23 +253,23 @@ priv fn next_group(mut p: Parser) -> u64 {
 }
 
 priv fn pattern_end(p: Parser, text: str) -> bool {
-    let next = semantic.turtle.peek(p.reader, text)
+    let next = semantic.internal.reader.peek(p.reader, text)
     next == '.' || next == '}' || next == '{' ||
-        semantic.turtle.query_keyword(p.reader, text, "GRAPH") ||
-        semantic.turtle.query_keyword(p.reader, text, "OPTIONAL") ||
-        semantic.turtle.query_keyword(p.reader, text, "UNION") ||
-        semantic.turtle.query_keyword(p.reader, text, "VALUES") ||
-        semantic.turtle.query_keyword(p.reader, text, "BIND") ||
-        semantic.turtle.query_keyword(p.reader, text, "FILTER") ||
-        semantic.turtle.query_keyword(p.reader, text, "MINUS") ||
-        semantic.turtle.query_keyword(p.reader, text, "SERVICE")
+        semantic.internal.reader.query_keyword(p.reader, text, "GRAPH") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "OPTIONAL") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "UNION") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "VALUES") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "BIND") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "FILTER") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "MINUS") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "SERVICE")
 }
 
 priv fn properties(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64,
-subject: semantic.matching.Slot, depth: u64) fails { semantic.turtle.ParseError } {
+subject: semantic.internal.matching.Slot, depth: u64) fails { semantic.syntax.ParseError } {
     while true {
         let predicate = verb(mut p, text)?
-        semantic.turtle.skip(mut p.reader, text)
+        semantic.internal.reader.skip(mut p.reader, text)
         while true {
             let object = pattern_term(mut p, text, mut steps, group, depth)?
             match predicate {
@@ -278,63 +279,63 @@ subject: semantic.matching.Slot, depth: u64) fails { semantic.turtle.ParseError 
                     p.steps += 1
                 },
             }
-            semantic.turtle.skip(mut p.reader, text)
-            if !semantic.turtle.consume(mut p.reader, text, ',') { break }
-            semantic.turtle.skip(mut p.reader, text)
+            semantic.internal.reader.skip(mut p.reader, text)
+            if !semantic.internal.reader.consume(mut p.reader, text, ',') { break }
+            semantic.internal.reader.skip(mut p.reader, text)
         }
-        if !semantic.turtle.consume(mut p.reader, text, ';') { break }
-        semantic.turtle.skip(mut p.reader, text)
-        while semantic.turtle.consume(mut p.reader, text, ';') { semantic.turtle.skip(mut p.reader, text) }
-        if semantic.turtle.peek(p.reader, text) == ']' || pattern_end(p, text) { break }
+        if !semantic.internal.reader.consume(mut p.reader, text, ';') { break }
+        semantic.internal.reader.skip(mut p.reader, text)
+        while semantic.internal.reader.consume(mut p.reader, text, ';') { semantic.internal.reader.skip(mut p.reader, text) }
+        if semantic.internal.reader.peek(p.reader, text) == ']' || pattern_end(p, text) { break }
     }
 }
 
-priv fn triples(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64) fails { semantic.turtle.ParseError } {
+priv fn triples(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64) fails { semantic.syntax.ParseError } {
     let before = steps.len()
     let subject = pattern_term(mut p, text, mut steps, group, 0)?
-    semantic.turtle.skip(mut p.reader, text)
+    semantic.internal.reader.skip(mut p.reader, text)
     if steps.len() == before || !pattern_end(p, text) {
         properties(mut p, text, mut steps, group, subject, 0)?
     }
 }
 
-priv fn group_or_union(mut p: Parser, text: str, depth: u64) -> Step fails { semantic.turtle.ParseError } {
+priv fn group_or_union(mut p: Parser, text: str, depth: u64) -> Step fails { semantic.syntax.ParseError } {
     let first = graph_group(mut p, text, depth)?
     p.steps += 1
-    semantic.turtle.skip(mut p.reader, text)
+    semantic.internal.reader.skip(mut p.reader, text)
     if !take_keyword(mut p, text, "UNION") { return .Group(move first) }
 
     let branches: Vec<Group> = [move first]
     while true {
         branches.push(graph_group(mut p, text, depth)?)
         p.steps += 1
-        semantic.turtle.skip(mut p.reader, text)
+        semantic.internal.reader.skip(mut p.reader, text)
         if !take_keyword(mut p, text, "UNION") { break }
     }
     .Union(move branches)
 }
 
-priv fn parse_bind(mut p: Parser, text: str, group_start: u64) -> Step fails { semantic.turtle.ParseError } {
-    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after BIND") }
+priv fn parse_bind(mut p: Parser, text: str, group_start: u64) -> Step fails { semantic.syntax.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' after BIND") }
     let expression = expression_or(mut p, text, 0)?
     if !take_keyword(mut p, text, "AS") {
-        fail semantic.turtle.error(p.reader, text, "expected AS after BIND expression")
+        fail semantic.internal.reader.error(p.reader, text, "expected AS after BIND expression")
     }
     let target = variable(mut p, text)?
     if (p.visible.lookup(target.slot) ?? 0) > group_start {
-        fail semantic.turtle.error(p.reader, text, "BIND target ?${target.name} is already in scope in this group")
+        fail semantic.internal.reader.error(p.reader, text, "BIND target ?${target.name} is already in scope in this group")
     }
-    semantic.turtle.skip(mut p.reader, text)
-    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after BIND target") }
+    semantic.internal.reader.skip(mut p.reader, text)
+    if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after BIND target") }
     mark_visible(mut p, target.slot)
     let _ = p.matched_slots.insert(target.slot)
     .Bind { expression: move expression, target: target.slot }
 }
 
-priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { semantic.turtle.ParseError } {
-    if depth > 256 { fail semantic.turtle.error(p.reader, text, "SPARQL group nesting exceeds 256 levels") }
-    semantic.turtle.expect(mut p.reader, text, '{', "expected '{' to open a SPARQL group")?
-    semantic.turtle.skip(mut p.reader, text)
+priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { semantic.syntax.ParseError } {
+    if depth > 256 { fail semantic.internal.reader.error(p.reader, text, "SPARQL group nesting exceeds 256 levels") }
+    semantic.internal.reader.expect(mut p.reader, text, '{', "expected '{' to open a SPARQL group")?
+    semantic.internal.reader.skip(mut p.reader, text)
     if take_keyword(mut p, text, "SELECT") {
         let step = parse_subquery(mut p, text, depth)?
         return Group { steps: [move step], filters: [] }
@@ -344,13 +345,13 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
     let group_start = p.visibility_position
     let steps: Vec<Step> = []
     let filters: Vec<Expression> = []
-    while !semantic.turtle.consume(mut p.reader, text, '}') {
-        if semantic.turtle.query_keyword(p.reader, text, "SERVICE") {
-            fail semantic.turtle.error(p.reader, text, "unsupported SPARQL construct 'SERVICE'")
+    while !semantic.internal.reader.consume(mut p.reader, text, '}') {
+        if semantic.internal.reader.query_keyword(p.reader, text, "SERVICE") {
+            fail semantic.internal.reader.error(p.reader, text, "unsupported SPARQL construct 'SERVICE'")
         }
         if take_keyword(mut p, text, "GRAPH") {
             let name = iri_or_variable(mut p, text)?
-            semantic.turtle.skip(mut p.reader, text)
+            semantic.internal.reader.skip(mut p.reader, text)
             let nested = graph_group(mut p, text, depth + 1)?
             p.has_graph = true
             steps.push(.Named { name: move name, group: move nested })
@@ -377,31 +378,31 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
             steps.push(parse_bind(mut p, text, group_start)?)
             p.steps += 1
             group = next_group(mut p)
-        } else if semantic.turtle.peek(p.reader, text) == '{' {
+        } else if semantic.internal.reader.peek(p.reader, text) == '{' {
             steps.push(group_or_union(mut p, text, depth + 1)?)
             group = next_group(mut p)
-        } else if semantic.turtle.query_keyword(p.reader, text, "UNION") {
-            fail semantic.turtle.error(p.reader, text, "UNION requires a braced group on each side")
+        } else if semantic.internal.reader.query_keyword(p.reader, text, "UNION") {
+            fail semantic.internal.reader.error(p.reader, text, "UNION requires a braced group on each side")
         } else {
             triples(mut p, text, mut steps, group)?
             if !pattern_end(p, text) {
-                fail semantic.turtle.error(p.reader, text, "expected '.' between triple patterns or '}' to close the group")
+                fail semantic.internal.reader.error(p.reader, text, "expected '.' between triple patterns or '}' to close the group")
             }
         }
-        semantic.turtle.skip(mut p.reader, text)
-        let _ = semantic.turtle.consume(mut p.reader, text, '.')
-        semantic.turtle.skip(mut p.reader, text)
+        semantic.internal.reader.skip(mut p.reader, text)
+        let _ = semantic.internal.reader.consume(mut p.reader, text, '.')
+        semantic.internal.reader.skip(mut p.reader, text)
     }
     Group { steps: move steps, filters: move filters }
 }
 
-priv fn order_key(mut p: Parser, text: str) -> SortKey fails { semantic.turtle.ParseError } {
+priv fn order_key(mut p: Parser, text: str) -> SortKey fails { semantic.syntax.ParseError } {
     let descending = take_keyword(mut p, text, "DESC")
     let directed = descending || take_keyword(mut p, text, "ASC")
-    let next = semantic.turtle.peek(p.reader, text)
+    let next = semantic.internal.reader.peek(p.reader, text)
     if (directed && next != '(') ||
         (!directed && next != '(' && !is_variable(p, text) && !builtin_call(p, text) && aggregate_call(p, text).is_none()) {
-        fail semantic.turtle.error(p.reader, text, "ORDER BY expects a variable, parenthesized expression, or supported function call")
+        fail semantic.internal.reader.error(p.reader, text, "ORDER BY expects a variable, parenthesized expression, or supported function call")
     }
     p.allow_aggregate = true
     let expression = expression_primary(mut p, text, 0)?
@@ -409,7 +410,7 @@ priv fn order_key(mut p: Parser, text: str) -> SortKey fails { semantic.turtle.P
     SortKey { expression: move expression, descending }
 }
 
-priv fn slice_count(mut p: Parser, text: str, clause: str) -> u64 fails { semantic.turtle.ParseError } {
+priv fn slice_count(mut p: Parser, text: str, clause: str) -> u64 fails { semantic.syntax.ParseError } {
     let start = p.reader.at
     while p.reader.at < text.len() {
         let byte = text.byte(p.reader.at)
@@ -417,23 +418,23 @@ priv fn slice_count(mut p: Parser, text: str, clause: str) -> u64 fails { semant
         p.reader.at += 1
     }
     let count = std.num.parse_u64(text[start..p.reader.at]) catch {
-        std.Malformed { .. } => fail semantic.turtle.error(p.reader, text, "$clause expects a non-negative integer"),
-        std.Overflow { .. } => fail semantic.turtle.error(p.reader, text, "$clause is too large"),
+        std.Malformed { .. } => fail semantic.internal.reader.error(p.reader, text, "$clause expects a non-negative integer"),
+        std.Overflow { .. } => fail semantic.internal.reader.error(p.reader, text, "$clause is too large"),
     }
-    semantic.turtle.skip(mut p.reader, text)
+    semantic.internal.reader.skip(mut p.reader, text)
     count
 }
 
-priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle.ParseError } {
+priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.syntax.ParseError } {
     let order: Vec<SortKey> = []
     if take_keyword(mut p, text, "ORDER") {
         if !take_keyword(mut p, text, "BY") {
-            fail semantic.turtle.error(p.reader, text, "expected BY after ORDER")
+            fail semantic.internal.reader.error(p.reader, text, "expected BY after ORDER")
         }
         order.push(order_key(mut p, text)?)
-        while p.reader.at < text.len() && !semantic.turtle.query_keyword(p.reader, text, "LIMIT") &&
-            !semantic.turtle.query_keyword(p.reader, text, "OFFSET") &&
-            !semantic.turtle.query_keyword(p.reader, text, "VALUES") && semantic.turtle.peek(p.reader, text) != '}' {
+        while p.reader.at < text.len() && !semantic.internal.reader.query_keyword(p.reader, text, "LIMIT") &&
+            !semantic.internal.reader.query_keyword(p.reader, text, "OFFSET") &&
+            !semantic.internal.reader.query_keyword(p.reader, text, "VALUES") && semantic.internal.reader.peek(p.reader, text) != '}' {
             order.push(order_key(mut p, text)?)
         }
     }
@@ -441,10 +442,10 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
     let offset: Option<u64> = .None
     while true {
         if take_keyword(mut p, text, "LIMIT") {
-            if limit.is_some() { fail semantic.turtle.error(p.reader, text, "duplicate LIMIT clause") }
+            if limit.is_some() { fail semantic.internal.reader.error(p.reader, text, "duplicate LIMIT clause") }
             limit = .Some(slice_count(mut p, text, "LIMIT")?)
         } else if take_keyword(mut p, text, "OFFSET") {
-            if offset.is_some() { fail semantic.turtle.error(p.reader, text, "duplicate OFFSET clause") }
+            if offset.is_some() { fail semantic.internal.reader.error(p.reader, text, "duplicate OFFSET clause") }
             offset = .Some(slice_count(mut p, text, "OFFSET")?)
         } else {
             break
@@ -453,7 +454,7 @@ priv fn modifiers(mut p: Parser, text: str) -> Modifiers fails { semantic.turtle
     Modifiers { order: move order, offset: offset ?? 0, limit: limit ?? std.u64.MAX }
 }
 
-priv fn Parser.new(move reader: semantic.turtle.Reader) -> Parser {
+priv fn Parser.new(move reader: semantic.internal.reader.Reader) -> Parser {
     Parser {
         reader: move reader, variables: Map.new(), blanks: Map.new(),
         visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
@@ -463,19 +464,19 @@ priv fn Parser.new(move reader: semantic.turtle.Reader) -> Parser {
     }
 }
 
-priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { semantic.turtle.ParseError } {
+priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { semantic.syntax.ParseError } {
     if p.subquery_depth == 64 {
-        fail semantic.turtle.error(p.reader, text, "SPARQL subquery nesting exceeds 64 levels")
+        fail semantic.internal.reader.error(p.reader, text, "SPARQL subquery nesting exceeds 64 levels")
     }
     // Share the prologue and query limits, but assign variables in a separate scope.
-    let nested = Parser.new(semantic.turtle.Reader.nested(p.reader))
+    let nested = Parser.new(semantic.internal.reader.Reader.nested(p.reader))
     nested.steps = p.steps + 1
     nested.exists_depth = p.exists_depth
     nested.subquery_depth = p.subquery_depth + 1
     let query = parse_query_body(mut nested, text, depth + 1, .Select)?
-    semantic.turtle.Reader.resume(mut p.reader, nested.reader)
+    semantic.internal.reader.Reader.resume(mut p.reader, nested.reader)
     if !symbol(mut p, text, "}") {
-        fail semantic.turtle.error(p.reader, text, "expected '}' after the SELECT subquery")
+        fail semantic.internal.reader.error(p.reader, text, "expected '}' after the SELECT subquery")
     }
     p.steps = nested.steps
     p.endpoints.outgoing = p.endpoints.outgoing || query.endpoints.outgoing
@@ -494,18 +495,18 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
 }
 
 /// Reads SPARQL queries over the local dataset.
-pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
+pub fn parse(text: str, base: str) -> Query fails { semantic.syntax.ParseError } {
     parse_with_prefixes(text, base, Map.new())?
 }
 
 /// Reads a query that can use `prefixes` without declaring them. Its own PREFIX declarations win.
-pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Query fails { semantic.turtle.ParseError } {
-    let p = Parser.new(semantic.turtle.Reader.new(base, text)?.with_prefixes(prefixes))
-    semantic.turtle.skip(mut p.reader, text)
-    while semantic.turtle.query_keyword(p.reader, text, "PREFIX") ||
-        semantic.turtle.query_keyword(p.reader, text, "BASE") {
-        if !semantic.turtle.directive(mut p.reader, text, true)? {
-            fail semantic.turtle.error(p.reader, text, "invalid SPARQL prefix or base declaration")
+pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Query fails { semantic.syntax.ParseError } {
+    let p = Parser.new(semantic.internal.reader.Reader.new(base, text)?.with_prefixes(prefixes))
+    semantic.internal.reader.skip(mut p.reader, text)
+    while semantic.internal.reader.query_keyword(p.reader, text, "PREFIX") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "BASE") {
+        if !semantic.internal.reader.directive(mut p.reader, text, true)? {
+            fail semantic.internal.reader.error(p.reader, text, "invalid SPARQL prefix or base declaration")
         }
     }
     let form: QueryForm = if take_keyword(mut p, text, "SELECT") {
@@ -517,16 +518,16 @@ pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Que
     } else if take_keyword(mut p, text, "DESCRIBE") {
         .Describe
     } else {
-        fail semantic.turtle.error(p.reader, text, "expected a SPARQL SELECT, ASK, CONSTRUCT, or DESCRIBE query")
+        fail semantic.internal.reader.error(p.reader, text, "expected a SPARQL SELECT, ASK, CONSTRUCT, or DESCRIBE query")
     }
     parse_query_body(mut p, text, 0, form)?
 }
 
 priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
--> Query fails { semantic.turtle.ParseError } {
+-> Query fails { semantic.syntax.ParseError } {
     let is_select = form == .Select
     let is_describe = form == .Describe
-    let template: Option<Template> = if form == .Construct && semantic.turtle.peek(p.reader, text) == '{' {
+    let template: Option<Template> = if form == .Construct && semantic.internal.reader.peek(p.reader, text) == '{' {
         let (explicit, _) = parse_construct(mut p, text, false)?
         .Some(move explicit)
     } else {
@@ -535,10 +536,10 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
     let distinct = is_select && take_keyword(mut p, text, "DISTINCT")
     // REDUCED permits retaining every duplicate.
     let _ = is_select && !distinct && take_keyword(mut p, text, "REDUCED")
-    let wildcard = (is_select || is_describe) && semantic.turtle.consume(mut p.reader, text, '*')
+    let wildcard = (is_select || is_describe) && semantic.internal.reader.consume(mut p.reader, text, '*')
     let columns: Vec<Column> = []
     let projections: Vec<Assignment> = []
-    semantic.turtle.skip(mut p.reader, text)
+    semantic.internal.reader.skip(mut p.reader, text)
     let description: Option<Vec<semantic.rdf.Node>> = if is_describe {
         if wildcard { .Some([]) } else { .Some(describe_targets(mut p, text, mut columns)?) }
     } else {
@@ -548,7 +549,7 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
         while true {
             if is_variable(p, text) {
                 columns.push(variable(mut p, text)?)
-                semantic.turtle.skip(mut p.reader, text)
+                semantic.internal.reader.skip(mut p.reader, text)
             } else if symbol(mut p, text, "(") {
                 let (column, projection) = parse_projection(mut p, text)?
                 columns.push(move column)
@@ -558,26 +559,26 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
             }
         }
         if columns.is_empty() {
-            fail semantic.turtle.error(p.reader, text, "SELECT expects variables, (expression AS ?alias), or '*'")
+            fail semantic.internal.reader.error(p.reader, text, "SELECT expects variables, (expression AS ?alias), or '*'")
         }
     }
     let sources = dataset_sources(mut p, text)?
     let group = if form == .Construct && template.is_none() {
         if !take_keyword(mut p, text, "WHERE") {
-            fail semantic.turtle.error(p.reader, text, "expected a CONSTRUCT template or WHERE")
+            fail semantic.internal.reader.error(p.reader, text, "expected a CONSTRUCT template or WHERE")
         }
         let (shorthand, pattern) = parse_construct(mut p, text, true)?
         template = .Some(move shorthand)
         move pattern
     } else {
         let has_where = take_keyword(mut p, text, "WHERE")
-        if is_describe && !has_where && semantic.turtle.peek(p.reader, text) != '{' {
+        if is_describe && !has_where && semantic.internal.reader.peek(p.reader, text) != '{' {
             Group { steps: [], filters: [] }
         } else {
             graph_group(mut p, text, depth)?
         }
     }
-    semantic.turtle.skip(mut p.reader, text)
+    semantic.internal.reader.skip(mut p.reader, text)
     let (keys, key_assignments) = group_keys(mut p, text)?
     let having = parse_having(mut p, text)?
     let modifiers = modifiers(mut p, text)?
@@ -592,14 +593,14 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
         .None
     }
     if p.subquery_depth == 0 && p.reader.at != text.len() {
-        fail semantic.turtle.error(p.reader, text, "unsupported SPARQL syntax after the WHERE group")
+        fail semantic.internal.reader.error(p.reader, text, "unsupported SPARQL syntax after the WHERE group")
     }
     if p.steps > 256 {
-        fail semantic.turtle.error(p.reader, text, "SPARQL query exceeds 256 graph matching steps")
+        fail semantic.internal.reader.error(p.reader, text, "SPARQL query exceeds 256 graph matching steps")
     }
     let grouped = !keys.is_empty() || !p.aggregates.is_empty()
     if grouped || !projections.is_empty() {
-        if is_select && wildcard { fail semantic.turtle.error(p.reader, text, "SELECT * is not allowed in grouped queries") }
+        if is_select && wildcard { fail semantic.internal.reader.error(p.reader, text, "SELECT * is not allowed in grouped queries") }
         validate_select(p, text, keys, projections, if is_describe { [] } else { columns.clone() },
             modifiers.order, trailing_values, grouped)?
     }

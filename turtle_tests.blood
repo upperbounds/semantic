@@ -29,9 +29,9 @@ test "Turtle gives a source location for undeclared prefixes" {
     let input = "@prefix : <urn:ex:> .\r\n:s missing:p :o ."
     let failure = try {
         let _ = parse(input, "")?
-        ParseError { line: 0, column: 0, message: "" }
+        semantic.syntax.ParseError { line: 0, column: 0, message: "" }
     } catch {
-        ParseError { line, column, message } => ParseError { line, column, message },
+        semantic.syntax.ParseError { line, column, message } => semantic.syntax.ParseError { line, column, message },
     }
     assert failure.line == 2
     assert failure.column == 12

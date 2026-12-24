@@ -1,5 +1,6 @@
 namespace semantic.load
 
+/// A place in the source text. Both values count from 1.
 @derive(Copy, Eq)
 pub struct Position {
     pub line: u64,
@@ -57,8 +58,8 @@ pub fn parse(text: str, format: semantic.format.Format, base: str) -> Document f
             },
         }
     } catch {
-        semantic.ntriples.ParseError { line, column, message } |
-        semantic.turtle.ParseError { line, column, message } =>
+        semantic.syntax.ParseError { line, column, message } |
+        semantic.syntax.ParseError { line, column, message } =>
             fail Error { position: .Some(Position { line, column }), message: move message },
         semantic.jsonld.Error { message } | semantic.n3.NotRdf { message } =>
             fail Error { position: .None, message: move message },

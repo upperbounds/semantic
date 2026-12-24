@@ -1,5 +1,6 @@
 namespace semantic.inspect
 
+/// How often a term occurs.
 pub struct Count {
     pub node: semantic.rdf.Node,
     pub count: u64,
@@ -60,6 +61,7 @@ priv fn ranked(counts: Map<semantic.rdf.Node, u64>) -> Vec<Count> {
     move result
 }
 
+/// Counts the subjects, graphs, classes, and predicates in a dataset.
 pub fn summarize(dataset: semantic.rdf.Dataset) -> Summary {
     let totals = Tally { subjects: Set.new(), classes: Map.new(), predicates: Map.new() }
     let default_triples = tally(mut totals, dataset.default_graph)
@@ -78,7 +80,7 @@ pub fn summarize(dataset: semantic.rdf.Dataset) -> Summary {
     }
 }
 
-priv fn write_counts(mut out: str, mut names: semantic.turtle.Names, title: str, counts: Vec<Count>, limit: u64) {
+priv fn write_counts(mut out: str, mut names: semantic.internal.names.Names, title: str, counts: Vec<Count>, limit: u64) {
     if counts.is_empty() { return }
     out.push("\n$title (${counts.len()})\n")
     let shown = std.num.min(limit, counts.len())
@@ -99,7 +101,7 @@ pub fn text(summary: Summary, prefixes: Map<str, str>, limit: u64) -> str {
         out.push("          ${summary.default_triples} in the default graph, ${summary.triples - summary.default_triples} in named graphs\n")
     }
     out.push("Subjects  ${summary.subjects}\n")
-    let names = semantic.turtle.Names.new(prefixes)
+    let names = semantic.internal.names.Names.new(prefixes)
     write_counts(mut out, mut names, "Named graphs, by triples", summary.graphs, limit)
     write_counts(mut out, mut names, "Classes, by instances", summary.classes, limit)
     write_counts(mut out, mut names, "Predicates, by triples", summary.predicates, limit)

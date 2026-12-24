@@ -1,26 +1,20 @@
 namespace semantic.ntriples
 
-pub struct ParseError {
-    pub line: u64,
-    pub column: u64,
-    pub message: str,
-}
-
 @derive(Copy)
 priv struct Cursor {
     line: u64,
     at: u64,
 }
 
-priv fn error(c: Cursor, message: str) -> ParseError {
-    ParseError { line: c.line, column: c.at + 1, message: message.clone() }
+priv fn error(c: Cursor, message: str) -> semantic.syntax.ParseError {
+    semantic.syntax.ParseError { line: c.line, column: c.at + 1, message: message.clone() }
 }
 
 priv fn peek(c: Cursor, text: str) -> u8 {
     if c.at < text.len() { text.byte(c.at) } else { 0 }
 }
 
-priv fn expect(mut c: Cursor, text: str, byte: u8, message: str) fails { ParseError } {
+priv fn expect(mut c: Cursor, text: str, byte: u8, message: str) fails { semantic.syntax.ParseError } {
     if c.at == text.len() || peek(c, text) != byte { fail error(c, message) }
     c.at += 1
 }
@@ -46,7 +40,7 @@ priv fn hex(b: u8) -> Option<u32> {
     .None
 }
 
-priv fn escape(mut c: Cursor, text: str, iri: bool) -> str fails { ParseError } {
+priv fn escape(mut c: Cursor, text: str, iri: bool) -> str fails { semantic.syntax.ParseError } {
     c.at += 1
     if c.at == text.len() { fail error(c, "unterminated escape") }
     let b = peek(c, text)
@@ -80,7 +74,7 @@ priv fn escape(mut c: Cursor, text: str, iri: bool) -> str fails { ParseError } 
     }
 }
 
-priv fn delimited(mut c: Cursor, text: str, end: u8) -> str fails { ParseError } {
+priv fn delimited(mut c: Cursor, text: str, end: u8) -> str fails { semantic.syntax.ParseError } {
     let iri = end == '>'
     let value = ""
     let start = c.at
@@ -105,7 +99,7 @@ priv fn delimited(mut c: Cursor, text: str, end: u8) -> str fails { ParseError }
     fail error(c, "unterminated term")
 }
 
-priv fn read_iri(mut c: Cursor, text: str) -> str fails { ParseError } {
+priv fn read_iri(mut c: Cursor, text: str) -> str fails { semantic.syntax.ParseError } {
     expect(mut c, text, '<', "expected an IRI")?
     let value = delimited(mut c, text, '>')?
     if value.is_empty() || !letter(value.byte(0).to_u32()) {
@@ -154,7 +148,7 @@ priv fn label_end(text: str, start: u64) -> u64 {
 /// Whether text can follow `_:` as a blank node label.
 pub fn is_label(text: str) -> bool { !text.is_empty() && label_end(text, 0) == text.len() }
 
-priv fn read_node(mut c: Cursor, text: str) -> semantic.rdf.Node fails { ParseError } {
+priv fn read_node(mut c: Cursor, text: str) -> semantic.rdf.Node fails { semantic.syntax.ParseError } {
     if peek(c, text) == '<' { return .Iri(read_iri(mut c, text)?) }
     expect(mut c, text, '_', "expected an IRI or blank node")?
     expect(mut c, text, ':', "expected ':' after '_'")?
@@ -165,7 +159,7 @@ priv fn read_node(mut c: Cursor, text: str) -> semantic.rdf.Node fails { ParseEr
     .Blank(text[start..end].clone())
 }
 
-priv fn read_language(mut c: Cursor, text: str) -> str fails { ParseError } {
+priv fn read_language(mut c: Cursor, text: str) -> str fails { semantic.syntax.ParseError } {
     c.at += 1
     let start = c.at
     while letter(peek(c, text).to_u32()) { c.at += 1 }
@@ -179,7 +173,7 @@ priv fn read_language(mut c: Cursor, text: str) -> str fails { ParseError } {
     text[start..c.at].lower()
 }
 
-priv fn read_object(mut c: Cursor, text: str) -> semantic.rdf.Object fails { ParseError } {
+priv fn read_object(mut c: Cursor, text: str) -> semantic.rdf.Object fails { semantic.syntax.ParseError } {
     if peek(c, text) != '"' { return .Resource(read_node(mut c, text)?) }
     c.at += 1
     let lexical = delimited(mut c, text, '"')?
@@ -195,7 +189,7 @@ priv fn read_object(mut c: Cursor, text: str) -> semantic.rdf.Object fails { Par
     .Value(semantic.rdf.Literal { lexical: move lexical, kind: move kind })
 }
 
-priv fn read_line(text: str, line: u64, allow_graph: bool) -> Option<semantic.rdf.Quad> fails { ParseError } {
+priv fn read_line(text: str, line: u64, allow_graph: bool) -> Option<semantic.rdf.Quad> fails { semantic.syntax.ParseError } {
     let c = Cursor { line, at: 0 }
     spaces(mut c, text)
     if c.at == text.len() || peek(c, text) == '#' { return .None }
@@ -218,6 +212,7 @@ priv fn read_line(text: str, line: u64, allow_graph: bool) -> Option<semantic.rd
     .Some(semantic.rdf.Quad { triple: move triple, graph_name: move graph_name })
 }
 
+/// Reads N-Triples or N-Quads one statement at a time.
 @derive(Copy)
 pub struct LineReader {
     at: u64,
@@ -225,12 +220,13 @@ pub struct LineReader {
     allow_graph: bool,
 }
 
+/// Starts at the first line. Graph names are an error unless `allow_graph` is set.
 pub fn LineReader.new(allow_graph: bool) -> LineReader {
     LineReader { at: 0, line: 1, allow_graph }
 }
 
 /// Reads the next statement using the shared N-Triples and N-Quads grammar.
-pub fn LineReader.next(mut reader: LineReader, text: str) -> Option<semantic.rdf.Quad> fails { ParseError } {
+pub fn LineReader.next(mut reader: LineReader, text: str) -> Option<semantic.rdf.Quad> fails { semantic.syntax.ParseError } {
     while reader.at < text.len() {
         let start = reader.at
         let line = reader.line
@@ -253,7 +249,7 @@ pub fn LineReader.next(mut reader: LineReader, text: str) -> Option<semantic.rdf
 }
 
 /// Parses RDF 1.1 N-Triples. Error columns are 1-based byte offsets on the line.
-pub fn parse(text: str) -> Vec<semantic.rdf.Triple> fails { ParseError } {
+pub fn parse(text: str) -> Vec<semantic.rdf.Triple> fails { semantic.syntax.ParseError } {
     let triples: Vec<semantic.rdf.Triple> = []
     let reader = LineReader.new(false)
     while reader.next(text)? is .Some(quad) {
@@ -262,6 +258,7 @@ pub fn parse(text: str) -> Vec<semantic.rdf.Triple> fails { ParseError } {
     move triples
 }
 
+/// Writes an IRI or blank node with no abbreviation.
 pub fn write_node(mut out: str, node: semantic.rdf.Node) {
     match node {
         .Iri(iri) => out.push("<$iri>"),
@@ -291,7 +288,7 @@ pub fn write_string(mut out: str, text: str, escape_controls: bool) {
     out.push("\"")
 }
 
-pub fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
+priv fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
     write_string(mut out, literal.lexical, false)
     match literal.kind {
         .Datatype(iri) => if iri != semantic.rdf.STRING { out.push("^^<$iri>") },
@@ -311,6 +308,7 @@ pub fn write_line(mut out: str, triple: semantic.rdf.Triple, graph_name: Option<
     out.push(" .\n")
 }
 
+/// Writes any term with no abbreviation.
 pub fn write_object(mut out: str, object: semantic.rdf.Object) {
     match object {
         .Resource(node) => write_node(mut out, node),

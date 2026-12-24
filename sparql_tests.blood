@@ -421,7 +421,7 @@ test "SPARQL BIND target scope is local to each group and includes earlier subgr
         let diagnostic = try {
             let _ = parse(text, "")?
             false
-        } catch { semantic.turtle.ParseError { message, .. } => message.contains("BIND target ?x is already in scope") }
+        } catch { semantic.syntax.ParseError { message, .. } => message.contains("BIND target ?x is already in scope") }
         assert diagnostic
     }
 }
@@ -1894,7 +1894,7 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         let accepted = try {
             let _ = parse(text, "")?
             true
-        } catch { semantic.turtle.ParseError { .. } => false }
+        } catch { semantic.syntax.ParseError { .. } => false }
         assert !accepted
     }
 }

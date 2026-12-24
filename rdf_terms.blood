@@ -26,14 +26,17 @@ pub fn Node.blank(label: str) -> Node fails { InvalidTerm } {
     .Blank(label.clone())
 }
 
+/// Plain text.
 pub fn Literal.string(text: str) -> Literal {
     Literal { lexical: text.clone(), kind: .Datatype(STRING) }
 }
 
+/// An `xsd:integer`.
 pub fn Literal.integer(value: i64) -> Literal {
     Literal { lexical: "$value", kind: .Datatype("${XSD}integer") }
 }
 
+/// An `xsd:boolean`.
 pub fn Literal.boolean(value: bool) -> Literal {
     Literal { lexical: if value { "true" } else { "false" }, kind: .Datatype("${XSD}boolean") }
 }

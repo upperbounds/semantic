@@ -45,7 +45,7 @@ test "N3 rejects an unclosed formula or missing implication operand" {
         let accepted = try {
             let _ = parse(text, "")?
             true
-        } catch { semantic.turtle.ParseError { .. } => false }
+        } catch { semantic.syntax.ParseError { .. } => false }
         assert !accepted
     }
 }

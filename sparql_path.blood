@@ -9,18 +9,18 @@ priv enum Path {
     Repeat { path: Path, include_zero: bool, transitive: bool },
 }
 
-priv fn path_iri(mut p: Parser, text: str) -> str fails { semantic.turtle.ParseError } {
-    if semantic.turtle.keyword(p.reader, text, "a") {
+priv fn path_iri(mut p: Parser, text: str) -> str fails { semantic.syntax.ParseError } {
+    if semantic.internal.reader.keyword(p.reader, text, "a") {
         p.reader.at += 1
-        semantic.turtle.skip(mut p.reader, text)
+        semantic.internal.reader.skip(mut p.reader, text)
         return TYPE.clone()
     }
-    let id = semantic.turtle.read_iri(mut p.reader, text)?
-    semantic.turtle.skip(mut p.reader, text)
+    let id = semantic.internal.reader.read_iri(mut p.reader, text)?
+    semantic.internal.reader.skip(mut p.reader, text)
     move id
 }
 
-priv fn negated_path(mut p: Parser, text: str) -> Path fails { semantic.turtle.ParseError } {
+priv fn negated_path(mut p: Parser, text: str) -> Path fails { semantic.syntax.ParseError } {
     let forward: Vec<str> = []
     let backward: Vec<str> = []
     let wrapped = symbol(mut p, text, "(")
@@ -34,25 +34,25 @@ priv fn negated_path(mut p: Parser, text: str) -> Path fails { semantic.turtle.P
         if !wrapped || !symbol(mut p, text, "|") { break }
     }
     if wrapped && !symbol(mut p, text, ")") {
-        fail semantic.turtle.error(p.reader, text, "expected ')' after negated property set")
+        fail semantic.internal.reader.error(p.reader, text, "expected ')' after negated property set")
     }
     .Negated { forward: move forward, backward: move backward }
 }
 
-priv fn path_element(mut p: Parser, text: str, depth: u64) -> Path fails { semantic.turtle.ParseError } {
-    if depth > 128 { fail semantic.turtle.error(p.reader, text, "property path nesting exceeds 128 levels") }
+priv fn path_element(mut p: Parser, text: str, depth: u64) -> Path fails { semantic.syntax.ParseError } {
+    if depth > 128 { fail semantic.internal.reader.error(p.reader, text, "property path nesting exceeds 128 levels") }
     let inverse = symbol(mut p, text, "^")
     let path: Path = if symbol(mut p, text, "(") {
         let inner = path_alternative(mut p, text, depth + 1)?
-        if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after property path") }
+        if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after property path") }
         move inner
     } else if symbol(mut p, text, "!") {
         negated_path(mut p, text)?
     } else {
         .Link(path_iri(mut p, text)?)
     }
-    let next = semantic.turtle.peek(p.reader, text)
-    let modified: Path = if next == '?' && !semantic.turtle.query_variable_start(text, p.reader.at + 1) {
+    let next = semantic.internal.reader.peek(p.reader, text)
+    let modified: Path = if next == '?' && !semantic.internal.reader.query_variable_start(text, p.reader.at + 1) {
         let _ = symbol(mut p, text, "?")
         .Repeat { path: move path, include_zero: true, transitive: false }
     } else if symbol(mut p, text, "*") {
@@ -73,7 +73,7 @@ priv fn path_signed_number(p: Parser, text: str) -> bool {
     byte == '.' || (byte >= '0' && byte <= '9')
 }
 
-priv fn path_sequence(mut p: Parser, text: str, depth: u64) -> Path fails { semantic.turtle.ParseError } {
+priv fn path_sequence(mut p: Parser, text: str, depth: u64) -> Path fails { semantic.syntax.ParseError } {
     let first = path_element(mut p, text, depth)?
     if !symbol(mut p, text, "/") { return move first }
     let paths: Vec<Path> = [move first]
@@ -84,7 +84,7 @@ priv fn path_sequence(mut p: Parser, text: str, depth: u64) -> Path fails { sema
     .Sequence(move paths)
 }
 
-priv fn path_alternative(mut p: Parser, text: str, depth: u64) -> Path fails { semantic.turtle.ParseError } {
+priv fn path_alternative(mut p: Parser, text: str, depth: u64) -> Path fails { semantic.syntax.ParseError } {
     let first = path_sequence(mut p, text, depth)?
     if !symbol(mut p, text, "|") { return move first }
     let paths: Vec<Path> = [move first]
@@ -170,39 +170,39 @@ priv fn path_from(budget: Budget, graph: GraphIndex, path: Path, start: semantic
 }
 
 priv fn match_path_from(mut rows: Vec<Solution>, dataset: DatasetIndex, graph: GraphIndex, path: Path,
-from: semantic.matching.Slot, to: semantic.matching.Slot, start: semantic.rdf.Object, reverse: bool,
+from: semantic.internal.matching.Slot, to: semantic.internal.matching.Slot, start: semantic.rdf.Object, reverse: bool,
 mut bindings: Vec<Option<semantic.rdf.Object>>) needs { std.sys.Clock } {
     if exhausted(dataset.budget) { return }
     let added: Vec<u64> = []
-    if !semantic.matching.bind(from, start, mut bindings, mut added) { return }
+    if !semantic.internal.matching.bind(from, start, mut bindings, mut added) { return }
     let end_bindings: Vec<u64> = []
     for end in path_from(dataset.budget, graph, path, start, reverse) {
-        if semantic.matching.bind(to, end, mut bindings, mut end_bindings) {
+        if semantic.internal.matching.bind(to, end, mut bindings, mut end_bindings) {
             push_solution(mut rows, dataset, bindings)
         }
-        semantic.matching.undo(mut bindings, mut end_bindings)
+        semantic.internal.matching.undo(mut bindings, mut end_bindings)
     }
-    semantic.matching.undo(mut bindings, mut added)
+    semantic.internal.matching.undo(mut bindings, mut added)
 }
 
 priv fn match_paths(left: Vec<Solution>, dataset: DatasetIndex, graph: GraphIndex, path: Path,
-subject: semantic.matching.Slot, object: semantic.matching.Slot, seed: Vec<Option<semantic.rdf.Object>>)
+subject: semantic.internal.matching.Slot, object: semantic.internal.matching.Slot, seed: Vec<Option<semantic.rdf.Object>>)
 -> Vec<Solution> needs { std.sys.Clock } {
     let rows: Vec<Solution> = []
     // Only a constant or a substitution from EXISTS can supply a zero-length node outside the graph.
-    let from = semantic.matching.bound(subject, seed)
-    let to = semantic.matching.bound(object, seed)
+    let from = semantic.internal.matching.bound(subject, seed)
+    let to = semantic.internal.matching.bound(object, seed)
     for row in left {
         let bindings = row.bindings.clone()
         if from is .Some(start) {
             match_path_from(mut rows, dataset, graph, path, subject, object, start, false, mut bindings)
         } else if to is .Some(end) {
             match_path_from(mut rows, dataset, graph, path, object, subject, end, true, mut bindings)
-        } else if semantic.matching.bound(subject, row.bindings) is .Some(start) {
+        } else if semantic.internal.matching.bound(subject, row.bindings) is .Some(start) {
             if graph.outgoing.contains(start) || graph.incoming.contains(start) {
                 match_path_from(mut rows, dataset, graph, path, subject, object, start, false, mut bindings)
             }
-        } else if semantic.matching.bound(object, row.bindings) is .Some(end) {
+        } else if semantic.internal.matching.bound(object, row.bindings) is .Some(end) {
             if graph.outgoing.contains(end) || graph.incoming.contains(end) {
                 match_path_from(mut rows, dataset, graph, path, object, subject, end, true, mut bindings)
             }

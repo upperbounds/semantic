@@ -12,13 +12,14 @@ pub fn Store.open(move document: semantic.load.Document) -> Store {
     Store { document: move document, index: move index }
 }
 
+/// The document this store was opened with.
 pub fn Store.document(store: Store) -> view semantic.load.Document from { store } { store.document }
 
 /// Parses a query for `run_query`. The result can be kept and run repeatedly, and its
 /// `warnings` list likely mistakes.
 pub fn Store.prepare(store: Store, text: str) -> semantic.sparql.Query fails { semantic.load.Error } {
     semantic.sparql.parse_with_prefixes(text, store.document.base, store.document.prefixes) catch {
-        semantic.turtle.ParseError { line, column, message } => fail semantic.load.Error {
+        semantic.syntax.ParseError { line, column, message } => fail semantic.load.Error {
             position: .Some(semantic.load.Position { line, column }), message: move message,
         },
     }

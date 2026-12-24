@@ -1,23 +1,27 @@
 namespace semantic.rdf
 
+/// An IRI, or a blank node label without `_:`. `Node.iri` and `Node.blank` check the text first.
 @derive(Eq, Hash)
 pub enum Node {
     Iri(str),
     Blank(str),
 }
 
+/// What a literal's text means: its datatype IRI, or its language tag in lowercase.
 @derive(Eq, Hash)
 pub enum LiteralKind {
     Datatype(str),
     Language(str),
 }
 
+/// Text with a datatype or language. Two literals are equal only when their text is identical.
 @derive(Eq, Hash)
 pub struct Literal {
     pub lexical: str,
     pub kind: LiteralKind,
 }
 
+/// Any RDF term.
 @derive(Eq, Hash)
 pub enum Object {
     Resource(Node),
@@ -32,6 +36,7 @@ pub struct Triple {
     pub object: Object,
 }
 
+/// A triple and the graph that contains it, where `.None` is the default graph.
 @derive(Eq, Hash)
 pub struct Quad {
     pub triple: Triple,
@@ -45,6 +50,11 @@ pub struct Dataset {
     pub named_graphs: Map<Node, Vec<Triple>>,
 }
 
+/// The RDF namespace.
+pub const RDF: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+/// The XML Schema datatype namespace.
 pub const XSD: str = "http://www.w3.org/2001/XMLSchema#"
+/// The datatype of plain text.
 pub const STRING: str = "http://www.w3.org/2001/XMLSchema#string"
+/// The datatype that RDF gives to text with a language tag.
 pub const LANG_STRING: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"

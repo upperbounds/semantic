@@ -5,22 +5,22 @@ priv struct Assignment {
     target: u64,
 }
 
-priv fn parse_projection(mut p: Parser, text: str) -> (Column, Assignment) fails { semantic.turtle.ParseError } {
+priv fn parse_projection(mut p: Parser, text: str) -> (Column, Assignment) fails { semantic.syntax.ParseError } {
     p.allow_aggregate = true
     let expression = expression_or(mut p, text, 0)?
     p.allow_aggregate = false
     if !take_keyword(mut p, text, "AS") {
-        fail semantic.turtle.error(p.reader, text, "expected AS after SELECT expression")
+        fail semantic.internal.reader.error(p.reader, text, "expected AS after SELECT expression")
     }
     let alias = variable(mut p, text)?
-    semantic.turtle.skip(mut p.reader, text)
-    if !symbol(mut p, text, ")") { fail semantic.turtle.error(p.reader, text, "expected ')' after SELECT alias") }
+    semantic.internal.reader.skip(mut p.reader, text)
+    if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after SELECT alias") }
     let target = alias.slot
     (move alias, Assignment { expression: move expression, target })
 }
 
 priv fn validate_select(p: Parser, text: str, keys: Vec<u64>, projections: Vec<Assignment>, columns: Vec<Column>,
-order: Vec<SortKey>, trailing_values: Option<Values>, grouped: bool) fails { semantic.turtle.ParseError } {
+order: Vec<SortKey>, trailing_values: Option<Values>, grouped: bool) fails { semantic.syntax.ParseError } {
     let available: Set<u64> = Set.new()
     for key in keys { let _ = available.insert(key) }
     if trailing_values is .Some(table) {
@@ -30,17 +30,17 @@ order: Vec<SortKey>, trailing_values: Option<Values>, grouped: bool) fails { sem
     let aliases: Set<u64> = Set.new()
     for projection in projections {
         if p.visible.contains(projection.target) || available.contains(projection.target) || !aliases.insert(projection.target) {
-            fail semantic.turtle.error(p.reader, text, "SELECT alias is already in scope")
+            fail semantic.internal.reader.error(p.reader, text, "SELECT alias is already in scope")
         }
     }
     let projected_aliases: Set<u64> = Set.new()
     for column in columns {
         if aliases.contains(column.slot) {
             if !projected_aliases.insert(column.slot) {
-                fail semantic.turtle.error(p.reader, text, "SELECT alias ?${column.name} is projected more than once")
+                fail semantic.internal.reader.error(p.reader, text, "SELECT alias ?${column.name} is projected more than once")
             }
         } else if grouped && !available.contains(column.slot) {
-            fail semantic.turtle.error(p.reader, text, "cannot project ungrouped variable ?${column.name}")
+            fail semantic.internal.reader.error(p.reader, text, "cannot project ungrouped variable ?${column.name}")
         }
     }
     if !grouped { return }
@@ -48,13 +48,13 @@ order: Vec<SortKey>, trailing_values: Option<Values>, grouped: bool) fails { sem
     for aggregate in p.aggregates { let _ = available.insert(aggregate.slot) }
     for projection in projections {
         if !expression_in_scope(projection.expression, available) {
-            fail semantic.turtle.error(p.reader, text, "grouped SELECT expressions require group keys, aggregates, earlier aliases, or trailing VALUES variables")
+            fail semantic.internal.reader.error(p.reader, text, "grouped SELECT expressions require group keys, aggregates, earlier aliases, or trailing VALUES variables")
         }
         let _ = available.insert(projection.target)
     }
     for key in order {
         if !expression_in_scope(key.expression, available) {
-            fail semantic.turtle.error(p.reader, text, "grouped ORDER BY requires group keys, SELECT aliases, or trailing VALUES variables")
+            fail semantic.internal.reader.error(p.reader, text, "grouped ORDER BY requires group keys, SELECT aliases, or trailing VALUES variables")
         }
     }
 }
