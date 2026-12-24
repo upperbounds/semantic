@@ -245,10 +245,15 @@ pub fn infer(document: semantic.n3.Document) -> semantic.n3.Document fails { Err
     semantic.n3.Document { statements: move inferred }
 }
 
-priv fn write_fact(mut out: str, facts: Vec<Fact>, index: u64) {
+priv fn write_fact(mut names: semantic.turtle.Names, mut out: str, facts: Vec<Fact>, index: u64) {
     out.push("[${index + 1}] ")
     for i in 0..3 {
-        semantic.ntriples.write_object(mut out, facts[index].terms[i])
+        let term = facts[index].terms[i]
+        if i == 1 && term is .Resource(.Iri(predicate)) {
+            names.write_predicate(mut out, predicate)
+        } else {
+            names.write_object(mut out, term)
+        }
         out.push(" ")
     }
     out.push(".\n")
@@ -256,9 +261,10 @@ priv fn write_fact(mut out: str, facts: Vec<Fact>, index: u64) {
 
 /// Explains the first discovered derivation for each new fact. Rule and fact
 /// numbers refer to this report; every premise precedes the fact it supports.
-pub fn explain(document: semantic.n3.Document) -> str fails { Error } {
+pub fn explain(document: semantic.n3.Document, prefixes: Map<str, str>) -> str fails { Error } {
     let result = evaluate(document, true)?
     if result.proofs.is_empty() { return "No new facts inferred.\n" }
+    let names = semantic.turtle.Names.new(prefixes)
     let out = "Rules used:\n"
     let rules: Set<u64> = Set.new()
     let asserted: Set<u64> = Set.new()
@@ -272,20 +278,20 @@ pub fn explain(document: semantic.n3.Document) -> str fails { Error } {
         if rules.contains(i) {
             out.push("Rule ${i + 1}:\n")
             let statement = document.statements[result.rules[i].source].clone()
-            out.push(semantic.n3.serialize(semantic.n3.Document { statements: [move statement] }))
+            out.push(semantic.n3.write_body(mut names, semantic.n3.Document { statements: [move statement] }))
         }
     }
     if !asserted.is_empty() {
         out.push("\nAsserted premises:\n")
         for i in 0..result.asserted {
-            if asserted.contains(i) { write_fact(mut out, result.facts, i) }
+            if asserted.contains(i) { write_fact(mut names, mut out, result.facts, i) }
         }
     }
     out.push("\nInferred facts:\n")
     for i in 0..result.proofs.len() {
         let proof = result.proofs[i]
         let rule = result.rules[proof.rule]
-        write_fact(mut out, result.facts, result.asserted + i)
+        write_fact(mut names, mut out, result.facts, result.asserted + i)
         out.push("  Rule ${proof.rule + 1}\n")
         if !proof.premises.is_empty() {
             out.push("  Premises:")
@@ -297,10 +303,10 @@ pub fn explain(document: semantic.n3.Document) -> str fails { Error } {
         for j in 0..rule.names.len() {
             if proof.bindings[j] is .Some(value) {
                 out.push("  ${rule.names[j]} = ")
-                semantic.ntriples.write_object(mut out, value)
+                names.write_object(mut out, value)
                 out.push("\n")
             }
         }
     }
-    move out
+    "${names.header()}$out"
 }

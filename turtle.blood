@@ -14,6 +14,9 @@ pub struct Reader {
     labels: Map<str, str>,
     next_blank: u64,
     implicit_namespace: bool,
+    // A relative IRI was resolved against the caller's base rather than a declared one.
+    used_default_base: bool,
+    declared_base: bool,
 }
 
 priv struct Parser {
@@ -28,6 +31,7 @@ priv const XSD: str = "http://www.w3.org/2001/XMLSchema#"
 pub fn Reader.new(base: str, text: str) -> Reader fails { ParseError } {
     let reader = Reader {
         at: 0, base: base.clone(), prefixes: Map.new(), labels: Map.new(), next_blank: 0, implicit_namespace: false,
+        used_default_base: false, declared_base: false,
     }
     if !base.is_empty() && !semantic.iri.is_absolute(base) {
         fail error(reader, text, "base IRI must be absolute")
@@ -41,6 +45,21 @@ pub fn Reader.n3(base: str, text: str) -> Reader fails { ParseError } {
     move reader
 }
 
+/// Declares prefixes the document can use or redefine.
+pub fn Reader.with_prefixes(move p: Reader, prefixes: Map<str, str>) -> Reader {
+    p.prefixes = prefixes.clone()
+    move p
+}
+
+pub fn Reader.prefixes(p: Reader) -> Map<str, str> {
+    p.prefixes.clone()
+}
+
+/// Whether a relative IRI depended on the base supplied by the caller.
+pub fn Reader.used_default_base(p: Reader) -> bool {
+    p.used_default_base
+}
+
 pub fn Reader.base_iri(p: Reader) -> str {
     p.base.clone()
 }
@@ -49,12 +68,14 @@ pub fn Reader.nested(p: Reader) -> Reader {
     Reader {
         at: p.at, base: p.base.clone(), prefixes: p.prefixes.clone(), labels: Map.new(),
         next_blank: p.next_blank, implicit_namespace: p.implicit_namespace,
+        used_default_base: p.used_default_base, declared_base: p.declared_base,
     }
 }
 
 pub fn Reader.resume(mut p: Reader, nested: Reader) {
     p.at = nested.at
     p.next_blank = nested.next_blank
+    p.used_default_base = nested.used_default_base
 }
 
 pub fn error(p: Reader, text: str, message: str) -> ParseError {
@@ -188,6 +209,7 @@ priv fn read_iri_ref(mut p: Reader, text: str) -> str fails { ParseError } {
     let reference = read_delimited(mut p, text, ">", true)?
     if semantic.iri.is_absolute(reference) { return move reference }
     if p.base.is_empty() { fail error(p, text, "relative IRI requires a base IRI") }
+    if !p.declared_base { p.used_default_base = true }
     semantic.iri.resolve(p.base, reference)
 }
 
@@ -607,6 +629,7 @@ pub fn directive(mut p: Reader, text: str, adjacent_tokens: bool) -> bool fails 
         p.prefixes.insert(move name, move iri)
     } else {
         p.base = read_iri_ref(mut p, text)?
+        p.declared_base = true
     }
     skip(mut p, text)
     if old { expect(mut p, text, '.', "expected '.' after directive")? }
@@ -676,7 +699,16 @@ priv fn statement(mut p: Parser, text: str, allow_graphs: bool) fails { ParseErr
     expect(mut p.reader, text, '.', "expected '.' after Turtle statement")?
 }
 
-priv fn parse_document(text: str, base: str, allow_graphs: bool) -> semantic.rdf.Dataset fails { ParseError } {
+/// A parsed dataset with the declarations that made its source readable.
+pub struct Document {
+    pub dataset: semantic.rdf.Dataset,
+    pub prefixes: Map<str, str>,
+    /// The base IRI in effect at the end of the document.
+    pub base: str,
+}
+
+/// Parses Turtle, or TriG when `allow_graphs` is set, and keeps its prefixes.
+pub fn parse_document(text: str, base: str, allow_graphs: bool) -> Document fails { ParseError } {
     let p = Parser {
         reader: Reader.new(base, text)?,
         dataset: semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() },
@@ -687,22 +719,24 @@ priv fn parse_document(text: str, base: str, allow_graphs: bool) -> semantic.rdf
         if !directive(mut p.reader, text, allow_graphs)? { statement(mut p, text, allow_graphs)? }
         skip(mut p.reader, text)
     }
-    move p.dataset
+    Document { dataset: move p.dataset, prefixes: p.reader.prefixes(), base: p.reader.base_iri() }
 }
 
 /// Parses RDF 1.1 Turtle. An empty base requires all IRI references to be absolute
 /// until the document declares its own base. Error columns count bytes.
 pub fn parse(text: str, base: str) -> Vec<semantic.rdf.Triple> fails { ParseError } {
-    let dataset = parse_document(text, base, false)?
-    move dataset.default_graph
+    let document = parse_document(text, base, false)?
+    move document.dataset.default_graph
 }
 
 /// Parses TriG using the shared Turtle grammar and document-wide blank nodes.
 pub fn parse_dataset(text: str, base: str) -> semantic.rdf.Dataset fails { ParseError } {
-    parse_document(text, base, true)?
+    let document = parse_document(text, base, true)?
+    move document.dataset
 }
 
 /// Writes Turtle in expanded triple form with absolute IRIs and explicit datatypes.
+/// Use `write` for output meant to be read.
 pub fn serialize(triples: Vec<semantic.rdf.Triple>) -> str {
     semantic.ntriples.serialize(triples)
 }

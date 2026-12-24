@@ -264,9 +264,10 @@ pub fn write_node(mut out: str, node: semantic.rdf.Node) {
     }
 }
 
-pub fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
+/// Writes a quoted string. Escaping control characters keeps them away from a terminal.
+pub fn write_string(mut out: str, text: str, escape_controls: bool) {
     out.push("\"")
-    for cp in literal.lexical.chars() {
+    for cp in text.chars() {
         out.push(match cp {
             8 => "\\b",
             9 => "\\t",
@@ -275,10 +276,18 @@ pub fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
             13 => "\\r",
             34 => "\\\"",
             92 => "\\\\",
-            _ => std.text.from_scalar(cp),
+            _ => if escape_controls && (cp < 32 || cp >= 127 && cp < 160) {
+                "\\u${std.text.fmt_hex_u64_upper(cp.to_u64(), 4)}"
+            } else {
+                std.text.from_scalar(cp)
+            },
         })
     }
     out.push("\"")
+}
+
+pub fn write_literal(mut out: str, literal: semantic.rdf.Literal) {
+    write_string(mut out, literal.lexical, false)
     match literal.kind {
         .Datatype(iri) => if iri != semantic.rdf.STRING { out.push("^^<$iri>") },
         .Language(tag) => out.push("@$tag"),

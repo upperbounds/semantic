@@ -1,0 +1,11 @@
+@prefix ex: <https://example.com/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+
+ex:alice a foaf:Person ;
+    foaf:name "Alice" ;
+    foaf:age 34 ;
+    foaf:knows ex:bob, [ foaf:name "Carol" ] .
+
+ex:bob a foaf:Person ;
+    foaf:name "Bob" ;
+    foaf:age 28 .

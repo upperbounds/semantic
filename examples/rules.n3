@@ -1,0 +1,7 @@
+@prefix : <https://example.com/> .
+
+:alice :parentOf :bob .
+:bob :parentOf :carol .
+
+{ ?x :parentOf ?y } => { ?x :ancestorOf ?y } .
+{ ?x :parentOf ?y . ?y :ancestorOf ?z } => { ?x :ancestorOf ?z } .

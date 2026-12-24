@@ -197,22 +197,35 @@ depth: u64, quoted: bool) fails { semantic.turtle.ParseError } {
 
 /// Parses the N3 graph syntax, including quoted formulas and quick variables.
 pub fn parse(text: str, base: str) -> Document fails { semantic.turtle.ParseError } {
+    let source = parse_source(text, base)?
+    move source.document
+}
+
+/// A parsed document with the declarations that made its source readable.
+pub struct Source {
+    pub document: Document,
+    pub prefixes: Map<str, str>,
+    pub base: str,
+}
+
+/// Parses N3 and keeps its top-level prefixes and base.
+pub fn parse_source(text: str, base: str) -> Source fails { semantic.turtle.ParseError } {
     let reader = semantic.turtle.Reader.n3(base, text)?
     let statements: Vec<Statement> = []
     body(mut reader, mut statements, text, 0, false)?
-    Document { statements: move statements }
+    Source { document: Document { statements: move statements }, prefixes: reader.prefixes(), base: reader.base_iri() }
 }
 
-priv fn write_term(mut out: str, value: Term, indent: u64) {
+priv fn write_term(mut names: semantic.turtle.Names, mut out: str, value: Term, indent: u64) {
     match value {
-        .Resource(node) => semantic.ntriples.write_node(mut out, node),
-        .Literal(literal) => semantic.ntriples.write_literal(mut out, literal),
+        .Resource(node) => names.write_node(mut out, node),
+        .Literal(literal) => names.write_literal(mut out, literal),
         .Variable(name) => out.push("?$name"),
         .Collection(items) => {
             out.push("(")
             for i in 0..items.len() {
                 if i > 0 { out.push(" ") }
-                write_term(mut out, items[i], indent)
+                write_term(mut names, mut out, items[i], indent)
             }
             out.push(")")
         },
@@ -220,7 +233,7 @@ priv fn write_term(mut out: str, value: Term, indent: u64) {
             out.push("{")
             if !statements.is_empty() {
                 out.push("\n")
-                write_statements(mut out, statements, indent + 1)
+                write_statements(mut names, mut out, statements, indent + 1)
                 for i in 0..indent { out.push("    ") }
             }
             out.push("}")
@@ -228,33 +241,56 @@ priv fn write_term(mut out: str, value: Term, indent: u64) {
     }
 }
 
-priv fn write_statements(mut out: str, statements: Vec<Statement>, indent: u64) {
-    for statement in statements {
-        for i in 0..indent { out.push("    ") }
-        match statement {
-            .Standalone(value) => write_term(mut out, value, indent),
+// Formulas are too long to repeat a subject for, so each keeps its own statement.
+priv fn continues(statements: Vec<Statement>, index: u64) -> bool {
+    if index == 0 || index >= statements.len() { return false }
+    let .Triple { subject, .. } = statements[index] else { return false }
+    let .Triple { subject: previous, .. } = statements[index - 1] else { return false }
+    !(subject is .Formula(_)) && subject == previous
+}
+
+priv fn write_statements(mut names: semantic.turtle.Names, mut out: str, statements: Vec<Statement>, indent: u64) {
+    for i in 0..statements.len() {
+        let continued = continues(statements, i)
+        for _ in 0..indent { out.push("    ") }
+        if continued { out.push("    ") }
+        match statements[i] {
+            .Standalone(value) => write_term(mut names, mut out, value, indent),
             .Triple { subject, predicate, object } => {
-                write_term(mut out, subject, indent)
-                match predicate {
-                    .Resource(.Iri(value)) if value == IMPLIES => out.push(" => "),
-                    .Resource(.Iri(value)) if value == IMPLIED_BY => out.push(" <= "),
-                    _ => {
-                        out.push(" ")
-                        write_term(mut out, predicate, indent)
-                        out.push(" ")
-                    },
+                if !continued {
+                    write_term(mut names, mut out, subject, indent)
+                    out.push(" ")
                 }
-                write_term(mut out, object, indent)
+                match predicate {
+                    .Resource(.Iri(value)) if value == IMPLIES => out.push("=>"),
+                    .Resource(.Iri(value)) if value == IMPLIED_BY => out.push("<="),
+                    .Resource(.Iri(value)) => names.write_predicate(mut out, value),
+                    _ => write_term(mut names, mut out, predicate, indent),
+                }
+                out.push(" ")
+                write_term(mut names, mut out, object, indent)
             },
         }
-        out.push(" .\n")
+        out.push(if continues(statements, i + 1) { " ;\n" } else { " .\n" })
     }
 }
 
-/// Writes expanded N3 without asserting any statements in quoted formulas.
+/// Writes N3 without asserting any statements in quoted formulas.
 pub fn serialize(document: Document) -> str {
+    write(document, Map.new())
+}
+
+/// Writes N3 with IRIs shortened by `prefixes`.
+pub fn write(document: Document, prefixes: Map<str, str>) -> str {
+    let names = semantic.turtle.Names.new(prefixes)
+    let body = write_body(mut names, document)
+    "${names.header()}$body"
+}
+
+/// Writes the statements alone, for callers that add their own prefix header.
+pub fn write_body(mut names: semantic.turtle.Names, document: Document) -> str {
     let out = ""
-    write_statements(mut out, document.statements, 0)
+    write_statements(mut names, mut out, document.statements, 0)
     move out
 }
 

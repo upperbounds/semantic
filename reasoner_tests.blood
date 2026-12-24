@@ -31,22 +31,22 @@ test "N3 premise blank nodes match existing terms under one shared binding" {
 test "N3 explanations keep the first derivation and cite facts from earlier rounds" {
     let input = "@prefix : <urn:ex:> . :a :parent :b . :b :parent :c . :z :unrelated :c .\n{ ?x :parent ?y } => { ?x :ancestor ?y } .\n{ ?from :parent ?to } => { ?from :ancestor ?to } .\n{ ?x :ancestor ?y . ?y :parent ?z } => { ?x :ancestor ?z } ."
     let document = semantic.n3.parse(input, "")?
-    let report = explain(document)?
+    let report = explain(document, Map.new())?
     assert report.contains("Rule 1:\n")
     assert !report.contains("Rule 2")
     assert !report.contains("unrelated")
     assert report.contains("[4] <urn:ex:a> <urn:ex:ancestor> <urn:ex:b> .\n  Rule 1\n  Premises: [1]")
     assert report.contains("[6] <urn:ex:a> <urn:ex:ancestor> <urn:ex:c> .\n  Rule 3\n  Premises: [4] [2]\n  ?x = <urn:ex:a>\n  ?y = <urn:ex:b>\n  ?z = <urn:ex:c>")
-    assert explain(document)? == report
+    assert explain(document, Map.new())? == report
     assert infer(document)?.statements.len() == 3
 }
 
 test "N3 explanations show empty premises and report when no facts were inferred" {
     let input = "{} => { <urn:a> <urn:p> <urn:b> . } ."
     let document = semantic.n3.parse(input, "")?
-    assert explain(document)?.contains("Premises: none (empty antecedent)")
+    assert explain(document, Map.new())?.contains("Premises: none (empty antecedent)")
     let no_rules = semantic.n3.parse("<urn:a> <urn:p> <urn:b> .", "")?
-    assert explain(no_rules)? == "No new facts inferred.\n"
+    assert explain(no_rules, Map.new())? == "No new facts inferred.\n"
 }
 
 test "N3 inference rejects fresh or unbound conclusions, backward rules, and built-ins" {

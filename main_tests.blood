@@ -1,0 +1,109 @@
+namespace semantic
+
+priv struct Outcome {
+    status: u8,
+    out: str,
+    err: str,
+}
+
+priv const PEOPLE: str = "@prefix ex: <urn:ex:> .\nex:a ex:name \"Ann\" .\n"
+
+// Runs one command line over a small in-memory directory.
+priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails { std.sys.IoError, std.Malformed } {
+    provide {
+        std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed
+    } {
+        std.sys.write_text("people.ttl", PEOPLE)?
+        std.sys.write_text("UPPER.TTL", PEOPLE)?
+        std.sys.write_text("other.ttl", "@prefix ex: <urn:other:> .\nex:b ex:name \"Bob\" .\n")?
+        std.sys.write_text("data.rdf", "")?
+        std.sys.write_text("graphs.trig", "<urn:g> { <urn:s> <urn:p> 1 }")?
+        std.sys.write_text("names.rq", "SELECT ?name { ?s ex:name ?name }")?
+        std.sys.write_text("relative.rq", "SELECT * { <a> ?p ?o }")?
+        std.sys.Stdio.Capture.feed_text(stdin)
+        std.sys.Stdio.Capture.set_tty(tty)
+        for arg in args { std.sys.Env.Test.push_arg(arg) }
+        let status = run_command()
+        Outcome { status, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+test "query accepts files, inline text, standard input and options in any position" {
+    let commands: Vec<Vec<str>> = [
+        ["query", "people.ttl", "names.rq"],
+        ["query", "people.ttl", "-e", "SELECT ?name { ?s ex:name ?name }"],
+        ["query", "-", "names.rq", "--from", "turtle", "--format", "tsv"],
+        ["query", "--format", "tsv", "UPPER.TTL", "names.rq"],
+    ]
+    for args in commands {
+        let result = semantic_command(args, PEOPLE, false)?
+        assert result.status == 0
+        assert result.out == "?name\n\"Ann\"\n"
+        assert result.err.is_empty()
+    }
+}
+
+test "SELECT prints a table only in a terminal" {
+    let args: Vec<str> = ["query", "people.ttl", "names.rq"]
+    assert semantic_command(args, "", true)?.out == "?name\n-----\n\"Ann\"\n(1 row)\n"
+    assert semantic_command(args, "", false)?.out == "?name\n\"Ann\"\n"
+}
+
+test "queries over several files need their own declaration for a conflicting prefix" {
+    let refused = semantic_command(["query", "people.ttl", "other.ttl", "names.rq"], "", false)?
+    assert refused.status == 1
+    assert refused.err.contains("the data files define it differently")
+    let result = semantic_command(
+        ["query", "people.ttl", "other.ttl", "-e", "PREFIX ex: <urn:other:> SELECT ?n { ?s ex:name ?n }"], "", false)?
+    assert result.out == "?n\n\"Bob\"\n"
+}
+
+test "query warnings go to standard error and can be silenced" {
+    let empty = semantic_command(["query", "graphs.trig", "-e", "SELECT * { ?s ?p ?o }"], "", false)?
+    assert empty.status == 0
+    assert empty.out == "?s\t?p\t?o\n"
+    assert empty.err.contains("match it with GRAPH")
+    assert semantic_command(["query", "-q", "graphs.trig", "-e", "SELECT * { ?s ?p ?o }"], "", false)?.err.is_empty()
+    assert semantic_command(["query", "people.ttl", "relative.rq"], "", false)?.err.contains("--base")
+    assert semantic_command(["query", "people.ttl", "-"], "SELECT * { <a> ?p ?o }", false)?.err.is_empty()
+    assert semantic_command(["query", "people.ttl", "relative.rq", "--base", "urn:ex:x"], "", false)?.err.is_empty()
+}
+
+test "mistakes name the problem and use distinct exit statuses" {
+    let cases: Vec<(Vec<str>, u8, str)> = [
+        (["convert", "people.ttl"], 2, "--to <FORMAT>"),
+        (["convert", "missing.ttl", "--to", "nt"], 1, "missing.ttl: no such file"),
+        (["validate", "data.rdf"], 2, "RDF/XML is not supported"),
+        (["validate", "names.rq"], 2, "pass --from FORMAT"),
+        (["validate", "-"], 2, "standard input needs --from"),
+        (["validate"], 2, "expected at least one FILE"),
+        (["query", "people.ttl"], 2, "expected a query"),
+        (["query", "names.rq", "people.ttl"], 2, "expected a query"),
+        (["query", "people.ttl", "SELECT * { ?s ?p ?o }"], 2, "use -e"),
+        (["merge", "-", "-", "--from", "ttl", "--to", "nt"], 2, "only be read once"),
+        (["compare", "people.ttl", "missing.ttl"], 2, "no such file"),
+        (["infer", "people.ttl"], 2, "infer needs N3"),
+        (["convert", "graphs.trig", "--to", "turtle"], 1, "cannot convert named graphs"),
+    ]
+    for item in cases {
+        let result = semantic_command(item.0, "", false)?
+        assert result.status == item.1
+        assert result.err.contains(item.2)
+        assert result.out.is_empty()
+    }
+}
+
+test "convert keeps prefixes and validate checks every file" {
+    assert semantic_command(["convert", "people.ttl", "--to", "ttl"], "", false)?.out ==
+        "@prefix ex: <urn:ex:> .\n\nex:a ex:name \"Ann\" .\n"
+    let checked = semantic_command(["validate", "missing.ttl", "people.ttl"], "", false)?
+    assert checked.status == 1
+    assert checked.out == "people.ttl: valid turtle, 1 triple\n"
+    assert semantic_command(["compare", "people.ttl", "other.ttl"], "", false)?.status == 1
+}
+
+test "JSON-LD contexts supply prefixes" {
+    let input = "{\"@context\": {\"ex\": \"urn:ex#\", \"name\": \"ex:name\"}, \"@id\": \"ex:a\", \"name\": \"Ann\"}"
+    assert semantic_command(["convert", "-", "--from", "jsonld", "--to", "turtle"], input, false)?.out ==
+        "@prefix ex: <urn:ex#> .\n\nex:a ex:name \"Ann\" .\n"
+}

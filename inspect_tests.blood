@@ -1,0 +1,17 @@
+namespace semantic.inspect
+
+test "a summary counts distinct triples and ranks terms by frequency" {
+    let source = semantic.turtle.parse_document(
+        "@prefix ex: <urn:ex:> . ex:a a ex:T, ex:U ; ex:p 1, 1 . ex:b a ex:T . ex:g { ex:a ex:p 1 }", "", true)?
+    let summary = summarize(source.dataset)
+    assert summary.triples == 5
+    assert summary.default_triples == 4
+    assert summary.subjects == 2
+    assert summary.classes[0].node == .Iri("urn:ex:T")
+    assert summary.classes[0].count == 2
+    let report = text(summary, source.prefixes, 1)
+    assert report.contains("Classes, by instances (2)\n         2  ex:T\n            ... and 1 more\n")
+    let encoded = json(summary, source.prefixes, 1)
+    assert encoded.contains("\"namedGraphs\":{\"total\":1,\"top\":[{\"name\":\"urn:ex:g\",\"count\":1}]}")
+    assert encoded.contains("\"classes\":{\"total\":2,\"top\":[{\"name\":\"urn:ex:T\",\"count\":2}]}")
+}

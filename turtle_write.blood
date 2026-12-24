@@ -1,0 +1,396 @@
+namespace semantic.turtle
+
+/// Shortens IRIs with a document's prefixes and records which prefixes the output needs.
+pub struct Names {
+    prefixes: Map<str, str>,
+    used: Set<str>,
+}
+
+/// Prefixes that Turtle cannot declare, such as some JSON-LD terms, are ignored.
+pub fn Names.new(prefixes: Map<str, str>) -> Names {
+    let valid: Map<str, str> = Map.new()
+    let names = prefixes.keys_view()
+    let iris = prefixes.values_view()
+    for i in 0..names.len() {
+        if prefix_end(names[i], 0) == names[i].len() && writable_iri(iris[i]) {
+            valid.insert(names[i].clone(), iris[i].clone())
+        }
+    }
+    Names { prefixes: move valid, used: Set.new() }
+}
+
+priv fn writable_iri(iri: str) -> bool {
+    if !semantic.iri.is_absolute(iri) { return false }
+    for cp in iri.chars() {
+        if iri_forbidden(cp) { return false }
+    }
+    true
+}
+
+// Accepts only local names that need no escaping. Anything else is written as a full IRI.
+priv fn plain_local(iri: str, start: u64) -> bool {
+    let at = start
+    let dot = false
+    while at < iri.len() {
+        let d = std.text.decode_char(iri, at)
+        dot = d.c == 46
+        let leading = name_base(d.c) || digit(d.c) || d.c == 95 || d.c == 58
+        if !leading && (at == start || !(dot || name_tail(d.c))) { return false }
+        at += d.len
+    }
+    !dot
+}
+
+pub fn Names.write_iri(mut names: Names, mut out: str, iri: str) {
+    let best: Option<u64> = .None
+    let width: u64 = 0
+    let namespaces = names.prefixes.values_view()
+    for i in 0..namespaces.len() {
+        let length = namespaces[i].len()
+        if length > width && iri.starts_with(namespaces[i]) && plain_local(iri, length) {
+            best = .Some(i)
+            width = length
+        }
+    }
+    let .Some(index) = best else {
+        out.push("<$iri>")
+        return
+    }
+    let prefix = names.prefixes.keys_view()[index].clone()
+    out.push("$prefix:")
+    out.push(iri[width..iri.len()])
+    let _ = names.used.insert(move prefix)
+}
+
+pub fn Names.write_node(mut names: Names, mut out: str, node: semantic.rdf.Node) {
+    match node {
+        .Iri(iri) => names.write_iri(mut out, iri),
+        .Blank(label) => out.push("_:$label"),
+    }
+}
+
+pub fn Names.write_predicate(mut names: Names, mut out: str, predicate: str) {
+    if predicate == "${RDF}type" { out.push("a") } else { names.write_iri(mut out, predicate) }
+}
+
+pub fn Names.write_literal(mut names: Names, mut out: str, literal: semantic.rdf.Literal) {
+    match literal.kind {
+        .Language(tag) => {
+            semantic.ntriples.write_string(mut out, literal.lexical, true)
+            out.push("@$tag")
+        },
+        .Datatype(iri) => {
+            let boolean = iri == "${XSD}boolean" && (literal.lexical == "true" || literal.lexical == "false")
+            if boolean || numeric_shorthand(literal.lexical, iri) {
+                out.push(literal.lexical)
+                return
+            }
+            semantic.ntriples.write_string(mut out, literal.lexical, true)
+            if iri != semantic.rdf.STRING {
+                out.push("^^")
+                names.write_iri(mut out, iri)
+            }
+        },
+    }
+}
+
+pub fn Names.write_object(mut names: Names, mut out: str, object: semantic.rdf.Object) {
+    match object {
+        .Resource(node) => names.write_node(mut out, node),
+        .Value(literal) => names.write_literal(mut out, literal),
+    }
+}
+
+/// Declares the prefixes used so far, followed by a blank line. Empty when none were used.
+pub fn Names.header(names: Names) -> str {
+    let out = ""
+    let prefixes = names.prefixes.keys_view()
+    let iris = names.prefixes.values_view()
+    for i in 0..prefixes.len() {
+        if names.used.contains(prefixes[i]) { out.push("@prefix ${prefixes[i]}: <${iris[i]}> .\n") }
+    }
+    if !out.is_empty() { out.push("\n") }
+    move out
+}
+
+// Decides which blank nodes one graph can write in place, as `[ ... ]` or `( ... )`.
+priv struct Layout {
+    subjects: Map<semantic.rdf.Node, Vec<u64>>,
+    // Blank nodes written in place, each with the only triple that refers to it.
+    parents: Map<str, u64>,
+    // Blank nodes that start a well-formed RDF list.
+    cells: Set<str>,
+    // Blank nodes that need a label because something else refers to them.
+    labeled: Set<str>,
+}
+
+@derive(Copy)
+priv struct Cell {
+    first: u64,
+    rest: u64,
+}
+
+// The Turtle reader stops at 256 levels.
+priv const MAX_NESTING: u64 = 64
+
+priv fn cell(layout: Layout, triples: Vec<semantic.rdf.Triple>, label: str) -> Option<Cell> {
+    let node: semantic.rdf.Node = .Blank(label.clone())
+    let .Some(indices) = layout.subjects.get_view(node) else { return .None }
+    if indices.len() != 2 { return .None }
+    let a = indices[0]
+    let b = indices[1]
+    let (first, rest) = if triples[a].predicate == "${RDF}first" { (a, b) } else { (b, a) }
+    if triples[first].predicate != "${RDF}first" || triples[rest].predicate != "${RDF}rest" { return .None }
+    .Some(Cell { first, rest })
+}
+
+// The preceding list cell, when `label` continues a list written in place.
+priv fn previous_cell(layout: Layout, triples: Vec<semantic.rdf.Triple>, label: str) -> Option<str> {
+    if !layout.cells.contains(label) { return .None }
+    let .Some(parent) = layout.parents.lookup(label) else { return .None }
+    if triples[parent].predicate != "${RDF}rest" { return .None }
+    let .Blank(previous) = triples[parent].subject else { return .None }
+    if layout.cells.contains(previous) { .Some(previous.clone()) } else { .None }
+}
+
+priv fn label_node(mut layout: Layout, label: str) {
+    let _ = layout.parents.remove(label)
+    let _ = layout.labeled.insert(label.clone())
+}
+
+priv fn mark_lists(mut layout: Layout, triples: Vec<semantic.rdf.Triple>) {
+    let nil: semantic.rdf.Object = .Resource(.Iri("${RDF}nil"))
+    for triple in triples {
+        if triple.predicate != "${RDF}rest" || triple.object != nil { continue }
+        let .Blank(last) = triple.subject else { continue }
+        let label = last.clone()
+        while cell(layout, triples, label).is_some() && layout.cells.insert(label.clone()) {
+            let .Some(parent) = layout.parents.lookup(label) else { break }
+            if triples[parent].predicate != "${RDF}rest" { break }
+            let .Blank(previous) = triples[parent].subject else { break }
+            label = previous.clone()
+        }
+    }
+}
+
+// Labels one node in every blank-node cycle, and any node that would nest too deeply.
+priv fn limit_nesting(mut layout: Layout, triples: Vec<semantic.rdf.Triple>) {
+    let depths: Map<str, u64> = Map.new()
+    for start in layout.parents.keys() {
+        let chain: Vec<str> = []
+        let visiting: Set<str> = Set.new()
+        let at = start.clone()
+        let depth: u64 = 0
+        while true {
+            if depths.lookup(at) is .Some(known) {
+                depth = known
+                break
+            }
+            let .Some(parent) = layout.parents.lookup(at) else { break }
+            if !visiting.insert(at.clone()) {
+                // Break the cycle at a list head so that no list is split.
+                while previous_cell(layout, triples, at) is .Some(previous) { at = move previous }
+                label_node(mut layout, at)
+                chain.clear()
+                visiting.clear()
+                at = start.clone()
+                continue
+            }
+            chain.push(at.clone())
+            let .Blank(subject) = triples[parent].subject else { break }
+            at = subject.clone()
+        }
+        chain.reverse()
+        for label in chain {
+            if previous_cell(layout, triples, label).is_none() { depth += 1 }
+            if depth > MAX_NESTING {
+                label_node(mut layout, label)
+                depth = 0
+            }
+            depths.insert(label.clone(), depth)
+        }
+    }
+}
+
+priv fn layout(triples: Vec<semantic.rdf.Triple>, shared: Set<str>) -> Layout {
+    let layout = Layout { subjects: Map.new(), parents: Map.new(), cells: Set.new(), labeled: shared.clone() }
+    for i in 0..triples.len() {
+        let subject = layout.subjects.ensure(triples[i].subject.clone(), [])
+        layout.subjects.push_at(subject, i)
+        if triples[i].object is .Resource(.Blank(label)) && !layout.labeled.contains(label) {
+            if layout.parents.contains(label) {
+                label_node(mut layout, label)
+            } else {
+                layout.parents.insert(label.clone(), i)
+            }
+        }
+    }
+    mark_lists(mut layout, triples)
+    limit_nesting(mut layout, triples)
+    move layout
+}
+
+priv fn indentation(mut out: str, indent: u64) {
+    for _ in 0..indent { out.push("    ") }
+}
+
+priv fn write_list(mut names: Names, mut out: str, layout: Layout, triples: Vec<semantic.rdf.Triple>,
+head: str, indent: u64) {
+    out.push("(")
+    let label = head.clone()
+    while cell(layout, triples, label) is .Some(entry) {
+        out.push(" ")
+        write_nested(mut names, mut out, layout, triples, triples[entry.first].object, indent)
+        let .Resource(.Blank(next)) = triples[entry.rest].object else { break }
+        label = next.clone()
+    }
+    out.push(" )")
+}
+
+priv fn write_nested(mut names: Names, mut out: str, layout: Layout, triples: Vec<semantic.rdf.Triple>,
+object: semantic.rdf.Object, indent: u64) {
+    let .Resource(node) = object else {
+        names.write_object(mut out, object)
+        return
+    }
+    if node is .Iri(iri) && iri == "${RDF}nil" {
+        out.push("()")
+        return
+    }
+    let .Blank(label) = node else {
+        names.write_node(mut out, node)
+        return
+    }
+    if !layout.parents.contains(label) {
+        names.write_node(mut out, node)
+    } else if layout.cells.contains(label) {
+        write_list(mut names, mut out, layout, triples, label, indent)
+    } else if layout.subjects.get_view(node) is .Some(indices) {
+        let single = indices.len() == 1
+        out.push(if single { "[ " } else { "[\n" })
+        if !single { indentation(mut out, indent + 1) }
+        write_properties(mut names, mut out, layout, triples, node, indent + 1)
+        if single {
+            out.push(" ]")
+        } else {
+            out.push("\n")
+            indentation(mut out, indent)
+            out.push("]")
+        }
+    } else {
+        out.push("[]")
+    }
+}
+
+// The first predicate continues the current line; later ones start their own.
+priv fn write_properties(mut names: Names, mut out: str, layout: Layout, triples: Vec<semantic.rdf.Triple>,
+subject: semantic.rdf.Node, indent: u64) {
+    let .Some(indices) = layout.subjects.get_view(subject) else { return }
+    let predicates: Map<str, Vec<u64>> = Map.new()
+    // Types read best first.
+    for types in [true, false] {
+        for i in 0..indices.len() {
+            let triple = triples[indices[i]]
+            if (triple.predicate == "${RDF}type") == types {
+                let entry = predicates.ensure(triple.predicate.clone(), [])
+                predicates.push_at(entry, indices[i])
+            }
+        }
+    }
+    let keys = predicates.keys_view()
+    let members = predicates.values_view()
+    for i in 0..keys.len() {
+        if i > 0 {
+            out.push(" ;\n")
+            indentation(mut out, indent)
+        }
+        names.write_predicate(mut out, keys[i])
+        for j in 0..members[i].len() {
+            out.push(if j == 0 { " " } else { ", " })
+            write_nested(mut names, mut out, layout, triples, triples[members[i][j]].object, indent)
+        }
+    }
+}
+
+priv fn write_graph(mut names: Names, mut out: str, triples: Vec<semantic.rdf.Triple>, shared: Set<str>, indent: u64) {
+    let layout = layout(triples, shared)
+    let subjects = layout.subjects.keys_view()
+    let previous_multiline = false
+    let first = true
+    for subject in subjects {
+        if subject is .Blank(label) && layout.parents.contains(label) { continue }
+        let block = ""
+        if subject is .Blank(label) && !layout.labeled.contains(label) {
+            block.push("[]")
+        } else {
+            names.write_node(mut block, subject)
+        }
+        block.push(" ")
+        write_properties(mut names, mut block, layout, triples, subject, indent + 1)
+        block.push(" .\n")
+        let multiline = block.contains(" ;\n") || block.contains("[\n")
+        if !first && (multiline || previous_multiline) { out.push("\n") }
+        indentation(mut out, indent)
+        out.push(block)
+        previous_multiline = multiline
+        first = false
+    }
+}
+
+/// Writes a graph as readable Turtle: declared prefixes, one block per subject, and
+/// nested blank nodes and lists. Blank node labels may change.
+pub fn write(triples: Vec<semantic.rdf.Triple>, prefixes: Map<str, str>) -> str {
+    let names = Names.new(prefixes)
+    let body = ""
+    write_graph(mut names, mut body, triples, Set.new(), 0)
+    "${names.header()}$body"
+}
+
+priv fn note_blank(mut homes: Map<str, u64>, mut shared: Set<str>, node: semantic.rdf.Node, graph: u64) {
+    let .Blank(label) = node else { return }
+    if homes.lookup(label) is .Some(home) {
+        if home != graph { let _ = shared.insert(label.clone()) }
+    } else {
+        homes.insert(label.clone(), graph)
+    }
+}
+
+// Blank nodes that occur in several graphs, or name one, need a document-wide label.
+priv fn shared_blanks(dataset: semantic.rdf.Dataset) -> Set<str> {
+    let homes: Map<str, u64> = Map.new()
+    let shared: Set<str> = Set.new()
+    for name in dataset.named_graphs.keys_view() {
+        if name is .Blank(label) { let _ = shared.insert(label.clone()) }
+    }
+    for triple in dataset.default_graph {
+        note_blank(mut homes, mut shared, triple.subject, 0)
+        if triple.object is .Resource(node) { note_blank(mut homes, mut shared, node, 0) }
+    }
+    let graphs = dataset.named_graphs.values_view()
+    for i in 0..graphs.len() {
+        for triple in graphs[i] {
+            note_blank(mut homes, mut shared, triple.subject, i + 1)
+            if triple.object is .Resource(node) { note_blank(mut homes, mut shared, node, i + 1) }
+        }
+    }
+    move shared
+}
+
+/// Writes a dataset as readable TriG, with a GRAPH block for each named graph.
+pub fn write_dataset(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>) -> str {
+    let names = Names.new(prefixes)
+    let shared = shared_blanks(dataset)
+    let body = ""
+    write_graph(mut names, mut body, dataset.default_graph, shared, 0)
+    let graph_names = dataset.named_graphs.keys_view()
+    let graphs = dataset.named_graphs.values_view()
+    for i in 0..graph_names.len() {
+        if !body.is_empty() { body.push("\n") }
+        body.push("GRAPH ")
+        names.write_node(mut body, graph_names[i])
+        body.push(" {\n")
+        write_graph(mut names, mut body, graphs[i], shared, 1)
+        body.push("}\n")
+    }
+    "${names.header()}$body"
+}

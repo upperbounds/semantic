@@ -1,0 +1,35 @@
+namespace semantic.sparql
+
+priv fn similar_name(name: str, candidates: Vec<str>) -> Option<str> {
+    let best: Option<str> = .None
+    // Short names such as ?s and ?o are close to everything.
+    let limit = std.num.min(2, name.len() / 3)
+    for candidate in candidates {
+        if limit == 0 { break }
+        if std.text.damerau_levenshtein(name, candidate, limit) is .Some(distance) {
+            best = .Some(candidate.clone())
+            if distance == 0 { break }
+            limit = distance - 1
+        }
+    }
+    move best
+}
+
+// A variable that no pattern, BIND, VALUES or alias can bind is almost always a typo.
+priv fn unbound_warnings(p: Parser, projections: Vec<Assignment>) -> Vec<str> {
+    let bound = p.bindable.clone()
+    for projection in projections { let _ = bound.insert(projection.target) }
+    let names = p.variables.keys_view()
+    let slots = p.variables.values_view()
+    let known: Vec<str> = []
+    for i in 0..names.len() {
+        if bound.contains(slots[i]) { known.push(names[i].clone()) }
+    }
+    let warnings = p.warnings.clone()
+    for i in 0..names.len() {
+        if bound.contains(slots[i]) { continue }
+        let hint = if similar_name(names[i], known) is .Some(name) { "; did you mean ?$name?" } else { "" }
+        warnings.push("nothing in the query binds ?${names[i]}$hint")
+    }
+    move warnings
+}

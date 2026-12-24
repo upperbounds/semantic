@@ -520,6 +520,31 @@ property: str) -> Vec<semantic.rdf.Object> fails { Error } {
 
 /// Reads expanded JSON-LD and a subset of JSON-LD 1.1 with inline contexts.
 pub fn parse(text: str, base: str) -> semantic.rdf.Dataset fails { Error, std.json.Bad } {
+    let document = parse_document(text, base)?
+    move document.dataset
+}
+
+/// A parsed dataset with the prefixes its outermost context declares.
+pub struct Document {
+    pub dataset: semantic.rdf.Dataset,
+    pub prefixes: Map<str, str>,
+}
+
+priv fn context_prefixes(value: std.json.Value, base: str) -> Map<str, str> fails { Error } {
+    let prefixes: Map<str, str> = Map.new()
+    let .Some(declared) = value.get_view("@context") else { return move prefixes }
+    let context = semantic.jsonld_context.Context.new(base)
+    semantic.jsonld_context.apply(mut context, declared, base)?
+    let names = context.terms.keys_view()
+    let terms = context.terms.values_view()
+    for i in 0..names.len() {
+        if terms[i].prefix { prefixes.insert(names[i].clone(), terms[i].id.clone()) }
+    }
+    move prefixes
+}
+
+/// Reads JSON-LD and keeps the prefixes of its outermost context.
+pub fn parse_document(text: str, base: str) -> Document fails { Error, std.json.Bad } {
     if !base.is_empty() { let _ = iri(base)? }
     let value = std.json.Value.parse(text)?
     let parser = Parser {
@@ -528,7 +553,7 @@ pub fn parse(text: str, base: str) -> semantic.rdf.Dataset fails { Error, std.js
     }
     let context = semantic.jsonld_context.Context.new(base)
     visit(mut parser, context, value, .Root)?
-    move parser.dataset
+    Document { dataset: move parser.dataset, prefixes: context_prefixes(value, base)? }
 }
 
 priv fn node_id(node: semantic.rdf.Node) -> str {

@@ -1,0 +1,49 @@
+namespace semantic.turtle
+
+priv fn rewritten(text: str) -> str fails { ParseError } {
+    let document = parse_document(text, "", true)?
+    let output = write_dataset(document.dataset, document.prefixes)
+    let again = parse_dataset(output, "")?
+    if !semantic.compare.isomorphic(document.dataset, again) { return "NOT EQUIVALENT\n$output" }
+    move output
+}
+
+test "readable Turtle groups subjects, nests blank nodes and declares only used prefixes" {
+    let output = rewritten("@prefix ex: <urn:ex:> . @prefix no: <urn:no:> . ex:a ex:n 34, \"x\"@en ; ex:k [ ex:n true ] ; a ex:T ; ex:l (1 [] ()) . ex:b ex:n \"01\" .")?
+    assert output == "@prefix ex: <urn:ex:> .\n\nex:a a ex:T ;\n    ex:n 34, \"x\"@en ;\n    ex:k [ ex:n true ] ;\n    ex:l ( 1 [] () ) .\n\nex:b ex:n \"01\" .\n"
+}
+
+test "readable Turtle keeps full IRIs that a prefixed name cannot spell plainly" {
+    let output = rewritten("@prefix ex: <urn:ex:> . ex:a%20b ex:p <urn:ex:x/y>, <urn:ex:end.>, <urn:ex:mid.dle>, <urn:ex:-dash>, <urn:ex:> .")?
+    assert output.contains("<urn:ex:a%20b> ex:p <urn:ex:x/y>, <urn:ex:end.>, ex:mid.dle, <urn:ex:-dash>, ex: .")
+}
+
+test "readable Turtle labels blank nodes in cycles, shared nodes and irregular lists" {
+    let rdf = "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> . "
+    for text in [
+        "_:a <urn:p> _:b . _:b <urn:p> _:a .",
+        "_:a <urn:p> _:a .",
+        "<urn:s> <urn:p> _:a . <urn:t> <urn:p> _:a . _:a <urn:q> 1 .",
+        "<urn:s> <urn:p> _:l . _:l rdf:first 1 ; rdf:rest rdf:nil ; <urn:extra> 2 .",
+        "<urn:s> <urn:p> _:l . _:l rdf:first 1, 2 ; rdf:rest rdf:nil .",
+        "<urn:s> <urn:p> _:l . _:l rdf:first _:l ; rdf:rest rdf:nil .",
+        "_:l rdf:first 1 ; rdf:rest _:m . _:m rdf:first _:l ; rdf:rest rdf:nil .",
+        "<urn:g> { <urn:s> <urn:p> _:x } <urn:h> { _:x <urn:q> 1 }",
+        "_:g { <urn:s> <urn:p> _:g }",
+        "<urn:empty> {}",
+    ] {
+        assert !rewritten("$rdf$text")?.starts_with("NOT EQUIVALENT")
+    }
+}
+
+test "readable Turtle stays within the reader's nesting limit" {
+    let text = ""
+    for i in 0..1000 { text.push("_:n$i <urn:p> _:n${i + 1} .\n") }
+    let triples = parse(text, "")?
+    assert parse(write(triples, Map.new()), "")?.len() == 1000
+}
+
+test "readable Turtle escapes terminal control characters" {
+    let output = rewritten("<urn:s> <urn:p> \"\\u001B[31m\\u009B\" .")?
+    assert output == "<urn:s> <urn:p> \"\\u001B[31m\\u009B\" .\n"
+}

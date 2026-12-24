@@ -34,6 +34,7 @@ priv fn parse_construct(mut p: Parser, text: str, shorthand: bool) -> (Template,
         // An explicit template shares variable slots with WHERE, but has its own blank nodes and scope.
         p.blanks.clear()
         p.visible.clear()
+        p.bindable.clear()
         p.matched_slots.clear()
         p.endpoints = EndpointIndexes {}
         p.steps = 0

@@ -1,0 +1,55 @@
+namespace semantic.sparql
+
+test "queries can use supplied prefixes and override them" {
+    let prefixes: Map<str, str> = Map.new()
+    prefixes.insert("ex", "urn:data:")
+    let dataset = semantic.trig.parse("<urn:data:s> <urn:data:p> 1 . <urn:own:s> <urn:own:p> 2 .", "")?
+    let inherited = parse_with_prefixes("SELECT ?o { ex:s ex:p ?o }", "", prefixes)?
+    assert tsv(select_fixed(inherited, dataset)?) == "?o\n1\n"
+    let declared = parse_with_prefixes("PREFIX ex: <urn:own:> SELECT ?o { ex:s ex:p ?o }", "", prefixes)?
+    assert tsv(select_fixed(declared, dataset)?) == "?o\n2\n"
+}
+
+test "variables that nothing binds produce a warning with a likely spelling" {
+    let query = parse("SELECT ?nmae { ?s <urn:n> ?name FILTER(?agee > 3) }", "")?
+    assert query.warnings == ["nothing in the query binds ?nmae; did you mean ?name?", "nothing in the query binds ?agee"]
+    let template = parse("CONSTRUCT { ?s <urn:n> ?label } { ?s <urn:n> ?lable }", "")?
+    assert template.warnings == ["nothing in the query binds ?label; did you mean ?lable?"]
+    let nested = parse("SELECT ?s { { SELECT ?s ?totl { ?s <urn:n> ?total } } }", "")?
+    assert nested.warnings == ["nothing in the query binds ?totl; did you mean ?total?"]
+}
+
+test "valid ways to bind a variable produce no warning" {
+    for text in [
+        "SELECT * { ?s ?p ?o }",
+        "SELECT (?a + 1 AS ?b) (?b AS ?c) { ?s <urn:n> ?a } ORDER BY ?c",
+        "SELECT ?k (COUNT(*) AS ?n) { ?s ?p ?o } GROUP BY (STR(?o) AS ?k) HAVING (COUNT(*) > 1) ORDER BY ?n",
+        "SELECT ?v ?w { ?s ?p ?o BIND(1 AS ?v) } VALUES ?w { 2 }",
+        "SELECT ?s { ?s ?p ?o FILTER NOT EXISTS { ?s <urn:q> ?z FILTER(?z > 1) } MINUS { ?s <urn:r> ?y FILTER(?y > 1) } }",
+        "SELECT ?s ?n { { SELECT ?s (COUNT(?o) AS ?n) { ?s ?p ?o } GROUP BY ?s } OPTIONAL { ?s <urn:q> ?z } FILTER(!BOUND(?z)) }",
+        "SELECT ?g { GRAPH ?g { ?s ?p ?o } }",
+        "CONSTRUCT WHERE { ?s ?p ?o }",
+        "DESCRIBE ?s { ?s ?p ?o }",
+    ] {
+        assert parse(text, "")?.warnings.is_empty()
+    }
+}
+
+test "queries report caller-base resolution and default-graph use" {
+    let relative = parse("SELECT * { <a> ?p ?o }", "http://base.example/")?
+    assert relative.used_default_base
+    assert !parse("BASE <http://own.example/> SELECT * { <a> ?p ?o }", "http://base.example/")?.used_default_base
+    assert parse("SELECT * { { SELECT * { <a> ?p ?o } } }", "http://base.example/")?.used_default_base
+    assert relative.default_graph_only
+    assert !parse("SELECT * { { SELECT * { GRAPH ?g { ?s ?p ?o } } } }", "")?.default_graph_only
+    assert !parse("SELECT * FROM <urn:g> { ?s ?p ?o }", "")?.default_graph_only
+    assert !parse("SELECT (1 AS ?x) {}", "")?.default_graph_only
+}
+
+test "tables align wide characters and count rows" {
+    let result = Result {
+        columns: ["name", "n"],
+        rows: [[.Some(string_term("日本")), .None], [.Some(string_term("a")), .Some(string_term("b"))]],
+    }
+    assert table(result, Map.new()) == "?name   ?n\n------  ---\n\"日本\"\n\"a\"     \"b\"\n(2 rows)\n"
+}
