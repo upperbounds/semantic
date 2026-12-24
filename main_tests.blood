@@ -65,6 +65,7 @@ test "query warnings go to standard error and can be silenced" {
     assert empty.err.contains("match it with GRAPH")
     assert semantic_command(["query", "-q", "graphs.trig", "-e", "SELECT * { ?s ?p ?o }"], "", false)?.err.is_empty()
     assert semantic_command(["query", "people.ttl", "relative.rq"], "", false)?.err.contains("--base")
+    assert semantic_command(["query", "people.ttl", "-"], "SELECT * { <a> ?p ?o }", false)?.err.is_empty()
     assert semantic_command(["query", "people.ttl", "relative.rq", "--base", "urn:ex:x"], "", false)?.err.is_empty()
 }
 

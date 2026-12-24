@@ -362,7 +362,7 @@ priv fn parse_query(source: QuerySource, data: Combined) -> semantic.sparql.Quer
 priv fn query_warnings(query: semantic.sparql.Query, source: QuerySource, dataset: semantic.rdf.Dataset, explicit_base: bool)
 -> Vec<str> {
     let warnings = query.warnings.clone()
-    if query.used_default_base && !explicit_base && source.name != "<query>" {
+    if query.used_default_base && !explicit_base && !source.base.is_empty() {
         warnings.push("relative IRIs resolve against the query's own location, <${source.base}>; declare BASE or pass --base")
     }
     if query.default_graph_only && dataset.default_graph.is_empty() && !dataset.named_graphs.is_empty() {
