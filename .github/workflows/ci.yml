@@ -13,13 +13,26 @@ permissions:
 
 jobs:
   build:
-    name: Build and test (Linux)
-    runs-on: ubuntu-24.04
+    name: Build and test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            runner: ubuntu-24.04
+            platform: linux-x86_64
+            blood_sha256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+          - name: macOS
+            runner: macos-15
+            platform: macos-arm64
+            blood_sha256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
     env:
       BLOOD_VERSION: '0.0.22'
-      BLOOD_ARCHIVE_SHA256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+      BLOOD_ARCHIVE_SHA256: ${{ matrix.blood_sha256 }}
       BLOOD_CPU: generic
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -27,11 +40,11 @@ jobs:
 
       - name: Install Blood
         run: |
-          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          archive="blood-${BLOOD_VERSION}-${PLATFORM}.tar.gz"
           curl --fail --silent --show-error --location --retry 3 \
             --output "$RUNNER_TEMP/$archive" \
             "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/$archive"
-          printf '%s  %s\n' "$BLOOD_ARCHIVE_SHA256" "$RUNNER_TEMP/$archive" | sha256sum --check
+          printf '%s  %s\n' "$BLOOD_ARCHIVE_SHA256" "$RUNNER_TEMP/$archive" | shasum -a 256 --check
           mkdir "$RUNNER_TEMP/blood"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
@@ -50,8 +63,10 @@ jobs:
           python3 tests/server_protocol.py --binary ./semantic-serve
 
       - name: Package with licenses
+        env:
+          COPYFILE_DISABLE: '1' # Keep macOS metadata files out of the archive.
         run: |
-          package=semantic-linux-x86_64
+          package="semantic-$PLATFORM"
           mkdir -p "$package/licenses/blood"
           cp semantic semantic-serve LICENSE "$package/"
           cp "$RUNNER_TEMP/blood/LICENSE" \
@@ -60,9 +75,9 @@ jobs:
             "$package/licenses/blood/"
           tar -czf "$package.tar.gz" "$package"
 
-      - name: Upload Linux executable
+      - name: Upload executables
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: semantic-linux-x86_64
-          path: semantic-linux-x86_64.tar.gz
+          name: semantic-${{ matrix.platform }}
+          path: semantic-${{ matrix.platform }}.tar.gz
           if-no-files-found: error

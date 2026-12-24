@@ -39,8 +39,10 @@ jobs:
           expect server/package.blood "version: \"$version\""
           expect main.blood "(\"semantic\", \"$version\")"
           expect server/main.blood "(\"semantic-serve\", \"$version\")"
-          expect README.md "/download/v$version/semantic-$version-linux-x86_64.tar.gz"
-          expect README.md "tar -xzf semantic-$version-linux-x86_64.tar.gz"
+          for platform in linux-x86_64 macos-arm64; do
+            expect README.md "/download/v$version/semantic-$version-$platform.tar.gz"
+            expect README.md "tar -xzf semantic-$version-$platform.tar.gz"
+          done
           exit "$failed"
 
   build:
@@ -60,21 +62,29 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Download the build
-        run: gh run download "$GITHUB_RUN_ID" --name semantic-linux-x86_64
+      - name: Download the builds
+        run: |
+          for platform in linux-x86_64 macos-arm64; do
+            gh run download "$GITHUB_RUN_ID" --name "semantic-$platform"
+          done
 
       - name: Package
         run: |
-          package="semantic-${GITHUB_REF_NAME#v}-linux-x86_64"
-          tar -xzf semantic-linux-x86_64.tar.gz
-          mv semantic-linux-x86_64 "$package"
-          "./$package/semantic" --version
-          tar --owner=0 --group=0 --numeric-owner -czf "$package.tar.gz" "$package"
-          sha256sum "$package.tar.gz" > SHA256SUMS.txt
+          version="${GITHUB_REF_NAME#v}"
+          for platform in linux-x86_64 macos-arm64; do
+            package="semantic-$version-$platform"
+            tar -xzf "semantic-$platform.tar.gz"
+            mv "semantic-$platform" "$package"
+            tar --owner=0 --group=0 --numeric-owner -czf "$package.tar.gz" "$package"
+          done
+          "./semantic-$version-linux-x86_64/semantic" --version
+          sha256sum semantic-"$version"-*.tar.gz > SHA256SUMS.txt
 
       - name: Create draft
         run: |
           version="${GITHUB_REF_NAME#v}"
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
             --title "semantic $version" \
-            "semantic-$version-linux-x86_64.tar.gz" SHA256SUMS.txt
+            "semantic-$version-linux-x86_64.tar.gz" \
+            "semantic-$version-macos-arm64.tar.gz" \
+            SHA256SUMS.txt

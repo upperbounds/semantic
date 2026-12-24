@@ -4,13 +4,13 @@ Run these commands from the repository root.
 
 ## Branches and pull requests
 
-Start changes on a short-lived branch from the latest `main`. Push that branch and open a pull request targeting `main`. Merge through the pull request after **Build and test (Linux)** passes.
+Start changes on a short-lived branch from the latest `main`. Push that branch and open a pull request targeting `main`. Merge through the pull request after **Build and test (Linux)** and **Build and test (macOS)** pass.
 
-GitHub Actions checks, tests, and builds with Blood 0.0.22 on Linux x86-64 on pull requests and pushes to `main`. The workflow run includes a downloadable `semantic-linux-x86_64` artifact. Extract its `semantic-linux-x86_64.tar.gz` to get the `semantic` and `semantic-serve` executables, with their license files.
+GitHub Actions checks, tests, and builds with Blood 0.0.22 on Linux x86-64 and Apple silicon macOS on pull requests and pushes to `main`. The workflow run includes downloadable `semantic-linux-x86_64` and `semantic-macos-arm64` artifacts. Extract the `.tar.gz` inside one to get the `semantic` and `semantic-serve` executables, with their license files.
 
 ## Releases
 
-1. In a pull request, set the new version in `package.blood`, `server/package.blood`, `main.blood`, `server/main.blood`, and the download commands in `README.md`.
+1. In a pull request, set the new version in `package.blood`, `server/package.blood`, `main.blood`, `server/main.blood`, and the Linux and macOS download commands in `README.md`.
 2. After it merges and CI passes, tag that commit on `main` and push the tag:
 
    ```sh
@@ -19,8 +19,10 @@ GitHub Actions checks, tests, and builds with Blood 0.0.22 on Linux x86-64 on pu
    git push origin v0.2.0
    ```
 
-3. The **Release** workflow checks that the versions match the tag, runs CI, and creates a draft release with the Linux archive and its checksum.
-4. Edit the generated notes on GitHub, then publish the draft. The README's download link does not work until then.
+3. The **Release** workflow checks that the versions match the tag, runs CI, and creates a draft release with the Linux and macOS archives and their checksums.
+4. Edit the generated notes on GitHub, then publish the draft. The README's download links do not work until then.
+
+The macOS executables have only an ad hoc signature and are not notarized. Gatekeeper may block them if the archive is downloaded with a browser, so the install instructions should use `curl`.
 
 ## Packages
 
