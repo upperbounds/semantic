@@ -8,6 +8,20 @@ Start changes on a short-lived branch from the latest `main`. Push that branch a
 
 GitHub Actions checks, tests, and builds with Blood 0.0.21 on Linux x86-64 on pull requests and pushes to `main`. The workflow run includes a downloadable `semantic-linux-x86_64` artifact. Extract its `semantic-linux-x86_64.tar.gz` to get the `semantic` and `semantic-serve` executables, with their license files.
 
+## Releases
+
+1. In a pull request, set the new version in `package.blood`, `server/package.blood`, `main.blood`, `server/main.blood`, and the download commands in `README.md`.
+2. After it merges and CI passes, tag that commit on `main` and push the tag:
+
+   ```sh
+   git fetch origin
+   git tag v0.2.0 origin/main
+   git push origin v0.2.0
+   ```
+
+3. The **Release** workflow checks that the versions match the tag, runs CI, and creates a draft release with the Linux archive and its checksum.
+4. Edit the generated notes on GitHub, then publish the draft. The README's download link does not work until then.
+
 ## Packages
 
 The repository is a workspace with two packages. The root package is the library and the `semantic` command, and `server/` is `semantic-serve`. Keep networking dependencies out of the root package: every project that uses the library would have to approve their access.
