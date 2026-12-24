@@ -31,18 +31,18 @@ Download the [latest release](https://github.com/upperbounds/semantic/releases/l
 **Linux** on x86-64, with glibc 2.34 or newer (such as Ubuntu 22.04 or Debian 12):
 
 ```sh
-curl -LO https://github.com/upperbounds/semantic/releases/download/v0.4.0/semantic-0.4.0-linux-x86_64.tar.gz
-tar -xzf semantic-0.4.0-linux-x86_64.tar.gz
-cd semantic-0.4.0-linux-x86_64
+curl -LO https://github.com/upperbounds/semantic/releases/download/v0.5.0/semantic-0.5.0-linux-x86_64.tar.gz
+tar -xzf semantic-0.5.0-linux-x86_64.tar.gz
+cd semantic-0.5.0-linux-x86_64
 ./semantic --help
 ```
 
 **macOS** 15 or newer, on Apple silicon:
 
 ```sh
-curl -LO https://github.com/upperbounds/semantic/releases/download/v0.4.0/semantic-0.4.0-macos-arm64.tar.gz
-tar -xzf semantic-0.4.0-macos-arm64.tar.gz
-cd semantic-0.4.0-macos-arm64
+curl -LO https://github.com/upperbounds/semantic/releases/download/v0.5.0/semantic-0.5.0-macos-arm64.tar.gz
+tar -xzf semantic-0.5.0-macos-arm64.tar.gz
+cd semantic-0.5.0-macos-arm64
 ./semantic --help
 ```
 
