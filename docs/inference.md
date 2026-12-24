@@ -54,4 +54,6 @@ This mode supports subclass and subproperty transitivity, type and property
 inheritance, and domain and range typing. It implements a subset of RDFS for
 resource-valued schema declarations. It does not add axiomatic triples.
 Range typing applies only to resource objects, since RDF literals cannot be
-subjects. Inputs with named graphs are rejected.
+subjects. `infer` and `query --rdfs` require single-graph inputs. With
+`validate --shapes`, use [`--graph IRI`](validation.md) to select a named graph
+before applying inference.

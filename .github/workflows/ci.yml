@@ -45,6 +45,7 @@ jobs:
           blood test
           blood build semantic.main -o semantic
           ./semantic --help
+          python3 tests/shacl_conformance.py --binary ./semantic
           blood build semantic_server.main -o semantic-serve
           python3 tests/server_protocol.py --binary ./semantic-serve
 
