@@ -18,6 +18,15 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
         std.sys.write_text("other.ttl", "@prefix ex: <urn:other:> .\nex:b ex:name \"Bob\" .\n")?
         std.sys.write_text("data.rdf", "")?
         std.sys.write_text("graphs.trig", "<urn:g> { <urn:s> <urn:p> 1 }")?
+        std.sys.write_text("shapes.ttl", """
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:shape> sh:targetNode <urn:ex:a> ;
+                sh:property [ sh:path <urn:ex:name> ; sh:minCount 1 ] .
+            """)?
+        std.sys.write_text("unsupported-shapes.ttl", """
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:shape> sh:targetNode <urn:ex:a> ; sh:closed true .
+            """)?
         std.sys.write_text("names.rq", "SELECT ?name { ?s ex:name ?name }")?
         std.sys.write_text("relative.rq", "SELECT * { <a> ?p ?o }")?
         std.sys.Stdio.Capture.feed_text(stdin)
@@ -106,4 +115,23 @@ test "JSON-LD contexts supply prefixes" {
     let input = "{\"@context\": {\"ex\": \"urn:ex#\", \"name\": \"ex:name\"}, \"@id\": \"ex:a\", \"name\": \"Ann\"}"
     assert semantic_command(["convert", "-", "--from", "jsonld", "--to", "turtle"], input, false)?.out ==
         "@prefix ex: <urn:ex#> .\n\nex:a ex:name \"Ann\" .\n"
+}
+
+test "SHACL validation distinguishes conformance, violations and failures" {
+    let pass = semantic_command(["validate", "people.ttl", "--shapes", "shapes.ttl"], "", false)?
+    assert pass.status == 0
+    assert pass.out == "Conforms\n"
+    let violation = semantic_command(["validate", "other.ttl", "--shapes", "shapes.ttl", "--format", "turtle"], "", false)?
+    assert violation.status == 1
+    assert violation.err.is_empty()
+    let triples = semantic.turtle.parse(violation.out, "")?
+    assert triples.len() == 10
+    assert violation.out.contains("sh:MinCountConstraintComponent")
+    let unsupported = semantic_command(["validate", "people.ttl", "--shapes", "unsupported-shapes.ttl"], "", false)?
+    assert unsupported.status == 2
+    assert unsupported.out.is_empty()
+    assert unsupported.err.contains("unsupported SHACL feature sh:closed")
+    let named = semantic_command(["validate", "graphs.trig", "--shapes", "shapes.ttl"], "", false)?
+    assert named.status == 2
+    assert named.err.contains("named graphs")
 }

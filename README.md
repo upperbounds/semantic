@@ -87,7 +87,7 @@ $ ./semantic infer examples/rules.n3
 | `query DATA... QUERY.rq` | Run a SPARQL query from a file, or from `-e 'QUERY'` |
 | `convert FILE --to FORMAT` | Convert a file to another format |
 | `merge FILE... --to FORMAT` | Combine files, keeping their blank nodes apart |
-| `validate FILE...` | Check that files parse |
+| `validate FILE...` | Check that files parse, or validate an RDF graph with `--shapes FILE` |
 | `compare LEFT RIGHT` | Test whether two datasets are equal, ignoring blank node labels |
 | `infer FILE.n3` | Derive new facts from N3 rules; `--explain` shows how |
 
@@ -127,6 +127,25 @@ Results go to standard output; errors and warnings go to standard error. For out
 | `2` | Incorrect usage, including an unrecognized input format; for `compare`, any error |
 
 A query that finds nothing, or an `ASK` that answers `false`, still exits `0`.
+
+## SHACL validation preview
+
+```sh
+./semantic validate examples/people.ttl --shapes examples/people-shapes.ttl
+./semantic validate examples/people.ttl --shapes examples/people-shapes.ttl --format turtle > report.ttl
+```
+
+The default report is readable text. `--format turtle` writes an RDF SHACL
+validation report, including when the data does not conform. With `--shapes`,
+exit status `0` means conforms, `1` means violations were found, and `2` means
+validation could not complete. Multiple data files are merged into one graph.
+The shapes file is loaded separately using its own extension and base IRI.
+
+This preview supports node and class targets (including implicit class targets),
+property shapes with IRI paths, and `sh:minCount`, `sh:maxCount`, `sh:nodeKind`,
+and `sh:class`. Class checks follow `rdfs:subClassOf` in the data graph. Features
+outside this subset, such as `sh:datatype` and complex paths, are reported as
+errors. Named graphs are rejected.
 
 ## N3 inference
 
@@ -169,6 +188,7 @@ priv fn names(text: str) -> Vec<str> needs { std.sys.Clock, std.sys.Random } fai
 | `n3.blood`, `reasoner.blood` | N3 documents, forward inference, and explanations |
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
 | `inspect.blood` | Dataset summaries |
+| `shacl.blood` | SHACL validation and RDF reports |
 | `sparql*.blood`, `matching.blood` | SPARQL parsing, evaluation, and result formats |
 | `main.blood` | Command-line interface |
 
