@@ -88,6 +88,31 @@ blood build semantic_server.main -o semantic-serve
 python3 tests/sparql_benchmark.py --server-binary ./semantic-serve
 ```
 
+### Baseline before the index changes
+
+Taken before the index memory work in [#33](https://github.com/upperbounds/semantic/issues/33). Engine source `08d649f` (version 0.3.0), built with `blood build` on an Apple M4 Pro with 24 GB of memory running macOS 27.3 (Blood 0.0.22, Python 3.15.3). Each measurement used one warmup and five timed runs:
+
+```sh
+python3 tests/sparql_benchmark.py --server-binary ./semantic-serve --sizes 10000 100000 --repeats 5
+```
+
+| Triples | Workload | Median time (ms) | Max peak RSS (MiB) |
+| ---: | --- | ---: | ---: |
+| 43,124 | Selective join | 17.60 | 32.9 |
+| 43,124 | Property path | 22.17 | 42.6 |
+| 43,124 | Grouped sort | 21.28 | 36.2 |
+| 43,124 | Parse only | 11.54 | 12.5 |
+| 43,124 | Subject lookup | 16.69 | 30.0 |
+| 43,124 | RDFS query | 32.13 | 64.9 |
+| 431,249 | Selective join | 164.74 | 273.2 |
+| 431,249 | Property path | 240.91 | 381.1 |
+| 431,249 | Grouped sort | 208.84 | 320.6 |
+| 431,249 | Parse only | 98.25 | 84.5 |
+| 431,249 | Subject lookup | 152.86 | 260.9 |
+| 431,249 | RDFS query | 352.20 | 615.9 |
+
+The `semantic` executable was 2,273,226 bytes and `semantic-serve` was 2,806,775 bytes.
+
 ### Initial baseline
 
 Engine source `082116b`, built with `blood build` on an AMD Ryzen 7 255 running x86-64 Linux 7.3.9 (Blood 0.0.20, Python 3.14.10, GCC 16.2.1 for the timing helper). Each measurement used one warmup and three timed runs. It covers the three workloads that existed then.
@@ -126,7 +151,31 @@ On the same machine, with engine source `eeebf55`, one warmup, and five timed ru
 | 100,000 | Grouped sort | 12,500 | 358.37 | 256.76 |
 | 100,000 | Grouped sort, limit 10 | 10 | 363.47 | 256.71 |
 
-In separate paired runs, adding `LIMIT 10` to the 16-start path still took 70.66 ms and 72.88 MiB: the evaluator builds the intermediate path solutions before applying the limit. Removing `ORDER BY` from the grouped query with `LIMIT 10` changed median time from 354.24 to 349.54 ms, with essentially unchanged peak RSS. On this workload the full sort is a small share of end-to-end cost.
+Removing `ORDER BY` from the grouped query with `LIMIT 10` changed median time from 354.24 to 349.54 ms, with essentially unchanged peak RSS. On this workload the full sort is a small share of end-to-end cost.
+
+### Stopping early
+
+Two more opt-in workloads cover queries that need only some of the rows: the 16-start path with `LIMIT 10`, and an `ASK` that joins two properties.
+
+```sh
+python3 tests/sparql_benchmark.py --sizes 10000 100000 --repeats 5 \
+  --workload property-path-many-starts-limit --workload ask
+```
+
+On the M4 Pro above, before (`08d649f`) and after (`02068e2`) the evaluator learned to stop early:
+
+| Triples | Workload | Time before (ms) | Time after (ms) | Peak RSS before (MiB) | Peak RSS after (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 43,124 | 16 starts, limit 10 | 42.26 | 19.87 | 78.3 | 35.8 |
+| 43,124 | `ASK` | 19.18 | 16.82 | 35.5 | 32.4 |
+| 431,249 | 16 starts, limit 10 | 619.71 | 196.47 | 769.1 | 311.7 |
+| 431,249 | `ASK` | 189.81 | 160.32 | 300.0 | 267.3 |
+
+Most of the remaining time goes to loading and indexing.
+
+## Comparison with other tools
+
+`tests/compare_tools.py` times `semantic` against Oxigraph and Apache Jena. See [Comparison](comparison.md) for the results and how to run it.
 
 ## Real-world datasets
 
