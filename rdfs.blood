@@ -1,0 +1,126 @@
+namespace semantic.rdfs
+
+priv const TYPE: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+priv const SUBCLASS: str = "http://www.w3.org/2000/01/rdf-schema#subClassOf"
+priv const SUBPROPERTY: str = "http://www.w3.org/2000/01/rdf-schema#subPropertyOf"
+priv const DOMAIN: str = "http://www.w3.org/2000/01/rdf-schema#domain"
+priv const RANGE: str = "http://www.w3.org/2000/01/rdf-schema#range"
+
+@derive(Eq, Hash)
+priv struct Key {
+    predicate: str,
+    node: semantic.rdf.Node,
+}
+
+priv struct Index {
+    predicates: Map<str, Vec<u64>>,
+    subjects: Map<Key, Vec<u64>>,
+    objects: Map<Key, Vec<u64>>,
+}
+
+priv fn note(mut index: Index, triple: semantic.rdf.Triple, position: u64) {
+    let predicate = triple.predicate
+    let slot = index.predicates.ensure(predicate.clone(), [])
+    index.predicates.push_at(slot, position)
+    if predicate == SUBCLASS || predicate == SUBPROPERTY || predicate == DOMAIN || predicate == RANGE {
+        let slot = index.subjects.ensure(Key { predicate: predicate.clone(), node: triple.subject.clone() }, [])
+        index.subjects.push_at(slot, position)
+    }
+    if (predicate == SUBCLASS || predicate == SUBPROPERTY || predicate == TYPE) &&
+        triple.object is .Resource(node) {
+        let slot = index.objects.ensure(Key { predicate: predicate.clone(), node: node.clone() }, [])
+        index.objects.push_at(slot, position)
+    }
+}
+
+priv fn emit(mut pending: Vec<semantic.rdf.Triple>, subject: semantic.rdf.Node, predicate: str,
+ object: semantic.rdf.Object) {
+    pending.push(semantic.rdf.Triple { subject: subject.clone(), predicate: predicate.clone(), object: object.clone() })
+}
+
+// The right-hand hierarchy edge can extend a hierarchy or pass membership to a superclass.
+priv fn extend(mut pending: Vec<semantic.rdf.Triple>, index: Index, triples: Vec<semantic.rdf.Triple>,
+ left: semantic.rdf.Triple, hierarchy: str) {
+    let .Resource(middle) = left.object else { return }
+    let key = Key { predicate: hierarchy.clone(), node: middle.clone() }
+    let indices = index.subjects.get_view(key) ?? return
+    for i in indices.view_of() {
+        let right = triples[i]
+        if right.object is .Resource(_) { emit(mut pending, left.subject, left.predicate, right.object) }
+    }
+}
+
+priv fn prepend(mut pending: Vec<semantic.rdf.Triple>, index: Index, triples: Vec<semantic.rdf.Triple>,
+ right: semantic.rdf.Triple, predicate: str) {
+    if !(right.object is .Resource(_)) { return }
+    let key = Key { predicate: predicate.clone(), node: right.subject.clone() }
+    let indices = index.objects.get_view(key) ?? return
+    for i in indices.view_of() { emit(mut pending, triples[i].subject, predicate, right.object) }
+}
+
+priv fn apply_property_axiom(mut pending: Vec<semantic.rdf.Triple>, axiom: semantic.rdf.Triple, fact: semantic.rdf.Triple) {
+    match axiom.predicate {
+        predicate if predicate == SUBPROPERTY => {
+            if axiom.object is .Resource(.Iri(superproperty)) { emit(mut pending, fact.subject, superproperty, fact.object) }
+        },
+        predicate if predicate == DOMAIN => {
+            if axiom.object is .Resource(_) { emit(mut pending, fact.subject, TYPE, axiom.object) }
+        },
+        predicate if predicate == RANGE => {
+            if axiom.object is .Resource(_) && fact.object is .Resource(node) { emit(mut pending, node, TYPE, axiom.object) }
+        },
+        _ => {},
+    }
+}
+
+priv fn derive_facts(mut pending: Vec<semantic.rdf.Triple>, index: Index, triples: Vec<semantic.rdf.Triple>,
+ fact: semantic.rdf.Triple) {
+    match fact.predicate {
+        predicate if predicate == SUBCLASS => {
+            extend(mut pending, index, triples, fact, SUBCLASS)
+            prepend(mut pending, index, triples, fact, SUBCLASS)
+            prepend(mut pending, index, triples, fact, TYPE)
+        },
+        predicate if predicate == SUBPROPERTY => {
+            extend(mut pending, index, triples, fact, SUBPROPERTY)
+            prepend(mut pending, index, triples, fact, SUBPROPERTY)
+        },
+        predicate if predicate == TYPE => extend(mut pending, index, triples, fact, SUBCLASS),
+        _ => {},
+    }
+    // A schema triple can itself be derived; apply it to all earlier assertions of its property.
+    if (fact.predicate == SUBPROPERTY || fact.predicate == DOMAIN || fact.predicate == RANGE) &&
+        fact.subject is .Iri(property) && index.predicates.get_view(property) is .Some(indices) {
+        for i in indices.view_of() { apply_property_axiom(mut pending, fact, triples[i]) }
+    }
+    for predicate in [SUBPROPERTY, DOMAIN, RANGE] {
+        let key = Key { predicate: predicate.clone(), node: .Iri(fact.predicate.clone()) }
+        if index.subjects.get_view(key) is .Some(indices) {
+            for i in indices.view_of() { apply_property_axiom(mut pending, triples[i], fact) }
+        }
+    }
+}
+
+/// Materialize subclass and subproperty transitivity, type and property inheritance,
+/// and domain/range typing over one RDF graph. Only ordinary RDF triples are emitted.
+pub fn materialize(graph: Vec<semantic.rdf.Triple>) -> Vec<semantic.rdf.Triple> {
+    let triples: Vec<semantic.rdf.Triple> = []
+    let seen: Set<semantic.rdf.Triple> = Set.new()
+    for fact in graph {
+        if seen.insert(fact.clone()) { triples.push(fact.clone()) }
+    }
+    let index = Index { predicates: Map.new(), subjects: Map.new(), objects: Map.new() }
+    let pending: Vec<semantic.rdf.Triple> = []
+    let cursor: u64 = 0
+    // Each triple is indexed once. A rule can fire as soon as its last premise is indexed.
+    while cursor < triples.len() {
+        note(mut index, triples[cursor], cursor)
+        derive_facts(mut pending, index, triples, triples[cursor])
+        for fact in pending {
+            if seen.insert(fact.clone()) { triples.push(fact.clone()) }
+        }
+        pending.clear()
+        cursor += 1
+    }
+    move triples
+}
