@@ -65,13 +65,14 @@ priv fn parse_values(mut p: Parser, text: str) -> Values fails { semantic.turtle
     Values { columns: move columns, rows: move rows }
 }
 
-priv fn join_values(left: Vec<Solution>, table: Values, dataset: DatasetIndex) -> Vec<Solution> {
+priv fn join_values(left: Vec<Solution>, table: Values, dataset: DatasetIndex) -> Vec<Solution> needs { std.sys.Clock } {
     if table.rows.is_empty() { return [] }
     let rows: Vec<Solution> = []
     let added: Vec<u64> = []
     for input in left {
         let bindings = input.bindings.clone()
         for row in table.rows {
+            if exhausted(dataset.budget) { return move rows }
             let compatible = for i in 0..table.columns.len() {
                 if row[i] is .Some(value) &&
                     !semantic.matching.bind(.Variable(table.columns[i]), value, mut bindings, mut added) {
@@ -80,7 +81,7 @@ priv fn join_values(left: Vec<Solution>, table: Values, dataset: DatasetIndex) -
             } else {
                 true
             }
-            if compatible { rows.push(solution(dataset, bindings.clone())) }
+            if compatible { push_solution(mut rows, dataset, bindings) }
             semantic.matching.undo(mut bindings, mut added)
         }
     }

@@ -1,0 +1,82 @@
+namespace semantic.sparql
+
+/// Bounds on one evaluation, for queries from untrusted clients. The default has none.
+@derive(Copy)
+pub struct Limits {
+    pub time_ms: Option<u64> = .None,
+    /// Approximate bytes of intermediate results, counted as they are produced.
+    pub memory: Option<u64> = .None,
+}
+
+@derive(Copy, Eq)
+pub enum Limit {
+    Time,
+    Memory,
+}
+
+/// A query was stopped because it passed one of its `Limits`.
+pub struct LimitExceeded {
+    pub limit: Limit,
+}
+
+// Largest single operations under any limit, because they cannot check the clock partway.
+priv const MAX_NUMBER_LENGTH: u64 = 10_000
+priv const MAX_REGEX_WORK: u64 = 100_000_000
+
+// Evaluation functions return early with partial results once the budget has stopped.
+// `answer` then discards those results, so only it reports the failure.
+priv struct Budget {
+    deadline: Option<u64>,
+    memory: Option<u64>,
+    used: std.cell.Cell<u64>,
+    checks: std.cell.Cell<u64>,
+    stopped: std.cell.Cell<Option<Limit>>,
+}
+
+priv fn start_budget(limits: Limits) -> Budget needs { std.sys.Clock } {
+    let deadline: Option<u64> = if limits.time_ms is .Some(ms) {
+        .Some(std.sys.Clock.now() + std.num.min(ms, 1_000_000_000) * 1_000_000)
+    } else {
+        .None
+    }
+    Budget {
+        deadline, memory: limits.memory, used: std.cell.Cell.new(0u64), checks: std.cell.Cell.new(0u64),
+        stopped: std.cell.Cell.new(Option<Limit>.None),
+    }
+}
+
+// Call this in every loop whose length depends on the data.
+priv fn exhausted(budget: Budget) -> bool needs { std.sys.Clock } {
+    if budget.stopped.get().is_some() { return true }
+    let .Some(deadline) = budget.deadline else { return false }
+    let checks = budget.checks.get()
+    budget.checks.set(checks + 1)
+    // Reading the clock costs more than most loop bodies.
+    if checks % 256 != 0 || std.sys.Clock.now() < deadline { return false }
+    budget.stopped.set(.Some(.Time))
+    true
+}
+
+// Counts bytes before they are allocated. Returns false when they do not fit.
+priv fn reserve(budget: Budget, bytes: u64) -> bool {
+    let .Some(memory) = budget.memory else { return true }
+    if budget.stopped.get().is_some() { return false }
+    let used = budget.used.get()
+    if bytes > memory - used {
+        budget.stopped.set(.Some(.Memory))
+        return false
+    }
+    budget.used.set(used + bytes)
+    true
+}
+
+// Stops a single operation that would take too long to interrupt.
+priv fn refuse(budget: Budget, reason: Limit, oversized: bool) -> bool {
+    if !oversized || (budget.deadline.is_none() && budget.memory.is_none()) { return false }
+    if budget.stopped.get().is_none() { budget.stopped.set(.Some(reason)) }
+    true
+}
+
+priv fn reserve_value(budget: Budget, value: Option<semantic.rdf.Object>) -> bool {
+    if value is .Some(.Value(literal)) { reserve(budget, literal.lexical.len()) } else { true }
+}

@@ -1,0 +1,119 @@
+namespace semantic_server
+
+/// Answer SPARQL queries over HTTP from RDF files held in memory.
+@derive(cli.Command)
+@cli.Command(name: "semantic-serve", after_help: "Queries go to /sparql. The data is read once at startup and never changed.\nThe server has no authentication or TLS, so use --host only on a network you trust.")
+pub struct Args {
+    /// Port to listen on; 0 picks a free one
+    @cli.Command(short: "p", default: "3030", value_name: "PORT") port: u16,
+    /// IPv4 address to listen on; 0.0.0.0 accepts other machines
+    @cli.Command(default: "127.0.0.1", value_name: "ADDRESS") host: str,
+    /// Longest time one query may run
+    @cli.Command(default: "30", value_name: "SECONDS") timeout: u64,
+    /// Approximate memory one query may use
+    @cli.Command(default: "512", value_name: "MB") memory: u64,
+    /// Input format, instead of using the file extension
+    @cli.Command(value_name: "FORMAT") from: Option<semantic.format.Format>,
+    /// Base IRI for relative IRIs in the data and queries
+    @cli.Command(value_name: "IRI") base: Option<str>,
+    /// Data files, served together
+    @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
+}
+
+priv const WORKERS: u64 = 4
+// Queries that wait for a worker. More are refused with 503.
+priv const MAX_WAITING: u64 = 64
+
+priv layer Routes: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add_with_plan(.Get, "/sparql", 1, .Worker {})?
+        b.add_with_plan(.Post, "/sparql", 2, .Worker {})?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
+        .Reply(http.Response.text(200, "This is a SPARQL endpoint. Send queries to /sparql, for example:\n\ncurl --data-urlencode 'query=SELECT * { ?s ?p ?o } LIMIT 10' http://HOST/sparql\n"))
+    }
+}
+
+priv layer Queries(store: std.sync.Shared<semantic.store.Store>, limits: semantic.sparql.Limits): http.WorkerHandler
+needs { std.sys.Clock, std.sys.Random } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let request = try {
+            let parameters = req.query()
+            let body = req.body_bytes()
+            semantic_server.protocol.Request {
+                post: req.method() == .Post,
+                parameters: http.text(parameters, 0, parameters.len)?, body: http.text(body, 0, body.len)?,
+                content_type: req.header("content-type") ?? "", accept: req.header("accept") ?? "",
+            }
+        } catch {
+            std.Malformed { .. } => return .Reply(http.Response.text(400, "the request is not valid UTF-8\n")),
+        }
+        let reply = std.sync.Shared.with(store, { opened => semantic_server.protocol.respond(opened, limits, request) })
+        .Reply(
+            http.Response.text(reply.status, reply.body)
+                .with_content_type(reply.content_type)
+                .with_header("Vary", "Accept")
+                .with_header("X-Content-Type-Options", "nosniff"),
+        )
+    }
+}
+
+priv fn serve(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { semantic.Failed } {
+    let address = std.sys.Ipv4Addr.parse(args.host) catch {
+        std.Malformed { .. } => fail semantic.Failed { message: "--host needs an IPv4 address, not '${args.host}'", status: 2 },
+    }
+    let store = std.sync.Shared.new(semantic.store.Store.open(semantic.load_files(args.files, args.from, args.base)?))
+    defer std.sync.Shared.release(move store)
+    let memory = args.memory.saturating_mul(1_000_000)
+    let limits = semantic.sparql.Limits { time_ms: .Some(args.timeout.saturating_mul(1000)), memory: .Some(memory) }
+    let triples = std.sync.Shared.with(store, { opened =>
+        let dataset = opened.document().dataset
+        let total = dataset.default_graph.len()
+        for graph in dataset.named_graphs.values_view() { total += graph.len() }
+        total
+    })
+    try {
+        let pool = http.WorkerPool.new(http.WorkerConfig {
+            workers: std.num.min(WORKERS, http.WorkerPool.max_workers()),
+            offload: http.OffloadOptions { max_in_flight: MAX_WAITING }, max_response_bytes: memory,
+        })?
+        defer pool.release()
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: address.bits(), port: args.port })?
+        defer handle.release()
+        std.sys.Stdio.eprintln("serving $triples triples at http://${args.host}:${handle.port()}/sparql")
+        provide { Queries(store, limits), Routes, http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+            scope {
+                let workers = fork { pool.run() }
+                // Closing the pool lets the workers finish, so join them after it.
+                defer std.tasks.Task.join_ok(move workers)
+                defer pool.close()
+                server.run_on_signals(signals)?
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail semantic.Failed { message: "${args.host}:${args.port}: ${kind.message()}", status: 1 },
+        http.WorkerLimitExceeded { .. } => fail semantic.Failed { message: "too few threads are available", status: 1 },
+        _ => fail semantic.Failed { message: "the server's routes conflict", status: 1 },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        cli.run_as<Args>("semantic-serve", "0.1.0") { args =>
+            try {
+                serve(args)?
+                0
+            } catch {
+                semantic.Failed { message, status } => {
+                    std.sys.Stdio.eprintln(message)
+                    status
+                },
+            }
+        }
+    }
+}

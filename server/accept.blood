@@ -1,0 +1,45 @@
+namespace semantic_server.accept
+
+// The quality of one `type/subtype;q=...` range, in thousandths.
+priv fn quality(range: str) -> u64 {
+    for part in range.split(";") {
+        let field = part.trim().lower()
+        if !field.starts_with("q=") { continue }
+        let value = std.num.parse_f64(field[2..field.len()]) ?? 0.0
+        return if value >= 1.0 { 1000 } else if value > 0.0 { (value * 1000.0).to_u64() } else { 0 }
+    }
+    1000
+}
+
+priv fn accepted(header: str, media_type: str) -> u64 {
+    let slash = media_type.find("/") ?? media_type.len()
+    let any_subtype = "${media_type[0..slash]}/*"
+    let best: u64 = 0
+    let specificity: u64 = 0
+    for range in header.split(",") {
+        let end = range.find(";") ?? range.len()
+        let name = range[0..end].trim().lower()
+        let rank: u64 = if name == media_type { 3 } else if name == any_subtype { 2 } else if name == "*/*" { 1 } else { 0 }
+        // The most specific range decides, so `text/csv;q=0, */*` excludes CSV.
+        if rank > specificity {
+            specificity = rank
+            best = quality(range)
+        }
+    }
+    best
+}
+
+/// The index of the offer an Accept header prefers. Ties go to the earliest offer.
+pub fn choose(header: str, offers: Vec<str>) -> Option<u64> {
+    if header.trim().is_empty() { return .Some(0) }
+    let best: Option<u64> = .None
+    let best_quality: u64 = 0
+    for i in 0..offers.len() {
+        let found = accepted(header, offers[i])
+        if found > best_quality {
+            best = .Some(i)
+            best_quality = found
+        }
+    }
+    best
+}

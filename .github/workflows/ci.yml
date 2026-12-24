@@ -44,7 +44,9 @@ jobs:
           blood test
           blood build semantic.main -o semantic
           ./semantic --help
-          tar -czf semantic-linux-x86_64.tar.gz semantic
+          blood build semantic_server.main -o semantic-serve
+          python3 tests/server_protocol.py --binary ./semantic-serve
+          tar -czf semantic-linux-x86_64.tar.gz semantic semantic-serve
 
       - name: Upload Linux executable
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

@@ -1,0 +1,9 @@
+Package {
+    name: "semantic_server"
+    version: "0.1.0"
+    entry: "semantic_server.main"
+    deps: [
+        Dep { name: "semantic", source: .Path { path: ".." } }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

@@ -8,4 +8,5 @@ __pycache__/
 *.o
 *.obj
 /semantic
+/semantic-serve
 /notes/

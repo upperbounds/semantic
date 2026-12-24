@@ -1,0 +1,66 @@
+namespace semantic.sparql
+
+priv const DATA: str = "@prefix ex: <urn:ex:> .\nex:a ex:p ex:b, ex:c, ex:d . ex:b ex:p ex:a, ex:c . ex:c ex:p ex:a . ex:d ex:p ex:a ."
+
+// Names the limit that stopped a query, or `none`. Each clock reading advances the clock by 1 ms.
+priv fn stopped_by(text: str, limits: Limits) -> str fails { semantic.load.Error } {
+    let store = semantic.store.Store.open(semantic.load.parse(DATA, .Turtle, "")?)
+    let query = store.prepare(text)?
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        try {
+            let _ = store.run_within(query, limits)?
+            "none"
+        } catch {
+            LimitExceeded { limit } => if limit == .Time { "time" } else { "memory" },
+            MissingGraph { .. } => "graph",
+        }
+    }
+}
+
+priv fn doubling(start: str, step: str) -> str {
+    let text = "SELECT ?v40 { BIND($start AS ?v0) "
+    for i in 0..40 {
+        text.push("BIND(${step.replace("?x", "?v$i")} AS ?v${i + 1}) ")
+    }
+    "$text}"
+}
+
+test "a query within its limits answers normally" {
+    let limits = Limits { time_ms: .Some(1000), memory: .Some(1_000_000) }
+    assert stopped_by("SELECT * { ?a ex:p ?b . ?b ex:p ?c }", limits)? == "none"
+    assert stopped_by("ASK { ex:a ex:p+ ex:d }", limits)? == "none"
+}
+
+test "a time limit stops every kind of long evaluation" {
+    let cross = "?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n ?o"
+    let limits = Limits { time_ms: .Some(5) }
+    for text in [
+        "SELECT * { $cross }", "ASK { $cross }", "CONSTRUCT { ?a ex:q ?o } { $cross }", "DESCRIBE ?a { $cross }",
+        "SELECT (COUNT(*) AS ?total) { $cross }",
+        "SELECT * { { ?a ?b ?c } { ?d ?e ?f } { ?g ?h ?i } { ?j ?k ?l } { ?m ?n ?o } }",
+        "SELECT * { ?s ?p ?o FILTER NOT EXISTS { $cross FILTER(?a = ?b) } }",
+        "SELECT * { ?s ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p ?o }",
+    ] {
+        assert stopped_by(text, limits)? == "time"
+    }
+}
+
+test "memory used to test each row is returned" {
+    let limits = Limits { memory: .Some(20_000) }
+    assert stopped_by("SELECT * { ?s ?p ?o FILTER EXISTS { ?a ?b ?c . ?c ?b ?d } }", limits)? == "none"
+    assert stopped_by("SELECT * { ?s ?p ?o . ?a ?b ?c . ?c ?b ?d }", limits)? == "memory"
+}
+
+test "a memory limit stops growth before allocating it" {
+    let limits = Limits { memory: .Some(1_000_000) }
+    for text in [
+        "SELECT * { ?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n ?o }",
+        doubling("\"abcdefgh\"", "CONCAT(?x, ?x)"),
+        doubling("\"abcdefgh\"", "REPLACE(?x, \"(.+)\", \"$$1$$1\")"),
+        doubling("12345678", "?x * ?x"),
+        "SELECT * { ?s ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p/ex:p ?o }",
+    ] {
+        assert stopped_by(text, limits)? == "memory"
+    }
+}

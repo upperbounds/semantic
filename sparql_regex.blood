@@ -249,7 +249,7 @@ priv fn append_capture(mut out: str, digits: str, groups: regex.Captures, input:
     out.push(digits[at..digits.len()])
 }
 
-priv fn replace_matches(input: semantic.rdf.Literal, pattern: regex.Pike, replacement: str, quoted: bool)
+priv fn replace_matches(input: semantic.rdf.Literal, pattern: regex.Pike, replacement: str, quoted: bool, budget: Budget)
 -> Option<semantic.rdf.Object> {
     let work = pattern.work()
     if regex.find_first_bytes(pattern, mut work, "", 0).is_some() { return .None }
@@ -260,6 +260,8 @@ priv fn replace_matches(input: semantic.rdf.Literal, pattern: regex.Pike, replac
         let .Some(groups) = regex.captures_bytes(pattern, mut work, input.lexical, at) else { break }
         let .Some(span) = groups.get(0) else { return .None }
         if span.lo == span.hi { return .None }
+        // A part inserts at most its own text or the whole match.
+        if !reserve(budget, span.hi - at + replacement.len() + parts.len() * (span.hi - span.lo)) { return .None }
         out.push(input.lexical[at..span.lo])
         for part in parts {
             match part {
@@ -274,7 +276,7 @@ priv fn replace_matches(input: semantic.rdf.Literal, pattern: regex.Pike, replac
 }
 
 priv fn evaluate_regex_call(arguments: Vec<Expression>, replace: bool, bindings: Solution,
-dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
+dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Clock, std.sys.Random } {
     let .Some(input) = evaluate_string(arguments[0], bindings, dataset, active) else { return .None }
     let args: Vec<str> = []
     for i in 1..arguments.len() {
@@ -286,9 +288,10 @@ dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs 
     let options = if flag_index < args.len() { regex_options(args[flag_index]) } else { regex_options("") }
     let .Some(options) = options else { return .None }
     let pattern_text = if options.free_spacing && !options.quoted { strip_regex_spacing(args[0]) } else { args[0].clone() }
+    if refuse(dataset.budget, .Time, pattern_text.len().saturating_mul(input.lexical.len()) > MAX_REGEX_WORK) { return .None }
     let .Some(translated) = xpath_pattern(pattern_text, options) else { return .None }
     let pattern = regex.pike_unicode(translated) catch { regex.Refused { .. } => return .None }
-    if replace { return replace_matches(input, pattern, args[1], options.quoted) }
+    if replace { return replace_matches(input, pattern, args[1], options.quoted, dataset.budget) }
     let work = pattern.work()
     .Some(bool_term(regex.find_first_bytes(pattern, mut work, input.lexical, 0).is_some()))
 }

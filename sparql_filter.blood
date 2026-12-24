@@ -653,7 +653,7 @@ priv fn compare_terms(op: Relation, left: semantic.rdf.Object, right: semantic.r
 }
 
 priv fn evaluate_membership(left: Expression, choices: Vec<Expression>, negated: bool,
-bindings: Solution, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
+bindings: Solution, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Clock, std.sys.Random } {
     if choices.is_empty() { return .Some(bool_term(negated)) }
     let .Some(value) = evaluate_expression(left, bindings, dataset, active) else { return .None }
     let had_error = false
@@ -695,7 +695,7 @@ priv fn string_term(lexical: str) -> semantic.rdf.Object {
 }
 
 priv fn evaluate_string(expression: Expression, bindings: Solution, dataset: DatasetIndex,
-active: GraphIndex) -> Option<semantic.rdf.Literal> needs { std.sys.Random } {
+active: GraphIndex) -> Option<semantic.rdf.Literal> needs { std.sys.Clock, std.sys.Random } {
     let value = evaluate_expression(expression, bindings, dataset, active)
     let .Some(.Value(literal)) = value else { return .None }
     if literal.kind is .Language(_) || literal.kind == .Datatype(semantic.rdf.STRING) { return .Some(move literal) }
@@ -703,11 +703,12 @@ active: GraphIndex) -> Option<semantic.rdf.Literal> needs { std.sys.Random } {
 }
 
 priv fn concatenate(arguments: Vec<Expression>, bindings: Solution, dataset: DatasetIndex,
-active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
+active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Clock, std.sys.Random } {
     let lexical = ""
     let kind: semantic.rdf.LiteralKind = .Datatype(semantic.rdf.STRING)
     for i in 0..arguments.len() {
         let .Some(literal) = evaluate_string(arguments[i], bindings, dataset, active) else { return .None }
+        if !reserve(dataset.budget, literal.lexical.len()) { return .None }
         lexical.push(literal.lexical)
         if i == 0 {
             kind = literal.kind.clone()
@@ -728,7 +729,7 @@ priv fn language_match(tag: str, range: str) -> bool {
 
 priv fn evaluate_condition(terms: Vec<Expression>, bindings: Solution, decisive: bool,
 dataset: DatasetIndex, active: GraphIndex)
--> Option<semantic.rdf.Object> needs { std.sys.Random } {
+-> Option<semantic.rdf.Object> needs { std.sys.Clock, std.sys.Random } {
     let error = false
     for term in terms {
         if truth(evaluate_expression(term, bindings, dataset, active)) is .Some(value) {
@@ -741,7 +742,8 @@ dataset: DatasetIndex, active: GraphIndex)
 }
 
 priv fn evaluate_expression(expression: Expression, bindings: Solution, dataset: DatasetIndex, active: GraphIndex)
--> Option<semantic.rdf.Object> needs { std.sys.Random } {
+-> Option<semantic.rdf.Object> needs { std.sys.Clock, std.sys.Random } {
+    if exhausted(dataset.budget) { return .None }
     match expression {
         .Term(slot) => semantic.matching.bound(slot, bindings.bindings),
         .Bound(slot) => .Some(bool_term(bindings.bindings[slot].is_some())),
@@ -867,7 +869,9 @@ priv fn evaluate_expression(expression: Expression, bindings: Solution, dataset:
             }
         },
         .Exists { group, negated } => {
+            let used = dataset.budget.used.get()
             let found = !evaluate_group(dataset, active, group, bindings.bindings, true).is_empty()
+            dataset.budget.used.set(used)
             .Some(bool_term(found != negated))
         },
         .Not(term) => {
@@ -885,6 +889,8 @@ priv fn evaluate_expression(expression: Expression, bindings: Solution, dataset:
             let value = initial.clone()
             for operand in rest {
                 let .Some(.Value(right)) = evaluate_expression(operand.expression, bindings, dataset, active) else { return .None }
+                let length = std.num.max(value.lexical.len(), right.lexical.len())
+                if refuse(dataset.budget, .Memory, length > MAX_NUMBER_LENGTH) { return .None }
                 let .Some(result) = arithmetic(operand.op, value, right) else { return .None }
                 value = move result
             }
@@ -900,7 +906,10 @@ priv fn evaluate_expression(expression: Expression, bindings: Solution, dataset:
 }
 
 priv fn passes(filters: Vec<Expression>, bindings: Solution, dataset: DatasetIndex, active: GraphIndex)
--> bool needs { std.sys.Random } {
+-> bool needs { std.sys.Clock, std.sys.Random } {
+    // Nothing built while testing a row outlives the test.
+    let used = dataset.budget.used.get()
+    defer dataset.budget.used.set(used)
     for filter in filters {
         if truth(evaluate_expression(filter, bindings, dataset, active)) != .Some(true) { return false }
     }

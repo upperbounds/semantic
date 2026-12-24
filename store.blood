@@ -34,6 +34,12 @@ needs { std.sys.Clock, std.sys.Random } fails { semantic.load.Error } {
     }
 }
 
+/// Runs a prepared query from a client that may not be trusted, stopping it at `limits`.
+pub fn Store.run_within(store: Store, query: semantic.sparql.Query, limits: semantic.sparql.Limits) -> semantic.sparql.Answer
+needs { std.sys.Clock, std.sys.Random } fails { semantic.sparql.MissingGraph, semantic.sparql.LimitExceeded } {
+    semantic.sparql.run_within(query, store.document.dataset, store.index, limits)?
+}
+
 /// Parses and runs one query.
 pub fn Store.run(store: Store, text: str) -> semantic.sparql.Answer
 needs { std.sys.Clock, std.sys.Random } fails { semantic.load.Error } {
