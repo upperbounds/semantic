@@ -65,17 +65,27 @@ python3 tests/sparql_benchmark.py
 python3 tests/sparql_benchmark.py --sizes 1000 4000 10000 --repeats 5 --json > benchmark.json
 ```
 
-The runner generates deterministic Turtle datasets at each size and verifies the complete TSV results for three workloads:
+The runner generates deterministic Turtle datasets at each size and verifies the complete output of six default workloads:
 
 - **Selective join:** join two properties for the roughly 1 in 16 resources that match a marker.
 - **Property path:** follow a transitive chain with shortcut edges from one bound starting node.
 - **Grouped sort:** sum values in buckets and sort the totals, with ties broken by bucket IRI.
+- **Parse only:** run `validate` and check the reported triple count. No query index is built, and the report shows 0 rows.
+- **Subject lookup:** list the properties of one resource, so loading and indexing take most of the time.
+- **RDFS query:** use `--rdfs` and a small separate schema to find the roughly 1 in 16 marked resources by an inferred type and property. The triple count excludes the three schema triples and all inferred triples.
 
-Measurements include starting the CLI, parsing the dataset and query, evaluating it, and writing TSV. Dataset generation, result verification, and the default one warmup per workload and size are excluded. The table reports median elapsed time and the largest peak RSS among measured runs; `--json` includes every sample. Use `--binary` to compare builds on the same machine, `--workload` to rerun a single query shape, and `--warmups` to change the warmup count. The runner needs Python 3.9+ and a C compiler (`CC` or `cc`) on Linux or macOS; it uses no network or third-party Python packages.
+Measurements include starting the CLI, parsing the inputs, any inference and query evaluation, and writing the output. Dataset generation, result verification, and the default one warmup per workload and size are excluded. The table reports median elapsed time and the largest peak RSS among measured runs; `--json` includes every sample. Use `--binary` to compare builds on the same machine, `--workload` to rerun a single query shape, and `--warmups` to change the warmup count. The runner needs Python 3.9+ and a C compiler (`CC` or `cc`) on Linux or macOS; it uses no network or third-party Python packages.
+
+The report also gives the size in bytes of the `semantic` executable being measured. Add `--server-binary` to include `semantic-serve`, which is not run:
+
+```sh
+blood build semantic_server.main -o semantic-serve
+python3 tests/sparql_benchmark.py --server-binary ./semantic-serve
+```
 
 ### Initial baseline
 
-Engine source `082116b`, built with `blood build` on an AMD Ryzen 7 255 running x86-64 Linux 7.3.9 (Blood 0.0.20, Python 3.14.10, GCC 16.2.1 for the timing helper). Each measurement used one warmup and three timed runs.
+Engine source `082116b`, built with `blood build` on an AMD Ryzen 7 255 running x86-64 Linux 7.3.9 (Blood 0.0.20, Python 3.14.10, GCC 16.2.1 for the timing helper). Each measurement used one warmup and three timed runs. It covers the three workloads that existed then.
 
 | Resources | Triples | Workload | Median time (ms) | Max peak RSS (MiB) |
 | ---: | ---: | --- | ---: | ---: |
