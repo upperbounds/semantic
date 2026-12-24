@@ -18,11 +18,19 @@ checking the shapes. An optional `--schema FILE` supplies the RDF schema.
 
 This preview supports node and class targets (including implicit class targets),
 property shapes with IRI paths, and `sh:minCount`, `sh:maxCount`, `sh:nodeKind`,
-`sh:class`, and `sh:datatype`. Class checks follow `rdfs:subClassOf` in the
+`sh:class`, `sh:datatype`, and `sh:or`. Class checks follow `rdfs:subClassOf` in the
 data graph. Datatype checks require an exact datatype IRI match, including
 `rdf:langString` for language-tagged literals. They also check lexical forms
 for integers (including bounded integer types), decimals, floats, doubles,
 booleans, and the date, time, and dateTime types supported by the SPARQL
 engine. Other datatype IRIs are matched without lexical interpretation.
-Unsupported features such as complex paths are reported as errors. Named
-graphs are rejected.
+With `sh:or`, each value must conform to at least one alternative shape.
+Only the outer `sh:or` violation is reported when none match. For example,
+a property can accept either a plain string or a language-tagged string:
+
+```turtle
+sh:or ( [ sh:datatype xsd:string ] [ sh:datatype rdf:langString ] )
+```
+
+Malformed lists, recursive shape references, and shape nesting beyond 128
+levels are reported as errors. Complex paths and named graphs are unsupported.
