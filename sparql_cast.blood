@@ -17,10 +17,10 @@ priv fn cast_kind(iri: str) -> Option<CastKind> {
 }
 
 priv fn cast_call(p: Parser, text: str) -> bool {
-    let reader = semantic.turtle.Reader.nested(p.reader)
-    let iri = semantic.turtle.read_iri(mut reader, text) catch { semantic.turtle.ParseError { .. } => return false }
-    semantic.turtle.skip(mut reader, text)
-    semantic.turtle.peek(reader, text) == '(' && cast_kind(iri).is_some()
+    let reader = semantic.internal.reader.Reader.nested(p.reader)
+    let iri = semantic.internal.reader.read_iri(mut reader, text) catch { semantic.syntax.ParseError { .. } => return false }
+    semantic.internal.reader.skip(mut reader, text)
+    semantic.internal.reader.peek(reader, text) == '(' && cast_kind(iri).is_some()
 }
 
 priv fn cast_from_text(text: str, target: CastKind) -> Option<semantic.rdf.Object> {

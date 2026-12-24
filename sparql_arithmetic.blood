@@ -17,10 +17,10 @@ priv enum NumericFunction {
 }
 
 priv fn numeric_function(p: Parser, text: str) -> Option<(NumericFunction, str)> {
-    if semantic.turtle.query_keyword(p.reader, text, "ABS") { return .Some((.Abs, "ABS")) }
-    if semantic.turtle.query_keyword(p.reader, text, "CEIL") { return .Some((.Ceil, "CEIL")) }
-    if semantic.turtle.query_keyword(p.reader, text, "FLOOR") { return .Some((.Floor, "FLOOR")) }
-    if semantic.turtle.query_keyword(p.reader, text, "ROUND") { return .Some((.Round, "ROUND")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "ABS") { return .Some((.Abs, "ABS")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "CEIL") { return .Some((.Ceil, "CEIL")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "FLOOR") { return .Some((.Floor, "FLOOR")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "ROUND") { return .Some((.Round, "ROUND")) }
     .None
 }
 

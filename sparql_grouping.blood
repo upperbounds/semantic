@@ -35,32 +35,32 @@ priv struct Grouping {
 }
 
 priv fn aggregate_call(p: Parser, text: str) -> Option<(AggregateKind, str)> {
-    if semantic.turtle.query_keyword(p.reader, text, "COUNT") { return .Some((.Count, "COUNT")) }
-    if semantic.turtle.query_keyword(p.reader, text, "SUM") { return .Some((.Sum, "SUM")) }
-    if semantic.turtle.query_keyword(p.reader, text, "AVG") { return .Some((.Avg, "AVG")) }
-    if semantic.turtle.query_keyword(p.reader, text, "MIN") { return .Some((.Min, "MIN")) }
-    if semantic.turtle.query_keyword(p.reader, text, "MAX") { return .Some((.Max, "MAX")) }
-    if semantic.turtle.query_keyword(p.reader, text, "GROUP_CONCAT") { return .Some((.GroupConcat, "GROUP_CONCAT")) }
-    if semantic.turtle.query_keyword(p.reader, text, "SAMPLE") { return .Some((.Sample, "SAMPLE")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "COUNT") { return .Some((.Count, "COUNT")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "SUM") { return .Some((.Sum, "SUM")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "AVG") { return .Some((.Avg, "AVG")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "MIN") { return .Some((.Min, "MIN")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "MAX") { return .Some((.Max, "MAX")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "GROUP_CONCAT") { return .Some((.GroupConcat, "GROUP_CONCAT")) }
+    if semantic.internal.reader.query_keyword(p.reader, text, "SAMPLE") { return .Some((.Sample, "SAMPLE")) }
     .None
 }
 
-priv fn concat_separator(mut p: Parser, text: str) -> str fails { semantic.turtle.ParseError } {
+priv fn concat_separator(mut p: Parser, text: str) -> str fails { semantic.syntax.ParseError } {
     if !symbol(mut p, text, ";") { return " " }
     if !take_keyword(mut p, text, "SEPARATOR") || !symbol(mut p, text, "=") {
-        fail semantic.turtle.error(p.reader, text, "expected SEPARATOR = after ';' in GROUP_CONCAT")
+        fail semantic.internal.reader.error(p.reader, text, "expected SEPARATOR = after ';' in GROUP_CONCAT")
     }
-    let separator = semantic.turtle.read_string(mut p.reader, text)?
-    semantic.turtle.skip(mut p.reader, text)
+    let separator = semantic.internal.reader.read_string(mut p.reader, text)?
+    semantic.internal.reader.skip(mut p.reader, text)
     move separator
 }
 
-priv fn count_input(mut p: Parser, text: str) -> Option<Expression> fails { semantic.turtle.ParseError } {
+priv fn count_input(mut p: Parser, text: str) -> Option<Expression> fails { semantic.syntax.ParseError } {
     if symbol(mut p, text, "*") { return .None }
     .Some(aggregate_expression(mut p, text)?)
 }
 
-priv fn aggregate_expression(mut p: Parser, text: str) -> Expression fails { semantic.turtle.ParseError } {
+priv fn aggregate_expression(mut p: Parser, text: str) -> Expression fails { semantic.syntax.ParseError } {
     let allow_aggregate = p.allow_aggregate
     p.allow_aggregate = false
     let argument = expression_or(mut p, text, 0)?
@@ -68,8 +68,8 @@ priv fn aggregate_expression(mut p: Parser, text: str) -> Expression fails { sem
     move argument
 }
 
-priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u64 fails { semantic.turtle.ParseError } {
-    if !symbol(mut p, text, "(") { fail semantic.turtle.error(p.reader, text, "expected '(' after aggregate name") }
+priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u64 fails { semantic.syntax.ParseError } {
+    if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' after aggregate name") }
     let distinct = take_keyword(mut p, text, "DISTINCT")
     let input: AggregateInput = match kind {
         .Count => .Count(count_input(mut p, text)?),
@@ -86,7 +86,7 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
         .Sample => .Sample(aggregate_expression(mut p, text)?),
     }
     if !symbol(mut p, text, ")") {
-        fail semantic.turtle.error(p.reader, text, "expected ')' after aggregate argument")
+        fail semantic.internal.reader.error(p.reader, text, "expected ')' after aggregate argument")
     }
     if input is .Count(.None) {
         for aggregate in p.aggregates {
@@ -101,17 +101,17 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
     slot
 }
 
-priv fn group_keys(mut p: Parser, text: str) -> (Vec<u64>, Vec<Assignment>) fails { semantic.turtle.ParseError } {
+priv fn group_keys(mut p: Parser, text: str) -> (Vec<u64>, Vec<Assignment>) fails { semantic.syntax.ParseError } {
     let keys: Vec<u64> = []
     let assignments: Vec<Assignment> = []
     if !take_keyword(mut p, text, "GROUP") { return (move keys, move assignments) }
     if !take_keyword(mut p, text, "BY") {
-        fail semantic.turtle.error(p.reader, text, "expected BY after GROUP")
+        fail semantic.internal.reader.error(p.reader, text, "expected BY after GROUP")
     }
-    while is_variable(p, text) || semantic.turtle.peek(p.reader, text) == '(' || builtin_call(p, text) {
+    while is_variable(p, text) || semantic.internal.reader.peek(p.reader, text) == '(' || builtin_call(p, text) {
         if is_variable(p, text) {
             keys.push(variable(mut p, text)?.slot)
-            semantic.turtle.skip(mut p.reader, text)
+            semantic.internal.reader.skip(mut p.reader, text)
             continue
         }
         let wrapped = symbol(mut p, text, "(")
@@ -119,15 +119,15 @@ priv fn group_keys(mut p: Parser, text: str) -> (Vec<u64>, Vec<Assignment>) fail
         let alias: Option<u64> = if wrapped && take_keyword(mut p, text, "AS") {
             let target = variable(mut p, text)?
             if p.visible.contains(target.slot) {
-                fail semantic.turtle.error(p.reader, text, "GROUP BY alias ?${target.name} is already in scope")
+                fail semantic.internal.reader.error(p.reader, text, "GROUP BY alias ?${target.name} is already in scope")
             }
-            semantic.turtle.skip(mut p.reader, text)
+            semantic.internal.reader.skip(mut p.reader, text)
             .Some(target.slot)
         } else {
             .None
         }
         if wrapped && !symbol(mut p, text, ")") {
-            fail semantic.turtle.error(p.reader, text, "expected ')' after GROUP BY expression")
+            fail semantic.internal.reader.error(p.reader, text, "expected ')' after GROUP BY expression")
         }
         if alias.is_none() && expression is .Term(.Variable(slot)) {
             keys.push(slot)
@@ -144,21 +144,21 @@ priv fn group_keys(mut p: Parser, text: str) -> (Vec<u64>, Vec<Assignment>) fail
         keys.push(target)
         assignments.push(Assignment { expression: move expression, target })
     }
-    if keys.is_empty() { fail semantic.turtle.error(p.reader, text, "GROUP BY expects at least one variable or expression") }
+    if keys.is_empty() { fail semantic.internal.reader.error(p.reader, text, "GROUP BY expects at least one variable or expression") }
     (move keys, move assignments)
 }
 
 priv fn having_condition(p: Parser, text: str) -> bool {
-    semantic.turtle.peek(p.reader, text) == '(' ||
+    semantic.internal.reader.peek(p.reader, text) == '(' ||
         builtin_call(p, text) ||
         aggregate_call(p, text).is_some()
 }
 
-priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semantic.turtle.ParseError } {
+priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semantic.syntax.ParseError } {
     let conditions: Vec<Expression> = []
     if !take_keyword(mut p, text, "HAVING") { return move conditions }
     if !having_condition(p, text) {
-        fail semantic.turtle.error(p.reader, text, "HAVING expects a parenthesized expression or supported function call")
+        fail semantic.internal.reader.error(p.reader, text, "HAVING expects a parenthesized expression or supported function call")
     }
     p.allow_aggregate = true
     while having_condition(p, text) { conditions.push(expression_primary(mut p, text, 0)?) }

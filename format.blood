@@ -11,6 +11,7 @@ pub enum Format {
     @cli.Value(name: "ntriples", alias: "nt n-triples") NTriples,
 }
 
+/// The name that `--from` and `--to` accept.
 pub fn Format.name(format: Format) -> str {
     match format {
         .Turtle => "turtle",
@@ -27,6 +28,7 @@ pub fn Format.has_base(format: Format) -> bool {
     format != .NQuads && format != .NTriples
 }
 
+/// Whether documents in this syntax can contain named graphs.
 pub fn Format.has_named_graphs(format: Format) -> bool {
     format == .Trig || format == .JsonLd || format == .NQuads
 }

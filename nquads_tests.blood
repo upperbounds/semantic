@@ -24,7 +24,7 @@ test "N-Quads rejects a literal or relative IRI as a graph name" {
         let accepted = try {
             let _ = parse(input)?
             true
-        } catch { semantic.ntriples.ParseError { .. } => false }
+        } catch { semantic.syntax.ParseError { .. } => false }
         assert !accepted
     }
 }

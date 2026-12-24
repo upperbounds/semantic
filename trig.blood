@@ -1,7 +1,7 @@
 namespace semantic.trig
 
 /// Parses RDF 1.1 TriG. Error columns count bytes.
-pub fn parse(text: str, base: str) -> semantic.rdf.Dataset fails { semantic.turtle.ParseError } {
+pub fn parse(text: str, base: str) -> semantic.rdf.Dataset fails { semantic.syntax.ParseError } {
     semantic.turtle.parse_dataset(text, base)?
 }
 

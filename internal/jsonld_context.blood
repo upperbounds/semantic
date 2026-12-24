@@ -1,4 +1,6 @@
-namespace semantic.jsonld_context
+// Internal: this namespace can change without notice.
+// JSON-LD context processing.
+namespace semantic.internal.jsonld_context
 
 pub struct Definition {
     pub id: str,

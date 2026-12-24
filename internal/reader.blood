@@ -1,0 +1,531 @@
+// Internal: this namespace can change without notice.
+// The tokenizer shared by the Turtle, TriG, N3, and SPARQL parsers.
+namespace semantic.internal.reader
+
+priv const XSD: str = semantic.rdf.XSD
+
+/// Lexical state shared by the Turtle, TriG and N3 readers.
+pub struct Reader {
+    pub at: u64,
+    base: str,
+    prefixes: Map<str, str>,
+    labels: Map<str, str>,
+    next_blank: u64,
+    implicit_namespace: bool,
+    // A relative IRI was resolved against the caller's base rather than a declared one.
+    used_default_base: bool,
+    declared_base: bool,
+}
+
+pub fn Reader.new(base: str, text: str) -> Reader fails { semantic.syntax.ParseError } {
+    let reader = Reader {
+        at: 0, base: base.clone(), prefixes: Map.new(), labels: Map.new(), next_blank: 0, implicit_namespace: false,
+        used_default_base: false, declared_base: false,
+    }
+    if !base.is_empty() && !semantic.iri.is_absolute(base) {
+        fail error(reader, text, "base IRI must be absolute")
+    }
+    move reader
+}
+
+pub fn Reader.n3(base: str, text: str) -> Reader fails { semantic.syntax.ParseError } {
+    let reader = Reader.new(base, text)?
+    reader.implicit_namespace = true
+    move reader
+}
+
+/// Declares prefixes the document can use or redefine.
+pub fn Reader.with_prefixes(move p: Reader, prefixes: Map<str, str>) -> Reader {
+    p.prefixes = prefixes.clone()
+    move p
+}
+
+pub fn Reader.prefixes(p: Reader) -> Map<str, str> {
+    p.prefixes.clone()
+}
+
+/// Whether a relative IRI depended on the base supplied by the caller.
+pub fn Reader.used_default_base(p: Reader) -> bool {
+    p.used_default_base
+}
+
+pub fn Reader.base_iri(p: Reader) -> str {
+    p.base.clone()
+}
+
+pub fn Reader.nested(p: Reader) -> Reader {
+    Reader {
+        at: p.at, base: p.base.clone(), prefixes: p.prefixes.clone(), labels: Map.new(),
+        next_blank: p.next_blank, implicit_namespace: p.implicit_namespace,
+        used_default_base: p.used_default_base, declared_base: p.declared_base,
+    }
+}
+
+pub fn Reader.resume(mut p: Reader, nested: Reader) {
+    p.at = nested.at
+    p.next_blank = nested.next_blank
+    p.used_default_base = nested.used_default_base
+}
+
+pub fn error(p: Reader, text: str, message: str) -> semantic.syntax.ParseError {
+    let line: u64 = 1
+    let column: u64 = 1
+    let last_cr = false
+    for i in 0..std.num.min(p.at, text.len()) {
+        let b = text.byte(i)
+        if b == '\r' || b == '\n' {
+            if b == '\r' || !last_cr { line += 1 }
+            column = 1
+        } else {
+            column += 1
+        }
+        last_cr = b == '\r'
+    }
+    semantic.syntax.ParseError { line, column, message: message.clone() }
+}
+
+priv fn byte_at(text: str, at: u64) -> u8 {
+    if at < text.len() { text.byte(at) } else { 0 }
+}
+
+pub fn peek(p: Reader, text: str) -> u8 { byte_at(text, p.at) }
+
+pub fn starts(p: Reader, text: str, prefix: str) -> bool {
+    let end = p.at + prefix.len()
+    end <= text.len() && text.is_char_boundary(end) && text[p.at..end] == prefix
+}
+
+pub fn consume(mut p: Reader, text: str, b: u8) -> bool {
+    if p.at == text.len() || peek(p, text) != b { return false }
+    p.at += 1
+    true
+}
+
+pub fn expect(mut p: Reader, text: str, b: u8, message: str) fails { semantic.syntax.ParseError } {
+    if !consume(mut p, text, b) { fail error(p, text, message) }
+}
+
+priv fn space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+pub fn skip(mut p: Reader, text: str) {
+    while p.at < text.len() {
+        let b = peek(p, text)
+        if space(b) {
+            p.at += 1
+        } else if b == '#' {
+            while p.at < text.len() && peek(p, text) != '\n' && peek(p, text) != '\r' { p.at += 1 }
+        } else {
+            break
+        }
+    }
+}
+
+priv fn alpha(c: u32) -> bool { c >= 65 && c <= 90 || c >= 97 && c <= 122 }
+
+pub fn digit(c: u32) -> bool { c >= 48 && c <= 57 }
+
+priv fn hex(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - 48).to_u32()) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 55).to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 87).to_u32()) }
+    .None
+}
+
+priv fn escape(mut p: Reader, text: str, iri: bool) -> str fails { semantic.syntax.ParseError } {
+    p.at += 1
+    if p.at == text.len() { fail error(p, text, "unterminated escape") }
+    let b = peek(p, text)
+    p.at += 1
+    if b == 'u' || b == 'U' {
+        let length: u64 = if b == 'u' { 4 } else { 8 }
+        let cp: u32 = 0
+        for i in 0..length {
+            let .Some(d) = hex(peek(p, text)) else { fail error(p, text, "expected a hexadecimal digit") }
+            cp = cp * 16 + d
+            p.at += 1
+        }
+        if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+            fail error(p, text, "escape is not a Unicode scalar")
+        }
+        if iri && semantic.iri.forbidden(cp) { fail error(p, text, "invalid IRI character") }
+        return std.text.from_scalar(cp)
+    }
+    if iri { fail error(p, text, "expected a Unicode escape in IRI") }
+    match b {
+        't' => "\t",
+        'b' => std.text.from_scalar(8),
+        'n' => "\n",
+        'r' => "\r",
+        'f' => std.text.from_scalar(12),
+        '"' => "\"",
+        '\'' => "'",
+        '\\' => "\\",
+        _ => fail error(p, text, "invalid string escape"),
+    }
+}
+
+priv fn read_delimited(mut p: Reader, text: str, ending: str, iri: bool) -> str fails { semantic.syntax.ParseError } {
+    let value = ""
+    let start = p.at
+    while p.at < text.len() {
+        if starts(p, text, ending) {
+            value.push(text[start..p.at])
+            p.at += ending.len()
+            return move value
+        }
+        let b = peek(p, text)
+        if b == '\\' {
+            value.push(text[start..p.at])
+            value.push(escape(mut p, text, iri)?)
+            start = p.at
+        } else {
+            if iri && semantic.iri.forbidden(b.to_u32()) { fail error(p, text, "invalid IRI character") }
+            if !iri && ending.len() == 1 && (b == '\n' || b == '\r') {
+                fail error(p, text, "newline in short string")
+            }
+            p.at += std.text.decode_char(text, p.at).len
+        }
+    }
+    fail error(p, text, "unterminated IRI or string")
+}
+
+priv fn read_iri_ref(mut p: Reader, text: str) -> str fails { semantic.syntax.ParseError } {
+    expect(mut p, text, '<', "expected '<'")?
+    let reference = read_delimited(mut p, text, ">", true)?
+    if semantic.iri.is_absolute(reference) { return move reference }
+    if p.base.is_empty() { fail error(p, text, "relative IRI requires a base IRI") }
+    if !p.declared_base { p.used_default_base = true }
+    semantic.iri.resolve(p.base, reference)
+}
+
+/// Checks the IRIREF token without requiring a base IRI or consuming input.
+pub fn iri_ref_ahead(p: Reader, text: str) -> bool {
+    if peek(p, text) != '<' || p.at + 1 == text.len() || text.byte(p.at + 1) <= ' ' { return false }
+    let reader = Reader.nested(p)
+    reader.at += 1
+    let _ = read_delimited(mut reader, text, ">", true) catch { semantic.syntax.ParseError { .. } => return false }
+    true
+}
+
+// Turtle's PN_CHARS_BASE is defined by ranges rather than Unicode letter categories.
+pub fn name_base(c: u32) -> bool {
+    alpha(c) || (c >= 0xC0 && c <= 0xD6) || (c >= 0xD8 && c <= 0xF6) ||
+        (c >= 0xF8 && c <= 0x2FF) || (c >= 0x370 && c <= 0x37D) ||
+        (c >= 0x37F && c <= 0x1FFF) || (c >= 0x200C && c <= 0x200D) ||
+        (c >= 0x2070 && c <= 0x218F) || (c >= 0x2C00 && c <= 0x2FEF) ||
+        (c >= 0x3001 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFDCF) ||
+        (c >= 0xFDF0 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0xEFFFF)
+}
+
+pub fn name_tail(c: u32) -> bool {
+    name_base(c) || digit(c) || c == 95 || c == 45 || c == 0xB7 ||
+        (c >= 0x300 && c <= 0x36F) || (c >= 0x203F && c <= 0x2040)
+}
+
+pub fn prefix_end(text: str, start: u64) -> u64 {
+    if start == text.len() { return start }
+    let first = std.text.decode_char(text, start)
+    if !name_base(first.c) { return start }
+    let end = start + first.len
+    let at = end
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if name_tail(d.c) {
+            at += d.len
+            end = at
+        } else if d.c == 46 {
+            at += 1
+        } else {
+            break
+        }
+    }
+    end
+}
+
+priv fn local_escape(b: u8) -> bool {
+    for c in "_~.-!$&'()*+,;=/?#@%".chars() {
+        if b.to_u32() == c { return true }
+    }
+    false
+}
+
+priv fn read_local(mut p: Reader, text: str) -> str fails { semantic.syntax.ParseError } {
+    let start = p.at
+    let end = start
+    let segment = start
+    let value = ""
+    while p.at < text.len() {
+        let d = std.text.decode_char(text, p.at)
+        if d.c == 92 {
+            let b = byte_at(text, p.at + 1)
+            if !local_escape(b) { fail error(p, text, "invalid prefixed-name escape") }
+            value.push(text[segment..p.at])
+            value.push(std.text.from_scalar(b.to_u32()))
+            p.at += 2
+            segment = p.at
+            end = p.at
+        } else if d.c == 37 {
+            if hex(byte_at(text, p.at + 1)).is_none() || hex(byte_at(text, p.at + 2)).is_none() {
+                fail error(p, text, "expected two hexadecimal digits after '%'")
+            }
+            p.at += 3
+            end = p.at
+        } else if d.c == 58 || name_base(d.c) || digit(d.c) || d.c == 95 ||
+            (p.at > start && name_tail(d.c)) {
+            p.at += d.len
+            end = p.at
+        } else if p.at > start && d.c == 46 {
+            p.at += 1
+        } else {
+            break
+        }
+    }
+    p.at = end
+    value.push(text[segment..end])
+    move value
+}
+
+priv fn read_prefix(mut p: Reader, text: str) -> str fails { semantic.syntax.ParseError } {
+    let start = p.at
+    let end = prefix_end(text, start)
+    p.at = end
+    expect(mut p, text, ':', "expected a prefixed name")?
+    text[start..end].clone()
+}
+
+pub fn read_iri(mut p: Reader, text: str) -> str fails { semantic.syntax.ParseError } {
+    if peek(p, text) == '<' { return read_iri_ref(mut p, text)? }
+    let prefix = read_prefix(mut p, text)?
+    let expansion = if p.prefixes.lookup(prefix) is .Some(value) {
+        move value
+    } else if prefix.is_empty() && p.implicit_namespace && !p.base.is_empty() {
+        semantic.iri.resolve(p.base, "#")
+    } else {
+        fail error(p, text, "undefined prefix '$prefix'")
+    }
+    let local = read_local(mut p, text)?
+    "$expansion$local"
+}
+
+pub fn fresh_label(mut p: Reader) -> str {
+    let label = "b${p.next_blank}"
+    p.next_blank += 1
+    move label
+}
+
+pub fn read_blank(mut p: Reader, text: str) -> semantic.rdf.Node fails { semantic.syntax.ParseError } {
+    p.at += 2
+    let start = p.at
+    if start == text.len() { fail error(p, text, "expected a blank node label") }
+    let first = std.text.decode_char(text, start)
+    if !(name_base(first.c) || digit(first.c) || first.c == 95) {
+        fail error(p, text, "expected a blank node label")
+    }
+    let end = start + first.len
+    p.at = end
+    while p.at < text.len() {
+        let d = std.text.decode_char(text, p.at)
+        if name_tail(d.c) {
+            p.at += d.len
+            end = p.at
+        } else if d.c == 46 {
+            p.at += 1
+        } else {
+            break
+        }
+    }
+    p.at = end
+    let label = text[start..end]
+    if p.labels.lookup(label) is .Some(value) { return .Blank(move value) }
+    let value = fresh_label(mut p)
+    p.labels.insert(label.clone(), value.clone())
+    .Blank(move value)
+}
+
+/// Reads an N3 quick variable with the Turtle name character classes.
+pub fn read_variable(mut p: Reader, text: str) -> str fails { semantic.syntax.ParseError } {
+    expect(mut p, text, '?', "expected '?' before a variable")?
+    let start = p.at
+    if p.at == text.len() { fail error(p, text, "expected a variable name") }
+    let first = std.text.decode_char(text, p.at)
+    if !name_base(first.c) && first.c != 95 { fail error(p, text, "expected a variable name") }
+    p.at += first.len
+    while p.at < text.len() {
+        let d = std.text.decode_char(text, p.at)
+        if !name_tail(d.c) { break }
+        p.at += d.len
+    }
+    text[start..p.at].clone()
+}
+
+/// Whether the UTF-8 character at `at` can start a SPARQL variable name.
+pub fn query_variable_start(text: str, at: u64) -> bool {
+    if at >= text.len() { return false }
+    let c = std.text.decode_char(text, at).c
+    name_base(c) || digit(c) || c == 95
+}
+
+/// Reads the SPARQL VARNAME production (either '?' or '$').
+pub fn read_query_variable(mut p: Reader, text: str) -> str fails { semantic.syntax.ParseError } {
+    if !consume(mut p, text, '?') { expect(mut p, text, '$', "expected a query variable")? }
+    let start = p.at
+    if !query_variable_start(text, start) {
+        fail error(p, text, "expected a query variable name")
+    }
+    let first = std.text.decode_char(text, start)
+    p.at += first.len
+    while p.at < text.len() {
+        let d = std.text.decode_char(text, p.at)
+        if !name_tail(d.c) || d.c == 45 { break }
+        p.at += d.len
+    }
+    text[start..p.at].clone()
+}
+
+priv fn digits(text: str, start: u64) -> u64 {
+    let at = start
+    while digit(byte_at(text, at).to_u32()) { at += 1 }
+    at
+}
+
+priv fn read_numeric(mut p: Reader, text: str) -> semantic.rdf.Literal fails { semantic.syntax.ParseError } {
+    let start = p.at
+    let unsigned = if peek(p, text) == '+' || peek(p, text) == '-' { start + 1 } else { start }
+    let whole_end = digits(text, unsigned)
+    let fraction = byte_at(text, whole_end) == '.'
+    let fraction_end = if fraction { digits(text, whole_end + 1) } else { whole_end }
+    let decimal = fraction && fraction_end > whole_end + 1
+    let end = if decimal { fraction_end } else { whole_end }
+    let datatype = if decimal { "decimal" } else { "integer" }
+    let e = byte_at(text, fraction_end)
+    if (e == 'e' || e == 'E') && (whole_end > unsigned || decimal) {
+        let exponent = fraction_end + 1
+        let sign = byte_at(text, exponent)
+        let exponent_start = if sign == '+' || sign == '-' { exponent + 1 } else { exponent }
+        end = digits(text, exponent_start)
+        if end == exponent_start { fail error(p, text, "expected exponent digits") }
+        datatype = "double"
+    }
+    if end == unsigned { fail error(p, text, "expected a number") }
+    p.at = end
+    typed(text[start..end].clone(), "$XSD$datatype")
+}
+
+/// Whether a numeric term can use shorthand without changing its RDF datatype or lexical form.
+pub fn numeric_shorthand(lexical: str, datatype: str) -> bool {
+    if datatype != "${XSD}integer" && datatype != "${XSD}decimal" && datatype != "${XSD}double" { return false }
+    try {
+        let reader = Reader.new("", lexical)?
+        let value = read_numeric(mut reader, lexical)?
+        reader.at == lexical.len() && value.kind is .Datatype(id) && id == datatype
+    } catch { semantic.syntax.ParseError { .. } => false }
+}
+
+priv fn typed(lexical: str, datatype: str) -> semantic.rdf.Literal {
+    semantic.rdf.Literal { lexical: lexical.clone(), kind: .Datatype(datatype.clone()) }
+}
+
+priv fn read_language(mut p: Reader, text: str) -> str fails { semantic.syntax.ParseError } {
+    p.at += 1
+    let start = p.at
+    while alpha(peek(p, text).to_u32()) { p.at += 1 }
+    if p.at == start { fail error(p, text, "expected a language tag") }
+    while consume(mut p, text, '-') {
+        let subtag = p.at
+        while alpha(peek(p, text).to_u32()) || digit(peek(p, text).to_u32()) { p.at += 1 }
+        if p.at == subtag { fail error(p, text, "expected a language subtag") }
+    }
+    text[start..p.at].lower()
+}
+
+/// Reads a quoted string without a datatype or language suffix.
+pub fn read_string(mut p: Reader, text: str) -> str fails { semantic.syntax.ParseError } {
+    let next = peek(p, text)
+    if next != '"' && next != '\'' { fail error(p, text, "expected a quoted string") }
+    let quote = if next == '"' { "\"" } else { "'" }
+    let long = "$quote$quote$quote"
+    let end = if starts(p, text, long) { long.clone() } else { quote.clone() }
+    p.at += end.len()
+    read_delimited(mut p, text, end, false)?
+}
+
+priv fn read_literal(mut p: Reader, text: str) -> semantic.rdf.Literal fails { semantic.syntax.ParseError } {
+    let lexical = read_string(mut p, text)?
+    skip(mut p, text)
+    if peek(p, text) == '@' {
+        return semantic.rdf.Literal { lexical: move lexical, kind: .Language(read_language(mut p, text)?) }
+    }
+    if starts(p, text, "^^") {
+        p.at += 2
+        skip(mut p, text)
+        return typed(lexical, read_iri(mut p, text)?)
+    }
+    typed(lexical, semantic.rdf.STRING)
+}
+
+pub fn keyword(p: Reader, text: str, word: str) -> bool {
+    starts(p, text, word) && keyword_boundary(p, text, word.len())
+}
+
+pub fn query_keyword(p: Reader, text: str, upper: str) -> bool {
+    let end = p.at + upper.len()
+    end <= text.len() && text.is_char_boundary(end) &&
+        text[p.at..end].upper() == upper && keyword_boundary(p, text, upper.len())
+}
+
+priv fn keyword_boundary(p: Reader, text: str, width: u64) -> bool {
+    let end = p.at + width
+    if end == text.len() { return true }
+    let next = std.text.decode_char(text, end).c
+    next != 58 && !name_tail(next) && byte_at(text, prefix_end(text, p.at)) != ':'
+}
+
+pub fn literal(mut p: Reader, text: str) -> Option<semantic.rdf.Literal> fails { semantic.syntax.ParseError } {
+    let b = peek(p, text)
+    if b == '"' || b == '\'' { return .Some(read_literal(mut p, text)?) }
+    if digit(b.to_u32()) || b == '.' || b == '+' || b == '-' { return .Some(read_numeric(mut p, text)?) }
+    if keyword(p, text, "true") {
+        p.at += 4
+        return .Some(typed("true", "${XSD}boolean"))
+    }
+    if keyword(p, text, "false") {
+        p.at += 5
+        return .Some(typed("false", "${XSD}boolean"))
+    }
+    .None
+}
+
+pub fn directive(mut p: Reader, text: str, adjacent_tokens: bool) -> bool fails { semantic.syntax.ParseError } {
+    let old = peek(p, text) == '@'
+    let start = if old { p.at + 1 } else { p.at }
+    let length: u64 = 0
+    let prefix = false
+    let after_prefix = byte_at(text, start + 6)
+    if start + 6 < text.len() && text.is_char_boundary(start + 6) &&
+        (space(after_prefix) || (adjacent_tokens && (after_prefix == '#' || (old && after_prefix == ':')))) {
+        let token = text[start..start + 6]
+        prefix = if old { token == "prefix" } else { token.lower() == "prefix" }
+        if prefix { length = 6 }
+    }
+    let after_base = byte_at(text, start + 4)
+    if length == 0 && start + 4 < text.len() && text.is_char_boundary(start + 4) &&
+        (space(after_base) || (adjacent_tokens && (after_base == '<' || after_base == '#'))) {
+        let token = text[start..start + 4]
+        if (old && token == "base") || (!old && token.lower() == "base") { length = 4 }
+    }
+    if length == 0 { return false }
+    p.at = start + length
+    skip(mut p, text)
+    if prefix {
+        let name = read_prefix(mut p, text)?
+        skip(mut p, text)
+        let iri = read_iri_ref(mut p, text)?
+        p.prefixes.insert(move name, move iri)
+    } else {
+        p.base = read_iri_ref(mut p, text)?
+        p.declared_base = true
+    }
+    skip(mut p, text)
+    if old { expect(mut p, text, '.', "expected '.' after directive")? }
+    true
+}

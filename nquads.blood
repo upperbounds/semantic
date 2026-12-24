@@ -1,11 +1,12 @@
 namespace semantic.nquads
 
+/// N-Quads has no way to write a named graph without triples.
 pub struct EmptyNamedGraph {
     pub name: semantic.rdf.Node,
 }
 
 /// Parses an RDF 1.1 dataset, preserving graph names and document-wide blank nodes.
-pub fn parse(text: str) -> semantic.rdf.Dataset fails { semantic.ntriples.ParseError } {
+pub fn parse(text: str) -> semantic.rdf.Dataset fails { semantic.syntax.ParseError } {
     let dataset = semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() }
     let reader = semantic.ntriples.LineReader.new(true)
     while reader.next(text)? is .Some(quad) {

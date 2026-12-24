@@ -15,9 +15,9 @@ test "N-Triples reports line and byte column across line endings" {
     let input = "# comment\r\n\r<urn:s> <urn:p> \"text\""
     let error = try {
         let _ = parse(input)?
-        ParseError { line: 0, column: 0, message: "" }
+        semantic.syntax.ParseError { line: 0, column: 0, message: "" }
     } catch {
-        ParseError { line, column, message } => ParseError { line, column, message },
+        semantic.syntax.ParseError { line, column, message } => semantic.syntax.ParseError { line, column, message },
     }
     assert error.line == 3
     assert error.column == 23
@@ -39,7 +39,7 @@ test "N-Triples rejects invalid constructs" {
         let accepted = try {
             let _ = parse(input)?
             true
-        } catch { ParseError { .. } => false }
+        } catch { semantic.syntax.ParseError { .. } => false }
         assert !accepted
     }
 }

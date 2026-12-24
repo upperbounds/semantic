@@ -168,7 +168,7 @@ mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.s
         return
     }
     let .Triple(slots) = steps[at] else { return }
-    let candidates: Option<view Vec<u64>> = if semantic.matching.bound(slots[1], bindings) is .Some(predicate) {
+    let candidates: Option<view Vec<u64>> = if semantic.internal.matching.bound(slots[1], bindings) is .Some(predicate) {
         let .Resource(.Iri(iri)) = predicate else { return }
         let .Some(indices) = index.predicates.get_view_str(iri) else { return }
         .Some(indices)
@@ -176,14 +176,14 @@ mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.s
         .None
     }
     let count = if candidates is .Some(indices) { indices.len() } else { index.triples.len() }
-    if !index.outgoing.is_empty() && semantic.matching.bound(slots[0], bindings) is .Some(subject) {
+    if !index.outgoing.is_empty() && semantic.internal.matching.bound(slots[0], bindings) is .Some(subject) {
         let .Some(indices) = index.outgoing.get_view(subject) else { return }
         if indices.len() < count {
             candidates = .Some(indices)
             count = indices.len()
         }
     }
-    if !index.incoming.is_empty() && semantic.matching.bound(slots[2], bindings) is .Some(object) {
+    if !index.incoming.is_empty() && semantic.internal.matching.bound(slots[2], bindings) is .Some(object) {
         let .Some(indices) = index.incoming.get_view(object) else { return }
         if indices.len() < count {
             candidates = .Some(indices)
@@ -195,10 +195,10 @@ mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.s
     for i in 0..count {
         if exhausted(dataset.budget) { return }
         let triple = if candidates is .Some(indices) { indices[i] } else { i }
-        if semantic.matching.triple(slots, index.triples[triple], mut bindings, mut added) {
+        if semantic.internal.matching.triple(slots, index.triples[triple], mut bindings, mut added) {
             match_basic(mut rows, dataset, index, steps, mut bindings, at + 1, end)
         }
-        semantic.matching.undo(mut bindings, mut added)
+        semantic.internal.matching.undo(mut bindings, mut added)
     }
 }
 
@@ -257,7 +257,7 @@ priv fn is_visible(dataset: DatasetIndex, name: semantic.rdf.Node) -> bool {
     if dataset.visible is .Some(names) { names.contains(name) } else { true }
 }
 
-priv fn named_rows(dataset: DatasetIndex, name: semantic.matching.Slot, group: Group, empty: Vec<Option<semantic.rdf.Object>>)
+priv fn named_rows(dataset: DatasetIndex, name: semantic.internal.matching.Slot, group: Group, empty: Vec<Option<semantic.rdf.Object>>)
 -> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
     if name is .Constant(.Resource(node)) {
         if !is_visible(dataset, node) { return [] }
@@ -272,7 +272,7 @@ priv fn named_rows(dataset: DatasetIndex, name: semantic.matching.Slot, group: G
             let solutions = evaluate_group(dataset, index, group, empty, true)
             for row in solutions {
                 let bindings = row.bindings.clone()
-                if semantic.matching.bind(name, .Resource(node.clone()), mut bindings, mut added) {
+                if semantic.internal.matching.bind(name, .Resource(node.clone()), mut bindings, mut added) {
                     push_solution(mut rows, dataset, bindings)
                 }
                 added.clear()
@@ -398,7 +398,7 @@ priv fn select(query: Query, index: DatasetIndex) -> Result needs { std.sys.Cloc
 
 priv fn write_tsv_value(mut out: str, value: semantic.rdf.Object) {
     if value is .Value(literal) && literal.kind is .Datatype(datatype) &&
-        semantic.turtle.numeric_shorthand(literal.lexical, datatype) {
+        semantic.internal.reader.numeric_shorthand(literal.lexical, datatype) {
         out.push(literal.lexical)
     } else {
         semantic.ntriples.write_object(mut out, value)

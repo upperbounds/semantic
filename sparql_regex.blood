@@ -1,11 +1,11 @@
 namespace semantic.sparql
 
-priv fn parse_regex_call(mut p: Parser, text: str, depth: u64, replace: bool) -> Expression fails { semantic.turtle.ParseError } {
+priv fn parse_regex_call(mut p: Parser, text: str, depth: u64, replace: bool) -> Expression fails { semantic.syntax.ParseError } {
     let name = if replace { "REPLACE" } else { "REGEX" }
     let required: u64 = if replace { 3 } else { 2 }
     let arguments = expression_list(mut p, text, depth, name)?
     if arguments.len() < required || arguments.len() > required + 1 {
-        fail semantic.turtle.error(p.reader, text, "$name expects $required arguments and optional flags")
+        fail semantic.internal.reader.error(p.reader, text, "$name expects $required arguments and optional flags")
     }
     .RegexCall { arguments: move arguments, replace }
 }

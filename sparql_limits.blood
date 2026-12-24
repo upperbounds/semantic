@@ -8,6 +8,7 @@ pub struct Limits {
     pub memory: Option<u64> = .None,
 }
 
+/// Which of the `Limits` stopped a query.
 @derive(Copy, Eq)
 pub enum Limit {
     Time,

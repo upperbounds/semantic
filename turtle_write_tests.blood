@@ -1,6 +1,6 @@
 namespace semantic.turtle
 
-priv fn rewritten(text: str) -> str fails { ParseError } {
+priv fn rewritten(text: str) -> str fails { semantic.syntax.ParseError } {
     let document = parse_document(text, "", true)?
     let output = write_dataset(document.dataset, document.prefixes)
     let again = parse_dataset(output, "")?

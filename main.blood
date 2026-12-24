@@ -1,5 +1,6 @@
 namespace semantic
 
+/// Output formats of `semantic query`.
 @derive(cli.Value, Copy, Eq)
 pub enum QueryFormat {
     Table,
@@ -9,12 +10,14 @@ pub enum QueryFormat {
     Xml,
 }
 
+/// Output formats of `semantic inspect`.
 @derive(cli.Value, Copy, Eq)
 pub enum InspectFormat {
     Text,
     Json,
 }
 
+/// Output formats of SHACL reports.
 @derive(cli.Value, Copy, Eq)
 pub enum ValidationFormat {
     Text,
@@ -231,7 +234,7 @@ priv fn read_n3(path: str, base: Option<str>) -> semantic.n3.Source needs { std.
     let text = read_text(path)?
     let document_base = if base is .Some(iri) { iri.clone() } else { file_base(path)? }
     semantic.n3.parse_source(text, document_base) catch {
-        semantic.turtle.ParseError { line, column, message } =>
+        semantic.syntax.ParseError { line, column, message } =>
             fail failed("${source_name(path)}:$line:$column: $message"),
     }
 }
@@ -422,7 +425,7 @@ priv fn parse_query(source: QuerySource, data: Combined) -> semantic.sparql.Quer
     // Query text has no location of its own, so its relative IRIs follow the data's base.
     let base = if source.base.is_empty() { data.document.base.clone() } else { source.base.clone() }
     semantic.sparql.parse_with_prefixes(source.text, base, prefixes) catch {
-        semantic.turtle.ParseError { line, column, message } => {
+        semantic.syntax.ParseError { line, column, message } => {
             let hint = ""
             for name in data.conflicts {
                 if message == "undefined prefix '$name'" {
@@ -554,6 +557,7 @@ priv fn run_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
     }
 }
 
+/// Runs the `semantic` command.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     run_command()
 }

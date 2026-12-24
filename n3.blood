@@ -1,5 +1,6 @@
 namespace semantic.n3
 
+/// An N3 term, including those that RDF cannot represent.
 @derive(Eq)
 pub enum Term {
     Resource(semantic.rdf.Node),
@@ -9,23 +10,28 @@ pub enum Term {
     Formula(Vec<Statement>),
 }
 
+/// A triple, or a term that stands alone as a statement.
 @derive(Eq)
 pub enum Statement {
     Triple { subject: Term, predicate: Term, object: Term },
     Standalone(Term),
 }
 
+/// A parsed N3 document. `to_rdf` converts it when it uses only RDF features.
 @derive(Eq)
 pub struct Document {
     pub statements: Vec<Statement>,
 }
 
+/// Why an N3 document has no RDF equivalent.
 pub struct NotRdf {
     pub message: str,
 }
 
-priv const RDF: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+priv const RDF: str = semantic.rdf.RDF
+/// The predicate that `=>` abbreviates.
 pub const IMPLIES: str = "http://www.w3.org/2000/10/swap/log#implies"
+/// The predicate that `<=` abbreviates.
 pub const IMPLIED_BY: str = "http://www.w3.org/2000/10/swap/log#impliedBy"
 priv const SAME_AS: str = "http://www.w3.org/2002/07/owl#sameAs"
 
@@ -39,11 +45,11 @@ priv fn add(mut statements: Vec<Statement>, subject: Term, predicate: Term, move
     }
 }
 
-priv fn term(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str, depth: u64)
--> Term fails { semantic.turtle.ParseError } {
-    if depth > 256 { fail semantic.turtle.error(reader, text, "N3 nesting exceeds 256 levels") }
-    if reader.at == text.len() { fail semantic.turtle.error(reader, text, "expected an N3 term") }
-    let next = semantic.turtle.peek(reader, text)
+priv fn term(mut reader: semantic.internal.reader.Reader, mut statements: Vec<Statement>, text: str, depth: u64)
+-> Term fails { semantic.syntax.ParseError } {
+    if depth > 256 { fail semantic.internal.reader.error(reader, text, "N3 nesting exceeds 256 levels") }
+    if reader.at == text.len() { fail semantic.internal.reader.error(reader, text, "expected an N3 term") }
+    let next = semantic.internal.reader.peek(reader, text)
     if next == '{' {
         reader.at += 1
         let nested = reader.nested()
@@ -55,52 +61,52 @@ priv fn term(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>,
     if next == '(' {
         reader.at += 1
         let items: Vec<Term> = []
-        semantic.turtle.skip(mut reader, text)
-        while !semantic.turtle.consume(mut reader, text, ')') {
+        semantic.internal.reader.skip(mut reader, text)
+        while !semantic.internal.reader.consume(mut reader, text, ')') {
             items.push(expression(mut reader, mut statements, text, depth + 1)?)
-            semantic.turtle.skip(mut reader, text)
+            semantic.internal.reader.skip(mut reader, text)
         }
         return .Collection(move items)
     }
     if next == '[' {
         reader.at += 1
-        semantic.turtle.skip(mut reader, text)
-        let subject: Term = if semantic.turtle.keyword(reader, text, "id") {
+        semantic.internal.reader.skip(mut reader, text)
+        let subject: Term = if semantic.internal.reader.keyword(reader, text, "id") {
             reader.at += 2
-            semantic.turtle.skip(mut reader, text)
-            iri(semantic.turtle.read_iri(mut reader, text)?)
+            semantic.internal.reader.skip(mut reader, text)
+            iri(semantic.internal.reader.read_iri(mut reader, text)?)
         } else {
-            .Resource(.Blank(semantic.turtle.fresh_label(mut reader)))
+            .Resource(.Blank(semantic.internal.reader.fresh_label(mut reader)))
         }
-        semantic.turtle.skip(mut reader, text)
-        if !semantic.turtle.consume(mut reader, text, ']') {
+        semantic.internal.reader.skip(mut reader, text)
+        if !semantic.internal.reader.consume(mut reader, text, ']') {
             properties(mut reader, mut statements, text, subject, depth + 1)?
-            semantic.turtle.expect(mut reader, text, ']', "expected ']' after N3 property list")?
+            semantic.internal.reader.expect(mut reader, text, ']', "expected ']' after N3 property list")?
         }
         return move subject
     }
-    if next == '?' { return .Variable(semantic.turtle.read_variable(mut reader, text)?) }
-    if semantic.turtle.starts(reader, text, "_:") {
-        return .Resource(semantic.turtle.read_blank(mut reader, text)?)
+    if next == '?' { return .Variable(semantic.internal.reader.read_variable(mut reader, text)?) }
+    if semantic.internal.reader.starts(reader, text, "_:") {
+        return .Resource(semantic.internal.reader.read_blank(mut reader, text)?)
     }
-    if semantic.turtle.literal(mut reader, text)? is .Some(value) { return .Literal(move value) }
-    if next == '@' { fail semantic.turtle.error(reader, text, "unsupported N3 directive or keyword") }
-    iri(semantic.turtle.read_iri(mut reader, text)?)
+    if semantic.internal.reader.literal(mut reader, text)? is .Some(value) { return .Literal(move value) }
+    if next == '@' { fail semantic.internal.reader.error(reader, text, "unsupported N3 directive or keyword") }
+    iri(semantic.internal.reader.read_iri(mut reader, text)?)
 }
 
-priv fn expression(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str, depth: u64)
--> Term fails { semantic.turtle.ParseError } {
+priv fn expression(mut reader: semantic.internal.reader.Reader, mut statements: Vec<Statement>, text: str, depth: u64)
+-> Term fails { semantic.syntax.ParseError } {
     let value = term(mut reader, mut statements, text, depth)?
-    semantic.turtle.skip(mut reader, text)
-    while semantic.turtle.peek(reader, text) == '!' || semantic.turtle.peek(reader, text) == '^' {
-        let reverse = semantic.turtle.peek(reader, text) == '^'
+    semantic.internal.reader.skip(mut reader, text)
+    while semantic.internal.reader.peek(reader, text) == '!' || semantic.internal.reader.peek(reader, text) == '^' {
+        let reverse = semantic.internal.reader.peek(reader, text) == '^'
         reader.at += 1
-        semantic.turtle.skip(mut reader, text)
+        semantic.internal.reader.skip(mut reader, text)
         let predicate = term(mut reader, mut statements, text, depth)?
-        let next = Term.Resource(.Blank(semantic.turtle.fresh_label(mut reader)))
+        let next = Term.Resource(.Blank(semantic.internal.reader.fresh_label(mut reader)))
         add(mut statements, value, predicate, next.clone(), reverse)
         value = move next
-        semantic.turtle.skip(mut reader, text)
+        semantic.internal.reader.skip(mut reader, text)
     }
     move value
 }
@@ -111,7 +117,7 @@ priv struct Verb {
 }
 
 // IRIREF takes precedence over a symbolic verb beginning with '<'.
-priv fn angle_iri(reader: semantic.turtle.Reader, text: str) -> bool {
+priv fn angle_iri(reader: semantic.internal.reader.Reader, text: str) -> bool {
     for i in reader.at + 1..text.len() {
         let b = text.byte(i)
         if b == '>' { return true }
@@ -122,81 +128,81 @@ priv fn angle_iri(reader: semantic.turtle.Reader, text: str) -> bool {
     false
 }
 
-priv fn verb(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str, depth: u64)
--> Verb fails { semantic.turtle.ParseError } {
-    if semantic.turtle.keyword(reader, text, "a") {
+priv fn verb(mut reader: semantic.internal.reader.Reader, mut statements: Vec<Statement>, text: str, depth: u64)
+-> Verb fails { semantic.syntax.ParseError } {
+    if semantic.internal.reader.keyword(reader, text, "a") {
         reader.at += 1
         return Verb { predicate: iri("${RDF}type"), reverse: false }
     }
-    if semantic.turtle.consume(mut reader, text, '=') {
-        let predicate = if semantic.turtle.consume(mut reader, text, '>') { IMPLIES } else { SAME_AS }
+    if semantic.internal.reader.consume(mut reader, text, '=') {
+        let predicate = if semantic.internal.reader.consume(mut reader, text, '>') { IMPLIES } else { SAME_AS }
         return Verb { predicate: iri(predicate), reverse: false }
     }
-    if semantic.turtle.starts(reader, text, "<=") && !angle_iri(reader, text) {
+    if semantic.internal.reader.starts(reader, text, "<=") && !angle_iri(reader, text) {
         reader.at += 2
         return Verb { predicate: iri(IMPLIED_BY), reverse: false }
     }
-    let needs_of = semantic.turtle.keyword(reader, text, "is")
-    let reverse = needs_of || (semantic.turtle.starts(reader, text, "<-") && !angle_iri(reader, text))
+    let needs_of = semantic.internal.reader.keyword(reader, text, "is")
+    let reverse = needs_of || (semantic.internal.reader.starts(reader, text, "<-") && !angle_iri(reader, text))
     if reverse {
         reader.at += 2
-    } else if semantic.turtle.keyword(reader, text, "has") {
+    } else if semantic.internal.reader.keyword(reader, text, "has") {
         reader.at += 3
     }
-    semantic.turtle.skip(mut reader, text)
+    semantic.internal.reader.skip(mut reader, text)
     let predicate = expression(mut reader, mut statements, text, depth)?
     if needs_of {
-        if !semantic.turtle.keyword(reader, text, "of") {
-            fail semantic.turtle.error(reader, text, "expected 'of' after inverse predicate")
+        if !semantic.internal.reader.keyword(reader, text, "of") {
+            fail semantic.internal.reader.error(reader, text, "expected 'of' after inverse predicate")
         }
         reader.at += 2
     }
     Verb { predicate: move predicate, reverse }
 }
 
-priv fn properties(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str,
-subject: Term, depth: u64) fails { semantic.turtle.ParseError } {
+priv fn properties(mut reader: semantic.internal.reader.Reader, mut statements: Vec<Statement>, text: str,
+subject: Term, depth: u64) fails { semantic.syntax.ParseError } {
     while true {
         let relation = verb(mut reader, mut statements, text, depth)?
         while true {
-            semantic.turtle.skip(mut reader, text)
+            semantic.internal.reader.skip(mut reader, text)
             let object = expression(mut reader, mut statements, text, depth)?
             add(mut statements, subject, relation.predicate, move object, relation.reverse)
-            if !semantic.turtle.consume(mut reader, text, ',') { break }
+            if !semantic.internal.reader.consume(mut reader, text, ',') { break }
         }
-        if !semantic.turtle.consume(mut reader, text, ';') { break }
-        semantic.turtle.skip(mut reader, text)
-        while semantic.turtle.consume(mut reader, text, ';') { semantic.turtle.skip(mut reader, text) }
-        let next = semantic.turtle.peek(reader, text)
+        if !semantic.internal.reader.consume(mut reader, text, ';') { break }
+        semantic.internal.reader.skip(mut reader, text)
+        while semantic.internal.reader.consume(mut reader, text, ';') { semantic.internal.reader.skip(mut reader, text) }
+        let next = semantic.internal.reader.peek(reader, text)
         if next == ']' || next == '}' || next == '.' { break }
     }
 }
 
-priv fn body(mut reader: semantic.turtle.Reader, mut statements: Vec<Statement>, text: str,
-depth: u64, quoted: bool) fails { semantic.turtle.ParseError } {
-    semantic.turtle.skip(mut reader, text)
+priv fn body(mut reader: semantic.internal.reader.Reader, mut statements: Vec<Statement>, text: str,
+depth: u64, quoted: bool) fails { semantic.syntax.ParseError } {
+    semantic.internal.reader.skip(mut reader, text)
     while reader.at < text.len() {
-        if quoted && semantic.turtle.consume(mut reader, text, '}') { return }
-        if !semantic.turtle.directive(mut reader, text, true)? {
+        if quoted && semantic.internal.reader.consume(mut reader, text, '}') { return }
+        if !semantic.internal.reader.directive(mut reader, text, true)? {
             let before = statements.len()
             let subject = expression(mut reader, mut statements, text, depth)?
-            let next = semantic.turtle.peek(reader, text)
+            let next = semantic.internal.reader.peek(reader, text)
             if next == '.' || (quoted && next == '}') {
                 if statements.len() == before { statements.push(.Standalone(move subject)) }
             } else {
                 properties(mut reader, mut statements, text, subject, depth)?
             }
-            if !(quoted && semantic.turtle.peek(reader, text) == '}') {
-                semantic.turtle.expect(mut reader, text, '.', "expected '.' after N3 statement")?
+            if !(quoted && semantic.internal.reader.peek(reader, text) == '}') {
+                semantic.internal.reader.expect(mut reader, text, '.', "expected '.' after N3 statement")?
             }
         }
-        semantic.turtle.skip(mut reader, text)
+        semantic.internal.reader.skip(mut reader, text)
     }
-    if quoted { fail semantic.turtle.error(reader, text, "unterminated N3 formula; expected '}'") }
+    if quoted { fail semantic.internal.reader.error(reader, text, "unterminated N3 formula; expected '}'") }
 }
 
 /// Parses the N3 graph syntax, including quoted formulas and quick variables.
-pub fn parse(text: str, base: str) -> Document fails { semantic.turtle.ParseError } {
+pub fn parse(text: str, base: str) -> Document fails { semantic.syntax.ParseError } {
     let source = parse_source(text, base)?
     move source.document
 }
@@ -209,14 +215,14 @@ pub struct Source {
 }
 
 /// Parses N3 and keeps its top-level prefixes and base.
-pub fn parse_source(text: str, base: str) -> Source fails { semantic.turtle.ParseError } {
-    let reader = semantic.turtle.Reader.n3(base, text)?
+pub fn parse_source(text: str, base: str) -> Source fails { semantic.syntax.ParseError } {
+    let reader = semantic.internal.reader.Reader.n3(base, text)?
     let statements: Vec<Statement> = []
     body(mut reader, mut statements, text, 0, false)?
     Source { document: Document { statements: move statements }, prefixes: reader.prefixes(), base: reader.base_iri() }
 }
 
-priv fn write_term(mut names: semantic.turtle.Names, mut out: str, value: Term, indent: u64) {
+priv fn write_term(mut names: semantic.internal.names.Names, mut out: str, value: Term, indent: u64) {
     match value {
         .Resource(node) => names.write_node(mut out, node),
         .Literal(literal) => names.write_literal(mut out, literal),
@@ -249,7 +255,7 @@ priv fn continues(statements: Vec<Statement>, index: u64) -> bool {
     !(subject is .Formula(_)) && subject == previous
 }
 
-priv fn write_statements(mut names: semantic.turtle.Names, mut out: str, statements: Vec<Statement>, indent: u64) {
+priv fn write_statements(mut names: semantic.internal.names.Names, mut out: str, statements: Vec<Statement>, indent: u64) {
     for i in 0..statements.len() {
         let continued = continues(statements, i)
         for _ in 0..indent { out.push("    ") }
@@ -282,13 +288,13 @@ pub fn serialize(document: Document) -> str {
 
 /// Writes N3 with IRIs shortened by `prefixes`.
 pub fn write(document: Document, prefixes: Map<str, str>) -> str {
-    let names = semantic.turtle.Names.new(prefixes)
+    let names = semantic.internal.names.Names.new(prefixes)
     let body = write_body(mut names, document)
     "${names.header()}$body"
 }
 
 /// Writes the statements alone, for callers that add their own prefix header.
-pub fn write_body(mut names: semantic.turtle.Names, document: Document) -> str {
+pub fn write_body(mut names: semantic.internal.names.Names, document: Document) -> str {
     let out = ""
     write_statements(mut names, mut out, document.statements, 0)
     move out

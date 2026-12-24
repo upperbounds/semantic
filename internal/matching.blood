@@ -1,4 +1,6 @@
-namespace semantic.matching
+// Internal: this namespace can change without notice.
+// Triple pattern matching shared by SPARQL and the N3 reasoner.
+namespace semantic.internal.matching
 
 pub enum Slot {
     Constant(semantic.rdf.Object),
