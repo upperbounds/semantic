@@ -1,0 +1,5 @@
+SELECT ?name ?age WHERE {
+  ?person foaf:name ?name .
+  OPTIONAL { ?person foaf:age ?age }
+}
+ORDER BY ?name

@@ -1,0 +1,96 @@
+# Development
+
+Run these commands from the repository root.
+
+## Tests
+
+```sh
+blood test
+blood check
+blood lint
+```
+
+Run the pinned W3C suites against a built executable:
+
+```sh
+python3 tests/n3_conformance.py --binary ./semantic
+python3 tests/jsonld_conformance.py --binary ./semantic
+python3 tests/sparql_conformance.py --binary ./semantic
+```
+
+Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout at the required revision. The N3 and JSON-LD runners accept `--jobs N`. The SPARQL runner requires RDFLib 7.6 or later and accepts `--compare-rdflib` to also compare RDFLib's evaluator against the W3C results. These runners cover selected fixtures; see `tests/jsonld_cases.json` and `tests/sparql_cases.json`.
+
+## SPARQL benchmark
+
+```sh
+blood build semantic.main -o semantic
+python3 tests/sparql_benchmark.py
+python3 tests/sparql_benchmark.py --sizes 1000 4000 10000 --repeats 5 --json > benchmark.json
+```
+
+The runner generates deterministic Turtle datasets at each size and verifies the complete TSV results for three workloads:
+
+- **Selective join:** join two properties for the roughly 1 in 16 resources that match a marker.
+- **Property path:** follow a transitive chain with shortcut edges from one bound starting node.
+- **Grouped sort:** sum values in buckets and sort the totals, with ties broken by bucket IRI.
+
+Measurements include starting the CLI, parsing the dataset and query, evaluating it, and writing TSV. Dataset generation, result verification, and the default one warmup per workload and size are excluded. The table reports median elapsed time and the largest peak RSS among measured runs; `--json` includes every sample. Use `--binary` to compare builds on the same machine, `--workload` to rerun a single query shape, and `--warmups` to change the warmup count. The runner needs Python 3.9+ and a C compiler (`CC` or `cc`) on Linux or macOS; it uses no network or third-party Python packages.
+
+### Initial baseline
+
+Engine source `082116b`, built with `blood build` on an AMD Ryzen 7 255 running x86-64 Linux 7.3.9 (Blood 0.0.20, Python 3.14.10, GCC 16.2.1 for the timing helper). Each measurement used one warmup and three timed runs.
+
+| Resources | Triples | Workload | Median time (ms) | Max peak RSS (MiB) |
+| ---: | ---: | --- | ---: | ---: |
+| 1,000 | 4,312 | Selective join | 4.12 | 6.48 |
+| 1,000 | 4,312 | Property path | 5.65 | 6.87 |
+| 1,000 | 4,312 | Grouped sort | 4.35 | 6.44 |
+| 4,000 | 17,249 | Selective join | 25.49 | 17.73 |
+| 4,000 | 17,249 | Property path | 16.92 | 20.80 |
+| 4,000 | 17,249 | Grouped sort | 16.25 | 21.54 |
+| 10,000 | 43,124 | Selective join | 112.79 | 44.95 |
+| 10,000 | 43,124 | Property path | 39.08 | 46.92 |
+| 10,000 | 43,124 | Grouped sort | 35.17 | 44.88 |
+
+The selective join had the largest increase in elapsed time across these sizes. These measurements are a reference for comparison on the same machine, rather than pass/fail thresholds.
+
+### More path starts and small result pages
+
+These opt-in workloads compare the original queries with a path seeded by up to 16 bound starting nodes and the same grouped sort with `LIMIT 10`:
+
+```sh
+python3 tests/sparql_benchmark.py --sizes 1000 4000 10000 --repeats 5 \
+  --workload property-path --workload property-path-many-starts
+python3 tests/sparql_benchmark.py --sizes 10000 50000 100000 --repeats 5 \
+  --workload grouped-sort --workload grouped-sort-limit
+```
+
+On the same machine, with engine source `eeebf55`, one warmup, and five timed runs:
+
+| Resources | Workload | Rows | Median time (ms) | Max peak RSS (MiB) |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | Property path | 9,999 | 39.38 | 49.19 |
+| 10,000 | Property path, 16 starts | 159,864 | 109.44 | 137.13 |
+| 100,000 | Grouped sort | 12,500 | 358.37 | 256.76 |
+| 100,000 | Grouped sort, limit 10 | 10 | 363.47 | 256.71 |
+
+In separate paired runs, adding `LIMIT 10` to the 16-start path still took 70.66 ms and 72.88 MiB: the evaluator builds the intermediate path solutions before applying the limit. Removing `ORDER BY` from the grouped query with `LIMIT 10` changed median time from 354.24 to 349.54 ms, with essentially unchanged peak RSS. On this workload the full sort is a small share of end-to-end cost.
+
+## Real-world datasets
+
+`tests/realworld_conformance.py` checks public datasets whose publishers release the same data in several serializations: Schema.org, Wikidata entities, and W3C namespace documents. It parses every file, then compares each one with the first file in its dataset, so the publisher's other formats serve as the expected output.
+
+```sh
+python3 tests/realworld_conformance.py --binary ./semantic
+python3 tests/realworld_conformance.py --binary ./semantic --offline --only wikidata-Q42
+```
+
+`tests/realworld_datasets.json` pins each download to a URL and SHA-256. Files are cached in `~/.cache/semantic/realworld` (or `--cache DIR`). If a hash no longer matches, the upstream file has changed, and its pin needs reviewing.
+
+The runner also checks two pinned SPARQL queries: the ancestors of `schema:Person` in Schema.org and the five most frequent predicates on Wikidata's Douglas Adams entity (`Q42`). Each query runs directly on the publisher's N-Triples, Turtle, and JSON-LD, and must match the same expected SPARQL JSON, including row order and datatypes. Schema.org's N-Quads file still participates in the conversion check; it puts the vocabulary in a named graph rather than the default graph used by the query.
+
+Each dataset entry can adjust the comparison for known publisher differences:
+
+- `graph`: the file holds the dataset's triples in this one named graph. Schema.org's N-Quads release does this.
+- `double_digits`: compare `xsd:double` values rounded to this many significant digits. Wikidata's Turtle and N-Triples write coordinates with 14 digits, but its JSON-LD writes full precision.
+- `known_mismatch`: files that genuinely differ from the reference, with a reason. The run fails if such a file starts to match, so the entry can be removed.
