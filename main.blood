@@ -95,15 +95,19 @@ pub enum Args {
         @cli.Command(positional: true) left: str,
         @cli.Command(positional: true) right: str,
     },
-    /// Derive new facts from N3 rules
+    /// Derive facts from N3 rules or materialize an RDF graph with RDFS
     Infer {
-        /// Report the rules and premises behind each fact
+        /// Report the rules and premises behind each N3 fact
         explain: bool,
+        /// Materialize an RDF graph using the supported RDFS rules; write Turtle
+        rdfs: bool,
+        /// Local RDF schema to merge with the data in RDFS mode
+        @cli.Command(value_name: "FILE") schema: Option<str>,
         /// Input format, needed for standard input
         @cli.Command(value_name: "FORMAT") from: Option<semantic.format.Format>,
         /// Base IRI for relative IRIs
         @cli.Command(value_name: "IRI") base: Option<str>,
-        /// N3 file with facts and rules
+        /// Input file
         @cli.Command(positional: true, value_name: "FILE") file: str,
     },
 }
@@ -352,6 +356,31 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     write_text(output)?
 }
 
+priv fn infer_rdfs(path: str, schema: Option<str>, from: Option<semantic.format.Format>, base: Option<str>)
+ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let format = input_format(path, from)?
+    check_base(path, format, base)?
+    let data = load(path, from, base)?
+    if !data.dataset.named_graphs.is_empty() {
+        fail failed("${source_name(path)}: RDFS inference requires a single RDF graph; named graphs are not supported")
+    }
+    let prefixes = data.prefixes.clone()
+    let graph = if schema is .Some(file) {
+        let vocabulary = load(file, .None, .None)?
+        if !vocabulary.dataset.named_graphs.is_empty() {
+            fail failed("$file: RDFS inference requires a single schema graph; named graphs are not supported")
+        }
+        let merger = semantic.merge.Merger.new()
+        merger.append_default_graph(data.dataset.default_graph)
+        merger.append_default_graph(vocabulary.dataset.default_graph)
+        semantic.load.merge_prefixes(mut prefixes, vocabulary.prefixes)
+        semantic.merge.Merger.finish(move merger).default_graph
+    } else {
+        data.dataset.default_graph.clone()
+    }
+    write_text(semantic.turtle.write(semantic.rdfs.materialize(graph), prefixes))?
+}
+
 priv struct QuerySource {
     name: str,
     text: str,
@@ -492,8 +521,14 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             validate(files, from, base)?
         },
         .Compare { from, left, right } => compare(left, right, from)?,
-        .Infer { explain, from, base, file } => {
-            infer(file, explain, from, base)?
+        .Infer { explain, rdfs, schema, from, base, file } => {
+            if rdfs {
+                if explain { fail misused("infer --explain is only supported for N3 rules") }
+                infer_rdfs(file, schema, from, base)?
+            } else {
+                if schema.is_some() { fail misused("infer --schema requires --rdfs") }
+                infer(file, explain, from, base)?
+            }
             0
         },
     }

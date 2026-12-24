@@ -89,7 +89,7 @@ $ ./semantic infer examples/rules.n3
 | `merge FILE... --to FORMAT` | Combine files, keeping their blank nodes apart |
 | `validate FILE...` | Check that files parse, or validate an RDF graph with `--shapes FILE` |
 | `compare LEFT RIGHT` | Test whether two datasets are equal, ignoring blank node labels |
-| `infer FILE.n3` | Derive new facts from N3 rules; `--explain` shows how |
+| `infer FILE` | Derive new facts from N3 rules, or materialize an RDF graph with `--rdfs` |
 
 Run `./semantic COMMAND --help` for every option. The [SPARQL reference](docs/sparql.md) covers supported query features and result formats.
 
@@ -153,6 +153,24 @@ errors. Named graphs are rejected.
 
 It does not evaluate N3 built-ins, nested or backward rules, collections, quoted facts, or fresh blank nodes in conclusions.
 
+## RDFS inference
+
+```sh
+./semantic infer examples/people.ttl --rdfs --schema examples/people-schema.ttl > people-inferred.ttl
+./semantic validate people-inferred.ttl --shapes examples/people-shapes.ttl
+```
+
+`--rdfs` writes one Turtle graph with both asserted and inferred triples.
+`--schema` optionally adds a separate RDF file, preserving the two files'
+blank-node scopes. In this example, the range of `foaf:knows` makes Carol a
+`foaf:Person`, so SHACL reports her missing `foaf:age`.
+
+This mode supports subclass and subproperty transitivity, type and property
+inheritance, and domain and range typing. It implements a subset of RDFS for
+resource-valued schema declarations. It does not add axiomatic triples.
+Range typing applies only to resource objects, since RDF literals cannot be
+subjects. Inputs with named graphs are rejected.
+
 ## Library
 
 The command line is a thin layer over modules you can call from Blood. To query data, load it into a `Store`, which indexes it once and can then answer any number of queries:
@@ -200,6 +218,7 @@ They reject relative or malformed IRIs, blank node labels, and language tags. `L
 | `turtle.blood`, `turtle_write.blood`, `trig.blood` | Turtle and TriG parsing and readable output |
 | `jsonld.blood`, `jsonld_context.blood` | JSON-LD expansion, contexts, and expanded output |
 | `n3.blood`, `reasoner.blood` | N3 documents, forward inference, and explanations |
+| `rdfs.blood` | RDFS materialization |
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
 | `inspect.blood` | Dataset summaries |
 | `shacl.blood` | SHACL validation and RDF reports |

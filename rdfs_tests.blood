@@ -1,0 +1,44 @@
+namespace semantic.rdfs
+
+test "RDFS reaches a fixed point over inherited properties, inferred schema and types" {
+    let data = semantic.turtle.parse("""
+        @prefix ex: <urn:rdfs-test:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:a ex:p _:b, "literal" .
+        ex:p rdfs:subPropertyOf ex:q .
+        ex:q rdfs:subPropertyOf ex:r .
+        ex:r ex:domainAlias ex:Child ; rdfs:range ex:Child .
+        ex:domainAlias rdfs:subPropertyOf rdfs:domain .
+        ex:Child rdfs:subClassOf ex:Intermediate .
+        ex:Intermediate rdfs:subClassOf ex:Person .
+        """, "")?
+    let expected = semantic.turtle.parse("""
+        @prefix ex: <urn:rdfs-test:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:a ex:q _:b, "literal" ; ex:r _:b, "literal" ;
+            a ex:Child, ex:Intermediate, ex:Person .
+        _:b a ex:Child, ex:Intermediate, ex:Person .
+        ex:p rdfs:subPropertyOf ex:r .
+        ex:r rdfs:domain ex:Child .
+        ex:Child rdfs:subClassOf ex:Person .
+        """, "")?
+    let closure = materialize(data)
+    assert closure.len() == data.len() + expected.len()
+    for triple in expected { assert closure.contains(triple) }
+    assert materialize(closure) == closure
+}
+
+test "RDFS cycles terminate and duplicate assertions do not multiply results" {
+    let data = semantic.turtle.parse("""
+        @prefix ex: <urn:rdfs-test:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:A rdfs:subClassOf ex:B, ex:B .
+        ex:B rdfs:subClassOf ex:A .
+        ex:q rdfs:subPropertyOf ex:p .
+        ex:p rdfs:subPropertyOf ex:q .
+        ex:a a ex:A ; ex:p ex:b .
+        """, "")?
+    let closure = materialize(data)
+    assert closure.len() == 12
+    assert materialize(closure) == closure
+}
