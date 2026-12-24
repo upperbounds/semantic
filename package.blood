@@ -1,6 +1,6 @@
 Package {
     name: "semantic"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "semantic.main"
     deps: [Dep { name: "regex", source: .Blood }]
 }

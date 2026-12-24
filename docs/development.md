@@ -15,8 +15,8 @@ GitHub Actions checks, tests, and builds with Blood 0.0.22 on Linux x86-64 and A
 
    ```sh
    git fetch origin
-   git tag v0.2.0 origin/main
-   git push origin v0.2.0
+   git tag v0.3.0 origin/main
+   git push origin v0.3.0
    ```
 
 3. The **Release** workflow checks that the versions match the tag, runs CI, and creates a draft release with the Linux and macOS archives and their checksums.
