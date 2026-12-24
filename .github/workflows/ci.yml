@@ -62,6 +62,39 @@ jobs:
           blood build semantic_server.main -o semantic-serve
           python3 tests/server_protocol.py --binary ./semantic-serve
 
+      - name: Install RDFLib
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check \
+            --only-binary :all: --require-hashes -r tests/requirements.txt
+
+      # Linux only: both platforms build the same engine source.
+      - name: Run the N3, JSON-LD, and SPARQL suites
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          suites=(n3 jsonld sparql)
+          pids=()
+          for suite in "${suites[@]}"; do
+            "$RUNNER_TEMP/venv/bin/python" "tests/${suite}_conformance.py" --binary ./semantic \
+              > "$RUNNER_TEMP/$suite.log" 2>&1 &
+            pids+=("$!")
+          done
+          # Wait for each suite by PID: a bare wait would discard its exit status.
+          failed=0
+          for i in "${!suites[@]}"; do
+            suite="${suites[$i]}"
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "== $suite (exit $status)"
+            cat "$RUNNER_TEMP/$suite.log"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::The $suite conformance suite failed with exit status $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
       - name: Package with licenses
         env:
           COPYFILE_DISABLE: '1' # Keep macOS metadata files out of the archive.
