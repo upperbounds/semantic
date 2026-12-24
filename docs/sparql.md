@@ -2,6 +2,9 @@
 
 `semantic query` evaluates read-only queries over local files. For everyday use, start with the [README](../README.md).
 
+Add [`--rdfs`](inference.md#rdfs) to query asserted and inferred triples together
+in a single graph. An optional `--schema FILE` supplies the RDF schema.
+
 ## Supported features
 
 The query engine supports:

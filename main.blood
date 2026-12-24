@@ -53,6 +53,10 @@ pub enum Args {
         @cli.Command(value_name: "IRI") base: Option<str>,
         /// Do not print warnings
         @cli.Command(short: "q") quiet: bool,
+        /// Apply RDFS inference before running the query
+        rdfs: bool,
+        /// Local RDF schema to merge with the data in RDFS mode
+        @cli.Command(value_name: "FILE") schema: Option<str>,
         /// Data files, then the query file unless --query is given
         @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
     },
@@ -88,6 +92,10 @@ pub enum Args {
         @cli.Command(value_name: "FILE") shapes: Option<str>,
         /// SHACL report format [default: text]
         @cli.Command(value_name: "FORMAT") format: Option<ValidationFormat>,
+        /// Apply RDFS inference to the data before SHACL validation
+        rdfs: bool,
+        /// Local RDF schema to merge with the data in RDFS mode
+        @cli.Command(value_name: "FILE") schema: Option<str>,
         /// Input files
         @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
     },
@@ -221,6 +229,34 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     Combined { document: move document, conflicts: move conflicts }
 }
 
+// Builds the same in-memory graph for infer, query and SHACL.
+priv fn load_data(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
+ rdfs: bool, schema: Option<str>) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    if !rdfs && schema.is_some() { fail misused("--schema requires --rdfs") }
+    if schema is .Some(path) && path == "-" { fail misused("--schema requires a local RDF file") }
+    let data = load_all(files, from, base)?
+    if !rdfs { return move data }
+    if !data.document.dataset.named_graphs.is_empty() {
+        let names = files.map { file => source_name(file) }
+        fail failed("${std.text.join(names, ", ")}: RDFS inference requires a single RDF graph; named graphs are not supported")
+    }
+    if schema is .Some(path) {
+        let vocabulary = load(path, .None, .None)?
+        if !vocabulary.dataset.named_graphs.is_empty() {
+            fail failed("$path: RDFS inference requires a single schema graph; named graphs are not supported")
+        }
+        let merger = semantic.merge.Merger.new()
+        merger.append_default_graph(data.document.dataset.default_graph)
+        merger.append_default_graph(vocabulary.dataset.default_graph)
+        data.document.dataset = semantic.merge.Merger.finish(move merger)
+        for name in semantic.load.merge_prefixes(mut data.document.prefixes, vocabulary.prefixes) {
+            if !data.conflicts.contains(name) { data.conflicts.push(name.clone()) }
+        }
+    }
+    data.document.dataset.default_graph = semantic.rdfs.materialize(data.document.dataset.default_graph)
+    move data
+}
+
 /// Loads files into one document. A prefix that the files define differently is left out,
 /// because either meaning could silently match nothing.
 pub fn load_files(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>) -> semantic.load.Document
@@ -311,10 +347,11 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
 }
 
 priv fn validate_shapes(files: Vec<str>, shapes: str, from: Option<semantic.format.Format>,
- base: Option<str>, format: ValidationFormat) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+ base: Option<str>, format: ValidationFormat, rdfs: bool, schema: Option<str>) -> u8
+ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     try {
         if shapes == "-" { fail misused("--shapes requires a local RDF file") }
-        let data = load_all(files, from, base)?.document.dataset
+        let data = load_data(files, from, base, rdfs, schema)?.document.dataset
         let shapes_graph = load(shapes, .None, .None)?.dataset
         if !data.named_graphs.is_empty() || !shapes_graph.named_graphs.is_empty() {
             fail misused("SHACL validation requires a single data graph and a single shapes graph; named graphs are not supported")
@@ -372,25 +409,8 @@ priv fn infer_rdfs(path: str, schema: Option<str>, from: Option<semantic.format.
  needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let format = input_format(path, from)?
     check_base(path, format, base)?
-    let data = load(path, from, base)?
-    if !data.dataset.named_graphs.is_empty() {
-        fail failed("${source_name(path)}: RDFS inference requires a single RDF graph; named graphs are not supported")
-    }
-    let prefixes = data.prefixes.clone()
-    let graph = if schema is .Some(file) {
-        let vocabulary = load(file, .None, .None)?
-        if !vocabulary.dataset.named_graphs.is_empty() {
-            fail failed("$file: RDFS inference requires a single schema graph; named graphs are not supported")
-        }
-        let merger = semantic.merge.Merger.new()
-        merger.append_default_graph(data.dataset.default_graph)
-        merger.append_default_graph(vocabulary.dataset.default_graph)
-        semantic.load.merge_prefixes(mut prefixes, vocabulary.prefixes)
-        semantic.merge.Merger.finish(move merger).default_graph
-    } else {
-        data.dataset.default_graph.clone()
-    }
-    write_text(semantic.turtle.write(semantic.rdfs.materialize(graph), prefixes))?
+    let document = load_data([path.clone()], from, base, true, schema)?.document
+    write_text(semantic.turtle.write(document.dataset.default_graph, document.prefixes))?
 }
 
 priv struct QuerySource {
@@ -473,10 +493,10 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.sparql.M
 }
 
 priv fn run_query(files: Vec<str>, inline: Option<str>, format: Option<QueryFormat>,
-from: Option<semantic.format.Format>, base: Option<str>, quiet: bool)
+ from: Option<semantic.format.Format>, base: Option<str>, quiet: bool, rdfs: bool, schema: Option<str>)
 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
     let source = query_source(files, inline, base)?
-    let data = load_all(source.data, from, base)?
+    let data = load_data(source.data, from, base, rdfs, schema)?
     let query = parse_query(source, data)?
     if format is .Some(chosen) {
         if query.form == .Construct || query.form == .Describe {
@@ -515,8 +535,8 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             })?
             0
         },
-        .Query { text, format, from, base, quiet, files } => {
-            run_query(files, text, format, from, base, quiet)?
+        .Query { text, format, from, base, quiet, rdfs, schema, files } => {
+            run_query(files, text, format, from, base, quiet, rdfs, schema)?
             0
         },
         .Convert { to, from, base, file } => {
@@ -527,9 +547,10 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             write_document(load_all(files, from, base)?.document, to, "merge")?
             0
         },
-        .Validate { from, base, shapes, format, files } => {
-            if shapes is .Some(path) { return validate_shapes(files, path, from, base, format ?? .Text)? }
+        .Validate { from, base, shapes, format, rdfs, schema, files } => {
+            if shapes is .Some(path) { return validate_shapes(files, path, from, base, format ?? .Text, rdfs, schema)? }
             if format.is_some() { fail misused("validate --format requires --shapes FILE") }
+            if rdfs || schema.is_some() { fail misused("validate --rdfs and --schema require --shapes FILE") }
             validate(files, from, base)?
         },
         .Compare { from, left, right } => compare(left, right, from)?,
