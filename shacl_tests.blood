@@ -1,5 +1,51 @@
 namespace semantic.shacl
 
+test "SHACL node reports the outer violation while nested property reports the child violation" {
+    let data = semantic.turtle.parse("""
+        <urn:person> <urn:address> <urn:good>, <urn:bad> .
+        <urn:good> <urn:postalCode> "123" .
+        """, "")?
+    let prefix = """
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:address> sh:path <urn:address> ; sh:targetNode <urn:person> ;
+        """
+    let nested_node = semantic.turtle.parse("""
+        $prefix
+            sh:node [ sh:property <urn:postal> ] .
+        <urn:postal> sh:path <urn:postalCode> ; sh:minCount 1 .
+        """, "")?
+    let nested_property = semantic.turtle.parse("""
+        $prefix
+            sh:property <urn:postal> .
+        <urn:postal> sh:path <urn:postalCode> ; sh:minCount 1 .
+        """, "")?
+    let outer = validate(data, nested_node)?
+    assert outer.violations.len() == 1
+    assert outer.violations[0].focus == .Resource(.Iri("urn:person"))
+    assert outer.violations[0].value == .Some(.Resource(.Iri("urn:bad")))
+    assert outer.violations[0].component == "${SH}NodeConstraintComponent"
+    let inner = validate(data, nested_property)?
+    assert inner.violations.len() == 1
+    assert inner.violations[0].focus == .Resource(.Iri("urn:bad"))
+    assert inner.violations[0].path == .Some("urn:postalCode")
+    assert inner.violations[0].component == "${SH}MinCountConstraintComponent"
+}
+
+test "SHACL node rejects property shapes, literals and recursive references" {
+    let prefix = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n"
+    let cases: Vec<(str, str)> = [
+        ("<urn:s> sh:node [ sh:path <urn:p> ] .", "node shape without sh:path"),
+        ("<urn:s> sh:node 42 .", "requires an RDF resource"),
+        ("<urn:s> sh:node <urn:t> . <urn:t> sh:node <urn:s> .", "recursive shape"),
+    ]
+    for item in cases {
+        let shapes = semantic.turtle.parse("$prefix${item.0}", "")?
+        let result = try validate([], shapes)
+        let .Err(problem) = result else { assert false; continue }
+        assert problem.message.contains(item.1)
+    }
+}
+
 test "SHACL inverts a sequence in reverse order, including from a literal" {
     let data = semantic.turtle.parse("""
         <urn:owner> <urn:address> <urn:one>, <urn:two> .
