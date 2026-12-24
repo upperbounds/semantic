@@ -26,7 +26,7 @@ pub enum ValidationFormat {
 
 /// Explore, convert, and query RDF and Notation3 files.
 @derive(cli.Command)
-@cli.Command(name: "semantic", after_help: "The input format comes from the file extension: .ttl, .trig, .jsonld, .n3, .nq, or .nt.\nUse --from for other names, and '-' to read standard input.\n\nExit status: 0 on success, 1 when a file or query fails, 2 for incorrect usage.\n'compare' exits 0 for equal, 1 for different, and 2 on any error.")
+@cli.Command(name: "semantic", after_help: "The input format comes from the file extension: .ttl, .trig, .jsonld, .n3, .nq, .nt, .rdf, or .owl.\nUse --from for other names, and '-' to read standard input.\n\nExit status: 0 on success, 1 when a file or query fails, 2 for incorrect usage.\n'compare' exits 0 for equal, 1 for different, and 2 on any error.")
 pub enum Args {
     /// Summarize what a dataset contains
     Inspect {
@@ -62,7 +62,7 @@ pub enum Args {
     },
     /// Convert a file to another format
     Convert {
-        /// Output format
+        /// Output format; rdfxml is for input only
         @cli.Command(value_name: "FORMAT") to: semantic.format.Format,
         /// Input format, instead of using the file extension
         @cli.Command(value_name: "FORMAT") from: Option<semantic.format.Format>,
@@ -73,7 +73,7 @@ pub enum Args {
     },
     /// Combine files, keeping their blank nodes apart
     Merge {
-        /// Output format
+        /// Output format; rdfxml is for input only
         @cli.Command(value_name: "FORMAT") to: semantic.format.Format,
         /// Input format, instead of using the file extensions
         @cli.Command(value_name: "FORMAT") from: Option<semantic.format.Format>,
@@ -182,7 +182,7 @@ priv fn input_format(path: str, from: Option<semantic.format.Format>) -> semanti
     if path == "-" { fail misused("standard input needs --from FORMAT, such as --from turtle") }
     if semantic.format.from_path(path) is .Some(format) { return format }
     match semantic.format.extension(path) {
-        "rdf" | "owl" | "xml" => fail misused("$path: RDF/XML is not supported"),
+        "xml" => fail misused("$path: pass --from rdfxml if this is RDF/XML"),
         "json" => fail misused("$path: pass --from jsonld if this is JSON-LD"),
         _ => fail misused("$path: cannot tell the format from the file name; pass --from FORMAT, such as --from turtle"),
     }
@@ -299,6 +299,10 @@ priv fn read_n3(path: str, base: Option<str>) -> semantic.n3.Source needs { std.
     }
 }
 
+priv fn check_output(to: semantic.format.Format) fails { Failed } {
+    if !to.is_writable() { fail misused("--to ${to.name()}: RDF/XML can be read but not written; use another format, such as --to turtle") }
+}
+
 priv fn write_document(document: semantic.load.Document, to: semantic.format.Format, context: str)
 needs { std.sys.Stdio } fails { Failed } {
     let dataset = document.dataset
@@ -314,6 +318,7 @@ needs { std.sys.Stdio } fails { Failed } {
             semantic.nquads.EmptyNamedGraph { .. } =>
                 fail failed("$context: N-Quads cannot represent an empty named graph"),
         },
+        .RdfXml => return check_output(to)?,
     })?
 }
 
@@ -325,6 +330,7 @@ priv fn check_base(path: str, format: semantic.format.Format, base: Option<str>)
 
 priv fn convert(path: str, to: semantic.format.Format, from: Option<semantic.format.Format>, base: Option<str>)
 needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    check_output(to)?
     let format = input_format(path, from)?
     check_base(path, format, base)?
     // N3 to N3 keeps rules and formulas that RDF cannot represent.
@@ -577,6 +583,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             0
         },
         .Merge { to, from, base, files } => {
+            check_output(to)?
             write_document(load_all(files, from, base)?.document, to, "merge")?
             0
         },

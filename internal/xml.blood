@@ -1,0 +1,537 @@
+// Internal: this namespace can change without notice.
+// The parts of XML 1.0 that RDF/XML needs: names, character data, and internal entities.
+namespace semantic.internal.xml
+
+// Entities can refer to each other, so a short document can describe an enormous one.
+priv const MAX_ENTITY_DEPTH: u64 = 16
+priv const ENTITY_ALLOWANCE: u64 = 1_048_576
+priv const ENTITY_GROWTH: u64 = 10
+// Marks an external entity. XML does not allow this character, so no other entity has this text.
+priv const EXTERNAL: str = "\u{1}"
+
+/// A place in an XML document, with the entities it declares.
+pub struct Cursor {
+    pub at: u64,
+    // Text to insert, with character references already decoded.
+    entities: Map<str, str>,
+    // Bytes of entity text that references can still insert.
+    budget: u64,
+    // A parameter entity was not read, so it may have declared the entities that follow it.
+    incomplete: bool,
+}
+
+/// A qualified name in the source. `local` equals `start` when there is no prefix.
+@derive(Copy)
+pub struct Name {
+    pub start: u64,
+    pub local: u64,
+    pub end: u64,
+}
+
+/// Why a reference is not valid. The caller knows its position.
+priv struct Invalid {
+    message: str,
+}
+
+pub fn Cursor.new(text: str) -> Cursor {
+    Cursor {
+        at: if text.starts_with(std.text.from_scalar(0xFEFF)) { 3 } else { 0 }, entities: Map.new(),
+        budget: ENTITY_ALLOWANCE + text.len() * ENTITY_GROWTH,
+        incomplete: false,
+    }
+}
+
+pub fn error(c: Cursor, text: str, message: str) -> semantic.syntax.ParseError {
+    semantic.internal.reader.error_at(text, c.at, message)
+}
+
+pub fn peek(c: Cursor, text: str) -> u8 { if c.at < text.len() { text.byte(c.at) } else { 0 } }
+
+pub fn starts(c: Cursor, text: str, prefix: str) -> bool {
+    let bytes: [u8] = text
+    let expected: [u8] = prefix
+    c.at + expected.len <= bytes.len && std.bytes.eq(bytes[c.at..c.at + expected.len], expected)
+}
+
+priv fn expect(mut c: Cursor, text: str, token: str, message: str) fails { semantic.syntax.ParseError } {
+    if !starts(c, text, token) { fail error(c, text, message) }
+    c.at += token.len()
+}
+
+pub fn space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+/// Whether text has only XML white space.
+pub fn is_blank(text: str) -> bool {
+    let bytes: [u8] = text
+    for i in 0..bytes.len {
+        if !space(bytes[i]) { return false }
+    }
+    true
+}
+
+/// Skips white space, and returns whether there was any.
+pub fn skip_space(mut c: Cursor, text: str) -> bool {
+    let bytes: [u8] = text
+    let start = c.at
+    while c.at < bytes.len && space(bytes[c.at]) { c.at += 1 }
+    c.at > start
+}
+
+// XML excludes most control characters, U+FFFE, and U+FFFF. The input is already valid UTF-8.
+priv fn allowed(bytes: [u8], at: u64) -> bool {
+    let b = bytes[at]
+    if b < 32 { return space(b) }
+    b != 0xEF || bytes[at + 1] != 0xBF || bytes[at + 2] < 0xBE
+}
+
+priv fn allowed_scalar(cp: u32) -> bool {
+    cp >= 32 && cp < 0xD800 || cp >= 0xE000 && cp <= 0x10FFFF && cp != 0xFFFE && cp != 0xFFFF ||
+        cp == 9 || cp == 10 || cp == 13
+}
+
+// The end of the name without a colon at `start`, or `start` when there is none.
+priv fn name_end(text: str, start: u64) -> u64 {
+    let bytes: [u8] = text
+    let at = start
+    while at < bytes.len {
+        let b = bytes[at]
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' {
+            at += 1
+        } else if b < 128 {
+            if at == start || !(b >= '0' && b <= '9' || b == '-' || b == '.') { break }
+            at += 1
+        } else {
+            let d = std.text.decode_char(text, at)
+            let valid = if at == start {
+                semantic.internal.reader.name_base(d.c)
+            } else {
+                semantic.internal.reader.name_tail(d.c)
+            }
+            if !valid { break }
+            at += d.len
+        }
+    }
+    at
+}
+
+/// Whether text is an XML name without a colon.
+pub fn is_name(text: str) -> bool { !text.is_empty() && name_end(text, 0) == text.len() }
+
+pub fn read_name(mut c: Cursor, text: str) -> Name fails { semantic.syntax.ParseError } {
+    let start = c.at
+    let local = start
+    let end = name_end(text, start)
+    if end > start && end < text.len() && text.byte(end) == ':' {
+        local = end + 1
+        end = name_end(text, local)
+    }
+    if end == local { fail error(c, text, "expected an XML name") }
+    c.at = end
+    Name { start, local, end }
+}
+
+// Decodes the reference at `at`, which holds '&', and returns the position after it.
+priv fn expand(entities: Map<str, str>, mut budget: u64, text: str, at: u64, mut out: str, attribute: bool,
+ depth: u64) -> u64 fails { Invalid } {
+    let bytes: [u8] = text
+    if at + 1 < bytes.len && bytes[at + 1] == '#' {
+        let (cp, end) = character_reference(text, at)?
+        out.push(std.text.from_scalar(cp))
+        return end
+    }
+    let end = name_end(text, at + 1)
+    if end == at + 1 || end == bytes.len || bytes[end] != ';' {
+        fail Invalid { message: "expected a reference such as '&amp;'; write '&amp;' for '&'" }
+    }
+    let name = text[at + 1..end]
+    match name {
+        "lt" => out.push("<"),
+        "gt" => out.push(">"),
+        "amp" => out.push("&"),
+        "quot" => out.push("\""),
+        "apos" => out.push("'"),
+        _ => {
+            let .Some(value) = entities.get_view(name) else { fail Invalid { message: "undefined entity '$name'" } }
+            if value == EXTERNAL { fail Invalid { message: "entity '$name' is external, and external entities are not loaded" } }
+            if depth == MAX_ENTITY_DEPTH {
+                fail Invalid { message: "entity nesting exceeds $MAX_ENTITY_DEPTH levels at '$name'" }
+            }
+            // Empty entities count too, so that the limit also bounds the time taken.
+            let cost = value.len() + 1
+            if cost > budget { fail Invalid { message: "entities expand to too much text" } }
+            budget -= cost
+            insert(entities, mut budget, name, value, mut out, attribute, depth + 1)?
+        },
+    }
+    end + 1
+}
+
+priv fn insert(entities: Map<str, str>, mut budget: u64, name: str, value: str, mut out: str, attribute: bool,
+ depth: u64) fails { Invalid } {
+    let bytes: [u8] = value
+    let at: u64 = 0
+    let start: u64 = 0
+    while at < bytes.len {
+        let b = bytes[at]
+        if b == '<' {
+            fail Invalid { message: "entity '$name' contains markup, which is not supported" }
+        } else if b == '&' {
+            out.push(value[start..at])
+            at = expand(entities, mut budget, value, at, mut out, attribute, depth)?
+            start = at
+        } else if attribute && b < 32 {
+            out.push(value[start..at])
+            out.push(" ")
+            at += 1
+            start = at
+        } else {
+            at += 1
+        }
+    }
+    out.push(value[start..at])
+}
+
+priv fn character_reference(text: str, start: u64) -> (u32, u64) fails { Invalid } {
+    let bytes: [u8] = text
+    let at = start + 2
+    let hex = at < bytes.len && bytes[at] == 'x'
+    if hex { at += 1 }
+    let digits = at
+    let cp: u32 = 0
+    while at < bytes.len && bytes[at] != ';' {
+        let b = bytes[at]
+        let digit: u8 = if b >= '0' && b <= '9' { b - 48 }
+            else if hex && b >= 'a' && b <= 'f' { b - 87 }
+            else if hex && b >= 'A' && b <= 'F' { b - 55 }
+            else { fail Invalid { message: "invalid character reference" } }
+        cp = cp * (if hex { 16 } else { 10 }) + digit.to_u32()
+        if cp > 0x10FFFF { break }
+        at += 1
+    }
+    if at == digits || at >= bytes.len || !allowed_scalar(cp) { fail Invalid { message: "invalid character reference" } }
+    (cp, at + 1)
+}
+
+priv fn reference(mut c: Cursor, text: str, mut out: str, attribute: bool) fails { semantic.syntax.ParseError } {
+    c.at = expand(c.entities, mut c.budget, text, c.at, mut out, attribute, 0) catch {
+        Invalid { message } => fail error(c, text, message),
+    }
+}
+
+// Appends text up to `ending`, or up to the next tag or reference when it is empty.
+priv fn read_run(mut c: Cursor, text: str, mut out: str, ending: str) -> bool fails { semantic.syntax.ParseError } {
+    let bytes: [u8] = text
+    let start = c.at
+    while c.at < bytes.len {
+        let b = bytes[c.at]
+        if ending.is_empty() && (b == '<' || b == '&') { break }
+        if b == ']' && starts(c, text, "]]>") {
+            if ending.is_empty() { fail error(c, text, "text cannot contain ']]>'") }
+            break
+        }
+        if b == '\r' {
+            // XML reads every line ending as a line feed.
+            out.push(text[start..c.at])
+            c.at += 1
+            if peek(c, text) != '\n' { out.push("\n") }
+            start = c.at
+            continue
+        }
+        if (b < 32 || b == 0xEF) && !allowed(bytes, c.at) { fail error(c, text, "character is not allowed in XML") }
+        c.at += 1
+    }
+    out.push(text[start..c.at])
+    c.at < bytes.len
+}
+
+/// Appends the character data before the next tag.
+pub fn read_text(mut c: Cursor, text: str, mut out: str) fails { semantic.syntax.ParseError } {
+    while read_run(mut c, text, mut out, "")? && peek(c, text) == '&' { reference(mut c, text, mut out, false)? }
+}
+
+/// Appends the content of the CDATA section at the cursor.
+pub fn read_cdata(mut c: Cursor, text: str, mut out: str) fails { semantic.syntax.ParseError } {
+    let open = c.at
+    c.at += 9
+    if !read_run(mut c, text, mut out, "]]>")? {
+        c.at = open
+        fail error(c, text, "unterminated CDATA section")
+    }
+    c.at += 3
+}
+
+/// Reads a quoted attribute value, where each line ending or tab becomes a space.
+pub fn read_value(mut c: Cursor, text: str) -> str fails { semantic.syntax.ParseError } {
+    let quote = peek(c, text)
+    if quote != '"' && quote != '\'' { fail error(c, text, "expected a quoted value") }
+    let open = c.at
+    c.at += 1
+    let bytes: [u8] = text
+    let value = ""
+    let start = c.at
+    while c.at < bytes.len {
+        let b = bytes[c.at]
+        if b == quote {
+            value.push(text[start..c.at])
+            c.at += 1
+            return move value
+        }
+        if b == '<' { fail error(c, text, "an attribute value cannot contain '<'") }
+        if b == '&' {
+            value.push(text[start..c.at])
+            reference(mut c, text, mut value, true)?
+            start = c.at
+        } else if b < 32 {
+            if !space(b) { fail error(c, text, "character is not allowed in XML") }
+            value.push(text[start..c.at])
+            value.push(" ")
+            c.at += if starts(c, text, "\r\n") { 2 } else { 1 }
+            start = c.at
+        } else {
+            if b == 0xEF && !allowed(bytes, c.at) { fail error(c, text, "character is not allowed in XML") }
+            c.at += 1
+        }
+    }
+    c.at = open
+    fail error(c, text, "unterminated attribute value")
+}
+
+// Skips to `ending`, and returns where it starts.
+priv fn skip_until(mut c: Cursor, text: str, open: u64, ending: str, message: str) -> u64
+fails { semantic.syntax.ParseError } {
+    let bytes: [u8] = text
+    let first = ending.byte(0)
+    while c.at < bytes.len {
+        if bytes[c.at] == first && starts(c, text, ending) {
+            let end = c.at
+            c.at += ending.len()
+            return end
+        }
+        if !allowed(bytes, c.at) { fail error(c, text, "character is not allowed in XML") }
+        c.at += 1
+    }
+    c.at = open
+    fail error(c, text, message)
+}
+
+/// Skips the comment at the cursor. Its text is between the delimiters.
+pub fn skip_comment(mut c: Cursor, text: str) fails { semantic.syntax.ParseError } {
+    let open = c.at
+    c.at += 4
+    let end = skip_until(mut c, text, open, "--", "unterminated comment")?
+    if peek(c, text) != '>' {
+        c.at = end
+        fail error(c, text, "a comment cannot contain '--'")
+    }
+    c.at += 1
+}
+
+/// Reads the processing instruction at the cursor, and returns where its target ends.
+pub fn skip_instruction(mut c: Cursor, text: str) -> u64 fails { semantic.syntax.ParseError } {
+    let open = c.at
+    c.at += 2
+    let target = c.at
+    let end = name_end(text, target)
+    if end == target { fail error(c, text, "expected a processing instruction name") }
+    if text[target..end].lower() == "xml" { fail error(c, text, "the XML declaration must come first") }
+    c.at = end
+    if !starts(c, text, "?>") && !space(peek(c, text)) { fail error(c, text, "expected '?>'") }
+    let _ = skip_until(mut c, text, open, "?>", "unterminated processing instruction")?
+    end
+}
+
+/// Skips white space, comments, and processing instructions outside the root element.
+pub fn skip_misc(mut c: Cursor, text: str) fails { semantic.syntax.ParseError } {
+    while true {
+        let _ = skip_space(mut c, text)
+        if starts(c, text, "<!--") {
+            skip_comment(mut c, text)?
+        } else if starts(c, text, "<?") {
+            let _ = skip_instruction(mut c, text)?
+        } else {
+            break
+        }
+    }
+}
+
+priv fn is_ascii(text: str) -> bool {
+    let bytes: [u8] = text
+    for i in 0..bytes.len {
+        if bytes[i] >= 128 { return false }
+    }
+    true
+}
+
+priv fn read_declaration(mut c: Cursor, text: str) fails { semantic.syntax.ParseError } {
+    c.at += 5
+    let count: u64 = 0
+    while skip_space(mut c, text) && peek(c, text) != '?' {
+        let start = c.at
+        let name = read_name(mut c, text)?
+        let _ = skip_space(mut c, text)
+        expect(mut c, text, "=", "expected '='")?
+        let _ = skip_space(mut c, text)
+        let value = read_value(mut c, text)?
+        let valid = match text[name.start..name.end] {
+            "version" => count == 0 && value.starts_with("1."),
+            "encoding" => {
+                let encoding = value.lower()
+                if encoding != "utf-8" && encoding != "utf8" && !is_ascii(text) {
+                    c.at = start
+                    fail error(c, text, "the document declares the encoding '$value'; convert it to UTF-8")
+                }
+                count == 1
+            },
+            "standalone" => count > 0 && (value == "yes" || value == "no"),
+            _ => false,
+        }
+        if !valid {
+            c.at = start
+            fail error(c, text, "invalid XML declaration")
+        }
+        count += 1
+    }
+    if count == 0 { fail error(c, text, "invalid XML declaration") }
+    expect(mut c, text, "?>", "expected '?>'")?
+}
+
+// Skips the rest of a declaration, and returns whether it had a quoted value.
+priv fn skip_declaration(mut c: Cursor, text: str) -> bool fails { semantic.syntax.ParseError } {
+    let quoted = false
+    while c.at < text.len() && peek(c, text) != '>' {
+        let b = peek(c, text)
+        c.at += 1
+        if b == '"' || b == '\'' {
+            quoted = true
+            let open = c.at - 1
+            let ending = if b == '"' { "\"" } else { "'" }
+            let _ = skip_until(mut c, text, open, ending, "unterminated quoted value")?
+        }
+    }
+    expect(mut c, text, ">", "expected '>' after a declaration")?
+    quoted
+}
+
+priv fn entity_value(mut c: Cursor, text: str) -> str fails { semantic.syntax.ParseError } {
+    let open = c.at
+    let quote = peek(c, text)
+    c.at += 1
+    let bytes: [u8] = text
+    let value = ""
+    let start = c.at
+    while c.at < bytes.len && bytes[c.at] != quote {
+        let b = bytes[c.at]
+        if b == '%' { fail error(c, text, "parameter entities are not supported in an entity value") }
+        if !allowed(bytes, c.at) { fail error(c, text, "character is not allowed in XML") }
+        if starts(c, text, "&#") {
+            value.push(text[start..c.at])
+            let (cp, end) = character_reference(text, c.at) catch {
+                Invalid { message } => fail error(c, text, message),
+            }
+            value.push(std.text.from_scalar(cp))
+            c.at = end
+            start = end
+        } else if b == '\r' {
+            value.push(text[start..c.at])
+            c.at += 1
+            if peek(c, text) != '\n' { value.push("\n") }
+            start = c.at
+        } else {
+            c.at += 1
+        }
+    }
+    value.push(text[start..c.at])
+    if c.at == bytes.len {
+        c.at = open
+        fail error(c, text, "unterminated entity value")
+    }
+    c.at += 1
+    move value
+}
+
+priv fn read_entity(mut c: Cursor, text: str) fails { semantic.syntax.ParseError } {
+    c.at += 8
+    if !skip_space(mut c, text) { fail error(c, text, "expected an entity name") }
+    if peek(c, text) == '%' {
+        let _ = skip_declaration(mut c, text)?
+        return
+    }
+    let start = c.at
+    let end = name_end(text, start)
+    c.at = end
+    if end == start || !skip_space(mut c, text) { fail error(c, text, "expected an entity name and value") }
+    let next = peek(c, text)
+    // The first declaration of an entity is the one that counts.
+    let name = text[start..end]
+    let is_new = !c.incomplete && !c.entities.contains(name)
+    if next == '"' || next == '\'' {
+        let value = entity_value(mut c, text)?
+        let _ = skip_space(mut c, text)
+        expect(mut c, text, ">", "expected '>' after an entity value")?
+        if is_new { c.entities.insert(name.clone(), move value) }
+    } else {
+        if !starts(c, text, "SYSTEM") && !starts(c, text, "PUBLIC") { fail error(c, text, "expected an entity value") }
+        let _ = skip_declaration(mut c, text)?
+        if is_new { c.entities.insert(name.clone(), EXTERNAL.clone()) }
+    }
+}
+
+// Reads the entities that a document type declares itself. External ones are never loaded.
+priv fn read_doctype(mut c: Cursor, text: str) fails { semantic.syntax.ParseError } {
+    c.at += 9
+    if !skip_space(mut c, text) { fail error(c, text, "expected a document type name") }
+    let _ = read_name(mut c, text)?
+    while c.at < text.len() && peek(c, text) != '[' && peek(c, text) != '>' {
+        let b = peek(c, text)
+        let open = c.at
+        c.at += 1
+        if b == '"' || b == '\'' {
+            let ending = if b == '"' { "\"" } else { "'" }
+            let _ = skip_until(mut c, text, open, ending, "unterminated quoted value")?
+        }
+    }
+    if peek(c, text) == '[' {
+        c.at += 1
+        while true {
+            let _ = skip_space(mut c, text)
+            let start = c.at
+            if peek(c, text) == ']' {
+                c.at += 1
+                break
+            } else if starts(c, text, "<!ENTITY") {
+                read_entity(mut c, text)?
+            } else if starts(c, text, "<!--") {
+                skip_comment(mut c, text)?
+            } else if starts(c, text, "<?") {
+                let _ = skip_instruction(mut c, text)?
+            } else if starts(c, text, "<!ATTLIST") {
+                // A default would add attributes that the document does not show.
+                if skip_declaration(mut c, text)? {
+                    c.at = start
+                    fail error(c, text, "default attribute values in a DOCTYPE are not supported")
+                }
+            } else if starts(c, text, "<!ELEMENT") || starts(c, text, "<!NOTATION") {
+                let _ = skip_declaration(mut c, text)?
+            } else if peek(c, text) == '%' {
+                c.at = name_end(text, start + 1)
+                if c.at == start + 1 { fail error(c, text, "expected a parameter entity name") }
+                expect(mut c, text, ";", "expected ';'")?
+                c.incomplete = true
+            } else {
+                fail error(c, text, "expected a declaration or ']' in the DOCTYPE")
+            }
+        }
+        let _ = skip_space(mut c, text)
+    }
+    expect(mut c, text, ">", "expected '>' after the DOCTYPE")?
+}
+
+/// Reads everything before the root element.
+pub fn read_prolog(mut c: Cursor, text: str) fails { semantic.syntax.ParseError } {
+    if starts(c, text, "<?xml") && c.at + 5 < text.len() && space(text.byte(c.at + 5)) { read_declaration(mut c, text)? }
+    skip_misc(mut c, text)?
+    if starts(c, text, "<!DOCTYPE") {
+        read_doctype(mut c, text)?
+        skip_misc(mut c, text)?
+    }
+}
