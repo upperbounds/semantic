@@ -904,7 +904,7 @@ priv fn evaluate_expression(expression: Expression, bindings: Solution, dataset:
         },
         .Exists { group, negated } => {
             let used = dataset.budget.used.get()
-            let found = !evaluate_group(dataset, active, group, bindings.bindings, true).is_empty()
+            let found = !evaluate_group(dataset, active, group, bindings.bindings, true, 1).is_empty()
             dataset.budget.used.set(used)
             .Some(bool_term(found != negated))
         },

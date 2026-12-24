@@ -88,7 +88,7 @@ priv fn construct(query: Query, index: DatasetIndex, reserved: Set<str>) -> Vec<
 needs { std.sys.Clock, std.sys.Random } {
     let .Some(template) = query.template else { return [] }
     if query.modifiers.limit == 0 || template.triples.is_empty() { return [] }
-    let rows = query_rows(query, index, index.default_graph)
+    let rows = query_rows(query, index, index.default_graph, page_end(query.modifiers))
     let start = std.num.min(query.modifiers.offset, rows.len())
     let end = start + std.num.min(query.modifiers.limit, rows.len() - start)
     if start == end { return [] }
