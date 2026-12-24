@@ -102,9 +102,8 @@ priv fn terminal_closed() -> bool needs { std.sys.Stdio, std.os.Libc } {
 // Reloads after each hangup signal, which the HTTP server counts as a new generation. Closing a
 // terminal sends the same signal, so a server whose terminal is gone stops instead of running on
 // unseen.
-priv fn reload_on_hangup(args: Args, handle: http.ServerHandle, loaded: u64,
+priv fn reload_on_hangup(args: Args, handle: http.ServerHandle, loaded: u64, in_terminal: bool,
 shared: std.sync.Shared<std.sync.Mutex<Current>>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
-    let in_terminal = std.sys.Stdio.is_tty(2)
     let seen = loaded
     let checks: u64 = 0
     while !handle.wait_timeout(POLL_NS) {
@@ -155,6 +154,8 @@ priv fn serve(args: Args) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } f
     let address = std.sys.Ipv4Addr.parse(args.host) catch {
         std.Malformed { .. } => fail semantic.Failed { message: "--host needs an IPv4 address, not '${args.host}'", status: 2 },
     }
+    // Ask now, because the terminal can close at any time.
+    let in_terminal = std.sys.Stdio.is_tty(2)
     let first = open(args)?
     let triples = count(first)
     let shared = std.sync.Shared.new_mutex(move first)
@@ -175,7 +176,7 @@ priv fn serve(args: Args) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } f
         provide { Queries(shared, limits, args.allow_origin), Routes(args.allow_origin), http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
             let loaded = handle.generation()
             scope {
-                let reloads = fork { reload_on_hangup(args, handle, loaded, shared) }
+                let reloads = fork { reload_on_hangup(args, handle, loaded, in_terminal, shared) }
                 defer std.tasks.Task.join_ok(move reloads)
                 let workers = fork { pool.run() }
                 // Closing the pool lets the workers finish, so join them after it.
