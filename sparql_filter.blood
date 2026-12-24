@@ -6,6 +6,8 @@ priv enum Expression {
     Cast { kind: CastKind, argument: Expression },
     DateTimePart { kind: DateTimePart, argument: Expression },
     Now,
+    RandomNumber,
+    Uuid { as_iri: bool },
     FreshBnode,
     LabeledBnode(Expression),
     TermTest { kind: TermTest, argument: Expression },
@@ -188,6 +190,20 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
             fail semantic.turtle.error(p.reader, text, "NOW expects empty parentheses")
         }
         return .Now
+    }
+    if take_keyword(mut p, text, "RAND") {
+        if !symbol(mut p, text, "(") || !symbol(mut p, text, ")") {
+            fail semantic.turtle.error(p.reader, text, "RAND expects empty parentheses")
+        }
+        return .RandomNumber
+    }
+    let uuid = take_keyword(mut p, text, "UUID")
+    if uuid || take_keyword(mut p, text, "STRUUID") {
+        if !symbol(mut p, text, "(") || !symbol(mut p, text, ")") {
+            let name = if uuid { "UUID" } else { "STRUUID" }
+            fail semantic.turtle.error(p.reader, text, "$name expects empty parentheses")
+        }
+        return .Uuid { as_iri: uuid }
     }
     if take_keyword(mut p, text, "BNODE") {
         p.has_bnode = true
@@ -386,6 +402,9 @@ priv fn builtin_call(p: Parser, text: str) -> bool {
         numeric_function(p, text).is_some() ||
         date_time_function(p, text).is_some() ||
         semantic.turtle.query_keyword(p.reader, text, "NOW") ||
+        semantic.turtle.query_keyword(p.reader, text, "RAND") ||
+        semantic.turtle.query_keyword(p.reader, text, "UUID") ||
+        semantic.turtle.query_keyword(p.reader, text, "STRUUID") ||
         semantic.turtle.query_keyword(p.reader, text, "BNODE") ||
         semantic.turtle.query_keyword(p.reader, text, "CONCAT") ||
         semantic.turtle.query_keyword(p.reader, text, "REGEX") ||
@@ -605,7 +624,7 @@ priv fn compare_terms(op: Relation, left: semantic.rdf.Object, right: semantic.r
 }
 
 priv fn evaluate_membership(left: Expression, choices: Vec<Expression>, negated: bool,
-bindings: Solution, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+bindings: Solution, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
     if choices.is_empty() { return .Some(bool_term(negated)) }
     let .Some(value) = evaluate_expression(left, bindings, dataset, active) else { return .None }
     let had_error = false
@@ -647,7 +666,7 @@ priv fn string_term(lexical: str) -> semantic.rdf.Object {
 }
 
 priv fn evaluate_string(expression: Expression, bindings: Solution, dataset: DatasetIndex,
-active: GraphIndex) -> Option<semantic.rdf.Literal> {
+active: GraphIndex) -> Option<semantic.rdf.Literal> needs { std.sys.Random } {
     let value = evaluate_expression(expression, bindings, dataset, active)
     let .Some(.Value(literal)) = value else { return .None }
     if literal.kind is .Language(_) || literal.kind == .Datatype(semantic.rdf.STRING) { return .Some(move literal) }
@@ -655,7 +674,7 @@ active: GraphIndex) -> Option<semantic.rdf.Literal> {
 }
 
 priv fn concatenate(arguments: Vec<Expression>, bindings: Solution, dataset: DatasetIndex,
-active: GraphIndex) -> Option<semantic.rdf.Object> {
+active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
     let lexical = ""
     let kind: semantic.rdf.LiteralKind = .Datatype(semantic.rdf.STRING)
     for i in 0..arguments.len() {
@@ -680,7 +699,7 @@ priv fn language_match(tag: str, range: str) -> bool {
 
 priv fn evaluate_condition(terms: Vec<Expression>, bindings: Solution, decisive: bool,
 dataset: DatasetIndex, active: GraphIndex)
--> Option<semantic.rdf.Object> {
+-> Option<semantic.rdf.Object> needs { std.sys.Random } {
     let error = false
     for term in terms {
         if truth(evaluate_expression(term, bindings, dataset, active)) is .Some(value) {
@@ -693,7 +712,7 @@ dataset: DatasetIndex, active: GraphIndex)
 }
 
 priv fn evaluate_expression(expression: Expression, bindings: Solution, dataset: DatasetIndex, active: GraphIndex)
--> Option<semantic.rdf.Object> {
+-> Option<semantic.rdf.Object> needs { std.sys.Random } {
     match expression {
         .Term(slot) => semantic.matching.bound(slot, bindings.bindings),
         .Bound(slot) => .Some(bool_term(bindings.bindings[slot].is_some())),
@@ -706,6 +725,16 @@ priv fn evaluate_expression(expression: Expression, bindings: Solution, dataset:
             date_time_part(kind, value)
         },
         .Now => .Some(dataset.now.clone()),
+        .RandomNumber => {
+            // Each 53-bit draw maps exactly to a double in the half-open interval [0, 1).
+            let draw = std.rand.below(9007199254740992) catch { std.os.Errno { .. } => return .None }
+            .Some(.Value(float_literal(draw.to_f64() / 9007199254740992.0, 4)))
+        },
+        .Uuid { as_iri } => {
+            let uuid = std.Uuid.v4() catch { std.os.Errno { .. } => return .None }
+            let text = uuid.text()
+            if as_iri { .Some(.Resource(.Iri("urn:uuid:$text"))) } else { .Some(string_term(text)) }
+        },
         .FreshBnode => .Some(fresh_bnode(dataset.blank_nodes)),
         .LabeledBnode(argument) => {
             let .Some(value) = evaluate_expression(argument, bindings, dataset, active) else { return .None }
@@ -841,7 +870,8 @@ priv fn evaluate_expression(expression: Expression, bindings: Solution, dataset:
     }
 }
 
-priv fn passes(filters: Vec<Expression>, bindings: Solution, dataset: DatasetIndex, active: GraphIndex) -> bool {
+priv fn passes(filters: Vec<Expression>, bindings: Solution, dataset: DatasetIndex, active: GraphIndex)
+-> bool needs { std.sys.Random } {
     for filter in filters {
         if truth(evaluate_expression(filter, bindings, dataset, active)) != .Some(true) { return false }
     }

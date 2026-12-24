@@ -203,7 +203,8 @@ priv fn infer_file(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn query_file(data_path: str, query_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn query_file(data_path: str, query_path: str) -> u8
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     try {
         let text = std.sys.Fs.read_text(query_path)?
         let query = semantic.sparql.parse(text, file_base(query_path)?)?
@@ -242,7 +243,7 @@ priv fn query_file(data_path: str, query_path: str) -> u8 needs { std.sys.Fs, st
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let args = std.os.args()
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         return try {

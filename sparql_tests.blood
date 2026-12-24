@@ -1,19 +1,40 @@
 namespace semantic.sparql
 
+priv layer std.sys.Random.SparqlTest: std.sys.Random {
+    let calls: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn bytes(n: u64) -> Vec<u8> {
+        let draw = calls.fetch_add(1u64, .Relaxed)
+        if draw < 2 {
+            let bytes: Vec<u8> = []
+            let byte: u8 = if draw == 0 { 0 } else { 255 }
+            for _ in 0..n { bytes.push(byte) }
+            return move bytes
+        }
+        std.rand.stream_bytes(draw, n)
+    }
+}
+
+priv layer std.sys.Random.SparqlUnavailable: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
 priv fn select_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Result fails { MissingGraph } {
-    provide { std.sys.Clock.Fixed } { select(query, dataset)? }
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { select(query, dataset)? }
 }
 
 priv fn ask_fixed(query: Query, dataset: semantic.rdf.Dataset) -> bool fails { MissingGraph } {
-    provide { std.sys.Clock.Fixed } { ask(query, dataset)? }
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { ask(query, dataset)? }
 }
 
 priv fn construct_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> fails { MissingGraph } {
-    provide { std.sys.Clock.Fixed } { construct(query, dataset)? }
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { construct(query, dataset)? }
 }
 
 priv fn describe_fixed(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> fails { MissingGraph } {
-    provide { std.sys.Clock.Fixed } { describe(query, dataset)? }
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { describe(query, dataset)? }
 }
 
 test "SPARQL SELECT joins triple patterns and projects TSV in query order" {
@@ -1214,7 +1235,7 @@ test "SPARQL NOW reads the clock once per evaluation across subqueries and EXIST
         "",
     )?
     let next = parse("SELECT (now() AS ?stamp) {}", "")?
-    provide { std.sys.Clock.Test } {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
         std.sys.Clock.Test.set_step(std.time.Duration { ns: 1000000001 })
         assert ask(query, dataset)?
         assert tsv(select(next, dataset)?) ==
@@ -1478,6 +1499,85 @@ test "SPARQL CONSTRUCT keeps function, template, and dataset blank nodes distinc
     }
 }
 
+test "SPARQL RAND returns fresh doubles in the half-open unit interval" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        ASK {
+            BIND(RAND() AS ?low)
+            BIND(rand ( ) AS ?high)
+            FILTER(DATATYPE(?low) = xsd:double && DATATYPE(?high) = xsd:double)
+            FILTER(?low = 0e0 && ?high > 0.9999999999999998e0 && ?high < 1e0)
+        }
+        """,
+        "",
+    )?
+    let grouped = parse(
+        """
+        SELECT (COUNT(DISTINCT RAND()) AS ?draws) {
+            { SELECT (RAND() AS ?inner) {} }
+            VALUES ?duplicate { 1 1 }
+            FILTER(RAND() != ?inner)
+        }
+        """,
+        "",
+    )?
+    provide { std.sys.Clock.Fixed, std.sys.Random.SparqlTest } {
+        assert ask(query, dataset)?
+        assert tsv(select(grouped, dataset)?) == "?draws\n2\n"
+    }
+}
+
+test "SPARQL UUID and STRUUID generate separate version 4 identifiers across duplicate rows and a subquery" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        SELECT ?inner (UUID() AS ?iri) (STRUUID() AS ?text) {
+            { SELECT (UUID() AS ?inner) {} }
+            VALUES ?duplicate { 1 1 }
+            FILTER(ISIRI(?inner))
+        }
+        """,
+        "",
+    )?
+    provide { std.sys.Clock.Fixed, std.sys.Random.SparqlTest } {
+        let rows = select(query, dataset)?.rows
+        assert rows.len() == 2
+        assert rows[0][0] == rows[1][0]
+        let seen: Set<str> = Set.new()
+        for i in 0..rows.len() {
+            let row = rows[i]
+            for j in (if i == 0 { 0u64 } else { 1u64 })..row.len() {
+                let uuid = match row[j] {
+                    .Some(.Resource(.Iri(id))) if j < 2 && id.starts_with("urn:uuid:") =>
+                        id[9..id.len()].clone(),
+                    .Some(.Value(literal)) if j == 2 && literal.kind == .Datatype(semantic.rdf.STRING) =>
+                        literal.lexical.clone(),
+                    _ => "",
+                }
+                assert uuid.len() == 36
+                let parsed = std.Uuid.parse(uuid)?
+                assert parsed.version() == 4
+                let variant = uuid.byte(19)
+                assert variant == '8' || variant == '9' || variant == 'a' || variant == 'b'
+                assert seen.insert(move uuid)
+            }
+        }
+        assert seen.len() == 5
+    }
+}
+
+test "SPARQL random source failures are recoverable expression errors" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        "ASK { BIND(UUID() AS ?failed) FILTER(!BOUND(?failed) && sameTerm(COALESCE(STRUUID(), RAND(), true), true)) }",
+        "",
+    )?
+    provide { std.sys.Clock.Fixed, std.sys.Random.SparqlUnavailable } { assert ask(query, dataset)? }
+}
+
 test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
     for text in [
         "DESCRIBE WHERE { ?s ?p ?o }",
@@ -1575,6 +1675,9 @@ test "SPARQL rejects unsupported constructs and cross-group blank node labels" {
         "SELECT (ENCODE_FOR_URI() AS ?x) {}",
         "SELECT (STRLANG('text') AS ?x) {}",
         "SELECT (BNODE('one', 'two') AS ?x) {}",
+        "SELECT (UUID(1) AS ?x) {}",
+        "SELECT (STRUUID('x') AS ?x) {}",
+        "SELECT (RAND(1) AS ?x) {}",
         "SELECT (BNODE(?label) AS ?x) { ?s ?p ?label } GROUP BY ?s",
         "SELECT (STRDT(?text, ?type) AS ?x) { ?s ?type ?text } GROUP BY ?text",
         "SELECT (SUBSTR(?s, ?start, ?length) AS ?x) { ?s ?p ?length } GROUP BY ?s ?start",

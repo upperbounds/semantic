@@ -169,7 +169,7 @@ priv fn parse_having(mut p: Parser, text: str) -> Vec<Expression> fails { semant
 priv fn expression_slots(mut slots: Set<u64>, expression: Expression) {
     match expression {
         .Term(.Variable(slot)) | .Bound(slot) => { let _ = slots.insert(slot) },
-        .Term(.Constant(_)) | .Exists { .. } | .Now | .FreshBnode => (),
+        .Term(.Constant(_)) | .Exists { .. } | .Now | .FreshBnode | .RandomNumber | .Uuid { .. } => (),
         .Not(inner) | .Datatype(inner) | .Lang(inner) | .Str(inner) | .StrLen(inner) |
         .TermTest { argument: inner, .. } | .Cast { argument: inner, .. } | .DateTimePart { argument: inner, .. } |
         .NumericFunction { argument: inner, .. } | .StringCase { argument: inner, .. } |
@@ -224,7 +224,7 @@ priv fn group_key(row: Vec<Option<semantic.rdf.Object>>, slots: Vec<u64>) -> Vec
 }
 
 priv fn group_count(input: Option<Expression>, distinct: bool, members: Vec<u64>, rows: Vec<Solution>,
-visible_slots: Vec<u64>, dataset: DatasetIndex, active: GraphIndex) -> u64 {
+visible_slots: Vec<u64>, dataset: DatasetIndex, active: GraphIndex) -> u64 needs { std.sys.Random } {
     if input is .Some(expression) {
         let seen: Set<semantic.rdf.Object> = Set.new()
         let total: u64 = 0
@@ -243,7 +243,7 @@ visible_slots: Vec<u64>, dataset: DatasetIndex, active: GraphIndex) -> u64 {
 }
 
 priv fn group_sum_or_avg(expression: Expression, distinct: bool, average: bool, members: Vec<u64>,
- rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+ rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
     let seen: Set<semantic.rdf.Literal> = Set.new()
     let total = numeric_literal("0", 1)
     let count: u64 = 0
@@ -270,7 +270,7 @@ priv fn group_sum_or_avg(expression: Expression, distinct: bool, average: bool, 
 }
 
 priv fn group_extreme(expression: Expression, preferred: Ordering, distinct: bool, members: Vec<u64>,
- rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+ rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
     let best: Option<semantic.rdf.Object> = .None
     let best_key: OrderValue = .Unbound
     let seen: Set<semantic.rdf.Object> = Set.new()
@@ -287,7 +287,7 @@ priv fn group_extreme(expression: Expression, preferred: Ordering, distinct: boo
 }
 
 priv fn group_concat(expression: Expression, separator: str, distinct: bool, members: Vec<u64>,
-rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
     let seen: Set<semantic.rdf.Literal> = Set.new()
     let out = ""
     let first = true
@@ -302,7 +302,7 @@ rows: Vec<Solution>, dataset: DatasetIndex, active: GraphIndex) -> Option<semant
 }
 
 priv fn group_sample(expression: Expression, members: Vec<u64>, rows: Vec<Solution>,
-dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
     // Removing duplicates cannot change whether the first successful value is an allowed sample.
     for index in members {
         let value = evaluate_expression(expression, rows[index], dataset, active)
@@ -313,7 +313,7 @@ dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
 
 priv fn group_rows(rows: Vec<Solution>, grouping: Grouping,
  empty: Vec<Option<semantic.rdf.Object>>, having: Vec<Expression>, dataset: DatasetIndex, active: GraphIndex)
- -> Vec<Solution> {
+ -> Vec<Solution> needs { std.sys.Random } {
     let groups: Map<Vec<Option<semantic.rdf.Object>>, Vec<u64>> = Map.new()
     // An implicit group exists even if WHERE produced no rows.
     if grouping.keys.is_empty() { groups.insert([], []) }

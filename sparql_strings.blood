@@ -71,7 +71,7 @@ priv fn substring_bound(number: std.bigint.BigInt) -> u64 {
 }
 
 priv fn evaluate_substring(arguments: Vec<Expression>, bindings: Solution,
-dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
     let .Some(source) = evaluate_string(arguments[0], bindings, dataset, active) else { return .None }
     let .Some(start) = substring_integer(evaluate_expression(arguments[1], bindings, dataset, active)) else {
         return .None

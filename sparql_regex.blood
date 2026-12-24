@@ -274,7 +274,7 @@ priv fn replace_matches(input: semantic.rdf.Literal, pattern: regex.Pike, replac
 }
 
 priv fn evaluate_regex_call(arguments: Vec<Expression>, replace: bool, bindings: Solution,
-dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> {
+dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Random } {
     let .Some(input) = evaluate_string(arguments[0], bindings, dataset, active) else { return .None }
     let args: Vec<str> = []
     for i in 1..arguments.len() {

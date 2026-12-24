@@ -139,7 +139,8 @@ seed: Vec<Option<semantic.rdf.Object>>) -> bool {
 }
 
 priv fn join(left: Vec<Solution>, right: Vec<Solution>,
- conditions: Vec<Expression>, optional: bool, dataset: DatasetIndex, active: GraphIndex) -> Vec<Solution> {
+ conditions: Vec<Expression>, optional: bool, dataset: DatasetIndex, active: GraphIndex)
+ -> Vec<Solution> needs { std.sys.Random } {
     let rows: Vec<Solution> = []
     for a in left {
         let matched = false
@@ -158,7 +159,7 @@ priv fn join(left: Vec<Solution>, right: Vec<Solution>,
 }
 
 priv fn named_rows(dataset: DatasetIndex, name: semantic.matching.Slot, group: Group, empty: Vec<Option<semantic.rdf.Object>>)
--> Vec<Solution> {
+-> Vec<Solution> needs { std.sys.Random } {
     if name is .Constant(.Resource(node)) {
         let .Some(index) = dataset.named_graphs.get_view(node) else { return [] }
         return evaluate_group(dataset, index, group, empty, true)
@@ -181,7 +182,7 @@ priv fn named_rows(dataset: DatasetIndex, name: semantic.matching.Slot, group: G
 }
 
 priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, empty: Vec<Option<semantic.rdf.Object>>,
- apply_filters: bool) -> Vec<Solution> {
+ apply_filters: bool) -> Vec<Solution> needs { std.sys.Random } {
     let rows: Vec<Solution> = [solution(dataset, empty.clone())]
     let at: u64 = 0
     while at < group.steps.len() && !rows.is_empty() {
@@ -252,7 +253,7 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
     move rows
 }
 
-priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec<Solution> {
+priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec<Solution> needs { std.sys.Random } {
     let empty: Vec<Option<semantic.rdf.Object>> = []
     for i in 0..query.slots { empty.push(.None) }
     let rows = evaluate_group(index, active, query.group, empty, true)
@@ -268,7 +269,7 @@ priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec
 }
 
 /// Tests whether an ASK query has a solution after its modifiers.
-pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool needs { std.sys.Clock } fails { MissingGraph } {
+pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
     let selected = selected_dataset(query, dataset)?
     if query.modifiers.limit == 0 { return false }
     let index = if selected is .Some(data) { index_dataset(data, query) } else {
@@ -277,7 +278,8 @@ pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool needs { std.sys.
     query_rows(query, index, index.default_graph).len() > query.modifiers.offset
 }
 
-priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec<Vec<Option<semantic.rdf.Object>>> {
+priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex)
+-> Vec<Vec<Option<semantic.rdf.Object>>> needs { std.sys.Random } {
     if query.modifiers.limit == 0 { return [] }
     let solutions = Solutions { rows: [], seen: Set.new(), offset: query.modifiers.offset }
     let rows = query_rows(query, index, active)
@@ -292,7 +294,7 @@ priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Ve
 }
 
 /// Evaluates a SELECT query without mutating the input dataset.
-pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result needs { std.sys.Clock } fails { MissingGraph } {
+pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
     let selected = selected_dataset(query, dataset)?
     let columns: Vec<str> = []
     for column in query.columns { columns.push(column.name.clone()) }

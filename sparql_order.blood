@@ -107,7 +107,7 @@ priv fn compare_keys(left: Vec<OrderValue>, right: Vec<OrderValue>, order: Vec<S
 }
 
 priv fn sorted_indices(rows: Vec<Solution>, order: Vec<SortKey>, index: DatasetIndex,
-active: GraphIndex) -> Vec<u64> {
+active: GraphIndex) -> Vec<u64> needs { std.sys.Random } {
     let keys: Vec<Vec<OrderValue>> = []
     let indices: Vec<u64> = []
     for i in 0..rows.len() {

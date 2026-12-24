@@ -81,13 +81,14 @@ priv fn instantiate(slots: [semantic.matching.Slot; 3], bindings: Vec<Option<sem
 
 /// Instantiates the CONSTRUCT template over the query solutions, yielding an RDF graph.
 pub fn construct(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple>
-needs { std.sys.Clock } fails { MissingGraph } {
+needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
     let selected = selected_dataset(query, dataset)?
     if selected is .Some(data) { return construct_graph(query, data) }
     construct_graph(query, dataset)
 }
 
-priv fn construct_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple> needs { std.sys.Clock } {
+priv fn construct_graph(query: Query, dataset: semantic.rdf.Dataset) -> Vec<semantic.rdf.Triple>
+needs { std.sys.Clock, std.sys.Random } {
     let .Some(template) = query.template else { return [] }
     if query.modifiers.limit == 0 || template.triples.is_empty() { return [] }
     let index = index_dataset(dataset, query)
