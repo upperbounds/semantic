@@ -2,7 +2,7 @@ namespace semantic_server
 
 /// Answer SPARQL queries over HTTP from RDF files held in memory.
 @derive(cli.Command)
-@cli.Command(name: "semantic-serve", after_help: "Queries go to /sparql. The data is read once at startup and never changed.\nThe server has no authentication or TLS, so use --host only on a network you trust.")
+@cli.Command(name: "semantic-serve", after_help: "Queries go to /sparql. Send the process SIGHUP to load changed files;\nif they have errors, it keeps the data it has.\nThe server has no authentication or TLS, so use --host only on a network you trust.")
 pub struct Args {
     /// Port to listen on; 0 picks a free one
     @cli.Command(short: "p", default: "3030", value_name: "PORT") port: u16,
@@ -47,7 +47,84 @@ priv layer Routes(origins: Vec<str>): http.Exchange {
     }
 }
 
-priv layer Queries(store: std.sync.Shared<semantic.store.Store>, limits: semantic.sparql.Limits, origins: Vec<str>): http.WorkerHandler
+// The store that new queries use. Each query holds its own reference, so a reload can replace
+// the store while earlier queries finish on the old one.
+priv struct Current {
+    store: std.sync.Shared<semantic.store.Store>,
+}
+
+priv fn Current.release(move current: Current) {
+    let Current { store } = move current
+    std.sync.Shared.release(move store)
+}
+
+priv fn open(args: Args) -> Current needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    Current { store: std.sync.Shared.new(semantic.store.Store.open(semantic.load_files(args.files, args.from, args.base)?)) }
+}
+
+priv fn count(current: Current) -> u64 {
+    std.sync.Shared.with(current.store, { opened =>
+        let dataset = opened.document().dataset
+        let total = dataset.default_graph.len()
+        for graph in dataset.named_graphs.values_view() { total += graph.len() }
+        total
+    })
+}
+
+priv fn reload(args: Args, shared: std.sync.Shared<std.sync.Mutex<Current>>) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        if args.files.contains("-") {
+            fail semantic.Failed { message: "standard input cannot be read again", status: 1 }
+        }
+        let next = open(args)?
+        let triples = count(next)
+        let previous = std.sync.Shared.with_mutex(shared, { mut current => std.mem.replace(mut current, move next) })
+        previous.release()
+        std.sys.Stdio.eprintln("reloaded: serving $triples triples")
+    } catch {
+        semantic.Failed { message, .. } => std.sys.Stdio.eprintln("$message\nreload failed: still serving the previous data"),
+    }
+}
+
+priv const POLL_NS: u64 = 100_000_000
+// The signal can arrive shortly before the terminal is gone, so keep checking for a second.
+priv const TERMINAL_CHECKS: u64 = 10
+
+// Whether the terminal on standard error is gone. Linux no longer counts a closed terminal as
+// one; macOS does, but reports that it hung up.
+priv fn terminal_closed() -> bool needs { std.sys.Stdio, std.os.Libc } {
+    if !std.sys.Stdio.is_tty(2) { return true }
+    let descriptors = std.os.poll_batch(2, std.os.POLLHUP)
+    let reported = std.os.Libc.poll(mut descriptors, std.ffi.CNfds.from_u64(1), 0) ?? 0
+    reported > 0
+}
+
+// Reloads after each hangup signal, which the HTTP server counts as a new generation. Closing a
+// terminal sends the same signal, so a server whose terminal is gone stops instead of running on
+// unseen.
+priv fn reload_on_hangup(args: Args, handle: http.ServerHandle, loaded: u64, in_terminal: bool,
+shared: std.sync.Shared<std.sync.Mutex<Current>>) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let seen = loaded
+    let checks: u64 = 0
+    while !handle.wait_timeout(POLL_NS) {
+        let generation = handle.generation()
+        let received = generation != seen
+        if received { checks = TERMINAL_CHECKS }
+        if checks > 0 {
+            checks -= 1
+            if in_terminal && terminal_closed() {
+                handle.shutdown()
+                return
+            }
+        }
+        if received {
+            seen = generation
+            reload(args, shared)
+        }
+    }
+}
+
+priv layer Queries(shared: std.sync.Shared<std.sync.Mutex<Current>>, limits: semantic.sparql.Limits, origins: Vec<str>): http.WorkerHandler
 needs { std.sys.Clock, std.sys.Random } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let request = try {
@@ -61,7 +138,9 @@ needs { std.sys.Clock, std.sys.Random } {
         } catch {
             std.Malformed { .. } => return .Reply(http.Response.text(400, "the request is not valid UTF-8\n")),
         }
+        let store = std.sync.Shared.with_mutex(shared, { mut current => current.store.share() })
         let reply = std.sync.Shared.with(store, { opened => semantic_server.protocol.respond(opened, limits, request) })
+        std.sync.Shared.release(move store)
         let response = http.Response.text(reply.status, reply.body)
             .with_content_type(reply.content_type)
             .with_header("Vary", "Accept, Origin")
@@ -71,33 +150,34 @@ needs { std.sys.Clock, std.sys.Random } {
     }
 }
 
-priv fn serve(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { semantic.Failed } {
+priv fn serve(args: Args) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks } fails { semantic.Failed } {
     let address = std.sys.Ipv4Addr.parse(args.host) catch {
         std.Malformed { .. } => fail semantic.Failed { message: "--host needs an IPv4 address, not '${args.host}'", status: 2 },
     }
-    let store = std.sync.Shared.new(semantic.store.Store.open(semantic.load_files(args.files, args.from, args.base)?))
-    defer std.sync.Shared.release(move store)
+    // Ask now, because the terminal can close at any time.
+    let in_terminal = std.sys.Stdio.is_tty(2)
+    let first = open(args)?
+    let triples = count(first)
+    let shared = std.sync.Shared.new_mutex(move first)
+    defer std.sync.Shared.release_mutex_with(move shared, { move last => last.release() })
     let memory = args.memory.saturating_mul(1_000_000)
     let limits = semantic.sparql.Limits { time_ms: .Some(args.timeout.saturating_mul(1000)), memory: .Some(memory) }
-    let triples = std.sync.Shared.with(store, { opened =>
-        let dataset = opened.document().dataset
-        let total = dataset.default_graph.len()
-        for graph in dataset.named_graphs.values_view() { total += graph.len() }
-        total
-    })
     try {
         let pool = http.WorkerPool.new(http.WorkerConfig {
             workers: std.num.min(WORKERS, http.WorkerPool.max_workers()),
             offload: http.OffloadOptions { max_in_flight: MAX_WAITING }, max_response_bytes: memory,
         })?
         defer pool.release()
-        let signals = std.sys.Signals.open([.Int, .Term])?
+        let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
         defer signals.close() ?? ()
         let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: address.bits(), port: args.port })?
         defer handle.release()
         std.sys.Stdio.eprintln("serving $triples triples at http://${args.host}:${handle.port()}/sparql")
-        provide { Queries(store, limits, args.allow_origin), Routes(args.allow_origin), http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+        provide { Queries(shared, limits, args.allow_origin), Routes(args.allow_origin), http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+            let loaded = handle.generation()
             scope {
+                let reloads = fork { reload_on_hangup(args, handle, loaded, in_terminal, shared) }
+                defer std.tasks.Task.join_ok(move reloads)
                 let workers = fork { pool.run() }
                 // Closing the pool lets the workers finish, so join them after it.
                 defer std.tasks.Task.join_ok(move workers)
@@ -113,7 +193,7 @@ priv fn serve(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { semant
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         cli.run_as<Args>("semantic-serve", "0.1.0") { args =>
             try {
                 serve(args)?
