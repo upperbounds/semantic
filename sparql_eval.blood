@@ -1,8 +1,17 @@
 namespace semantic.sparql
 
+/// The rows of a SELECT query. Every row has one cell per column; an unbound variable is `.None`.
 pub struct Result {
     pub columns: Vec<str>,
     pub rows: Vec<Vec<Option<semantic.rdf.Object>>>,
+}
+
+/// The position of a variable's cell in each row, or `.None` if the query did not select it.
+pub fn Result.column(result: Result, name: str) -> Option<u64> {
+    for i in 0..result.columns.len() {
+        if result.columns[i] == name { return .Some(i) }
+    }
+    .None
 }
 
 priv struct GraphIndex {
@@ -12,9 +21,19 @@ priv struct GraphIndex {
     incoming: Map<semantic.rdf.Object, Vec<u64>>,
 }
 
-priv struct DatasetIndex {
+/// Indexes over one dataset, reusable by any number of queries.
+pub struct Index {
     default_graph: GraphIndex,
     named_graphs: Map<semantic.rdf.Node, GraphIndex>,
+    // Labels that generated blank nodes must avoid.
+    blanks: Set<str>,
+    blank_prefix: str,
+}
+
+// One query's view of the indexes, with the state that belongs to that evaluation.
+priv struct DatasetIndex {
+    default_graph: view GraphIndex,
+    named_graphs: view Map<semantic.rdf.Node, GraphIndex>,
     now: semantic.rdf.Object,
     blank_nodes: BlankNodes,
 }
@@ -58,18 +77,40 @@ priv fn index_graph(triples: Vec<semantic.rdf.Triple>, endpoints: EndpointIndexe
     move graph
 }
 
-priv fn index_dataset(dataset: semantic.rdf.Dataset, query: Query) -> DatasetIndex needs { std.sys.Clock } {
-    // Every group and subquery evaluates against this one wall-clock reading.
-    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+priv fn build_index(dataset: semantic.rdf.Dataset, endpoints: EndpointIndexes, needs_blanks: bool) -> Index {
     let named: Map<semantic.rdf.Node, GraphIndex> = Map.new()
     let names = dataset.named_graphs.keys_view()
     let graphs = dataset.named_graphs.values_view()
-    for i in 0..names.len() { named.insert(names[i].clone(), index_graph(graphs[i], query.endpoints)) }
+    for i in 0..names.len() { named.insert(names[i].clone(), index_graph(graphs[i], endpoints)) }
+    let blanks = if needs_blanks { dataset_blanks(dataset) } else { Set.new<str>() }
+    let prefix = blank_prefix(blanks)
+    Index {
+        default_graph: index_graph(dataset.default_graph, endpoints), named_graphs: move named,
+        blanks: move blanks, blank_prefix: move prefix,
+    }
+}
+
+/// Builds every index, so that any query can use the result.
+pub fn Index.new(dataset: semantic.rdf.Dataset) -> Index {
+    build_index(dataset, EndpointIndexes { outgoing: true, incoming: true }, true)
+}
+
+// Builds only what one query needs.
+priv fn index_for(query: Query, dataset: semantic.rdf.Dataset) -> Index {
+    let endpoints = query.endpoints
+    if query.form == .Describe { endpoints.outgoing = true }
+    let template_blanks = if query.template is .Some(template) { !template.blanks.is_empty() } else { false }
+    build_index(dataset, endpoints, query.has_bnode || template_blanks)
+}
+
+priv fn begin(query: Query, index: Index) -> DatasetIndex from { index } needs { std.sys.Clock } {
+    // Every group and subquery evaluates against this one wall-clock reading.
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
     DatasetIndex {
-        default_graph: index_graph(dataset.default_graph, query.endpoints), named_graphs: move named,
+        default_graph: index.default_graph, named_graphs: index.named_graphs,
         now: .Value(semantic.rdf.Literal { lexical: move now, kind: .Datatype("${XSD}dateTime") }),
         blank_nodes: BlankNodes {
-            prefix: if query.has_bnode { blank_prefix(dataset) } else { "" },
+            prefix: if query.has_bnode { index.blank_prefix.clone() } else { "" },
             next: std.cell.Cell.new(0u64),
         },
     }
@@ -285,13 +326,8 @@ priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec
     move rows
 }
 
-/// Tests whether an ASK query has a solution after its modifiers.
-pub fn ask(query: Query, dataset: semantic.rdf.Dataset) -> bool needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
-    let selected = selected_dataset(query, dataset)?
+priv fn ask(query: Query, index: DatasetIndex) -> bool needs { std.sys.Random } {
     if query.modifiers.limit == 0 { return false }
-    let index = if selected is .Some(data) { index_dataset(data, query) } else {
-        index_dataset(dataset, query)
-    }
     query_rows(query, index, index.default_graph).len() > query.modifiers.offset
 }
 
@@ -310,15 +346,9 @@ priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex)
     move solutions.rows
 }
 
-/// Evaluates a SELECT query without mutating the input dataset.
-pub fn select(query: Query, dataset: semantic.rdf.Dataset) -> Result needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
-    let selected = selected_dataset(query, dataset)?
+priv fn select(query: Query, index: DatasetIndex) -> Result needs { std.sys.Random } {
     let columns: Vec<str> = []
     for column in query.columns { columns.push(column.name.clone()) }
-    if query.modifiers.limit == 0 { return Result { columns: move columns, rows: [] } }
-    let index = if selected is .Some(data) { index_dataset(data, query) } else {
-        index_dataset(dataset, query)
-    }
     Result { columns: move columns, rows: select_rows(query, index, index.default_graph) }
 }
 

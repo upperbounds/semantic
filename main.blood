@@ -373,29 +373,24 @@ priv fn query_warnings(query: semantic.sparql.Query, source: QuerySource, datase
 
 priv fn evaluate(query: semantic.sparql.Query, dataset: semantic.rdf.Dataset, format: Option<QueryFormat>) -> str
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.sparql.MissingGraph, semantic.sparql.InvalidXmlCharacter } {
-    if query.is_ask {
-        let answer = semantic.sparql.ask(query, dataset)?
-        return match format {
+    match semantic.sparql.run(query, dataset)? {
+        .Graph(triples) => semantic.turtle.write(triples, query.prefixes),
+        .Boolean(answer) => match format {
             .Some(.Json) => semantic.sparql.ask_json(answer),
             .Some(.Xml) => semantic.sparql.ask_xml(answer),
             _ => if answer { "true\n" } else { "false\n" },
-        }
-    }
-    if semantic.sparql.is_construct(query) {
-        return semantic.turtle.write(semantic.sparql.construct(query, dataset)?, query.prefixes)
-    }
-    if semantic.sparql.is_describe(query) {
-        return semantic.turtle.write(semantic.sparql.describe(query, dataset)?, query.prefixes)
-    }
-    let result = semantic.sparql.select(query, dataset)?
-    // Scripts and agents read a pipe, so they get the standard format.
-    let chosen = format ?? (if std.sys.Stdio.is_tty(1) { QueryFormat.Table } else { QueryFormat.Tsv })
-    match chosen {
-        .Table => semantic.sparql.table(result, query.prefixes),
-        .Tsv => semantic.sparql.tsv(result),
-        .Json => semantic.sparql.json(result),
-        .Csv => semantic.sparql.csv(result),
-        .Xml => semantic.sparql.xml(result)?,
+        },
+        .Rows(result) => {
+            // Scripts and agents read a pipe, so they get the standard format.
+            let chosen = format ?? (if std.sys.Stdio.is_tty(1) { QueryFormat.Table } else { QueryFormat.Tsv })
+            match chosen {
+                .Table => semantic.sparql.table(result, query.prefixes),
+                .Tsv => semantic.sparql.tsv(result),
+                .Json => semantic.sparql.json(result),
+                .Csv => semantic.sparql.csv(result),
+                .Xml => semantic.sparql.xml(result)?,
+            }
+        },
     }
 }
 
@@ -406,10 +401,10 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
     let data = load_all(source.data, from, base)?
     let query = parse_query(source, data)?
     if format is .Some(chosen) {
-        if semantic.sparql.is_construct(query) || semantic.sparql.is_describe(query) {
+        if query.form == .Construct || query.form == .Describe {
             fail failed("${source.name}: --format is only supported for SELECT and ASK results")
         }
-        if query.is_ask && chosen != .Json && chosen != .Xml {
+        if query.form == .Ask && chosen != .Json && chosen != .Xml {
             fail failed("${source.name}: ASK supports --format json or xml; omit --format for plain true/false")
         }
     }
