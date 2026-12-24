@@ -114,6 +114,17 @@ python3 tests/sparql_benchmark.py --server-binary ./semantic-serve --sizes 10000
 
 The `semantic` executable grew from 2,273,226 to 2,289,785 bytes, and `semantic-serve` from 2,806,775 to 2,806,806.
 
+### RDFS memory
+
+RDFS inference stores terms the same way, and adds inferred facts to the loaded graph instead of copying it. This table compares the RDFS query in version 0.4.0 (engine source `34256d0`) with `e78f258`, on the same machine as above. The builds took turns, with two rounds of one warmup and five timed runs each. Times are medians of all ten runs:
+
+| Triples | Time before (ms) | Time after (ms) | Peak RSS before (MiB) | Peak RSS after (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 43,124 | 27.90 | 20.08 | 41.1 | 18.8 |
+| 431,249 | 305.28 | 202.67 | 442.9 | 163.9 |
+
+The other default workloads stayed within 4% on time and used the same memory. The `semantic` executable grew from 2,289,786 to 2,389,275 bytes, mostly for RDF/XML input.
+
 ### Initial baseline
 
 Engine source `082116b`, built with `blood build` on an AMD Ryzen 7 255 running x86-64 Linux 7.3.9 (Blood 0.0.20, Python 3.14.10, GCC 16.2.1 for the timing helper). Each measurement used one warmup and three timed runs. It covers the three workloads that existed then.
