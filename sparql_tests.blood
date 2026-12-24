@@ -1182,6 +1182,31 @@ test "SPARQL subqueries export only projected variables and preserve duplicate s
     assert tsv(select_fixed(query, dataset)?) == "?hidden\t?x\n9\t1\n9\t1\n"
 }
 
+test "SPARQL matches repeated variables, shared terms, and terms the graph lacks" {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        :a :p :a, :b . :b :p :c . :p :p :p . :c :q 1, "1" . :a :p :a .
+        :g { :b :p :b . :z :p :a . }
+        """,
+        "",
+    )?
+    for (text, expected) in [
+        ("SELECT ?x { ?x :p ?x }", "?x\n<urn:ex:a>\n<urn:ex:p>\n"),
+        ("SELECT ?x { ?x ?x ?x }", "?x\n<urn:ex:p>\n"),
+        ("SELECT ?x { :c :q ?x }", "?x\n1\n\"1\"\n"),
+        // The default graph lacks :z, but the named graph has it.
+        ("SELECT ?x { :z :p ?x }", "?x\n"),
+        ("SELECT ?x { GRAPH ?g { :z :p ?x } ?x :p :b }", "?x\n<urn:ex:a>\n"),
+        ("SELECT ?x { :z :p* ?x }", "?x\n<urn:ex:z>\n"),
+        ("SELECT ?x { :a :p+ ?x }", "?x\n<urn:ex:a>\n<urn:ex:b>\n<urn:ex:c>\n"),
+    ] {
+        assert tsv(select_fixed(parse("PREFIX : <urn:ex:> $text", "")?, dataset)?) == expected
+    }
+    assert ask_fixed(parse("ASK { <urn:ex:z> <urn:ex:p>* <urn:ex:z> }", "")?, dataset)?
+    assert !ask_fixed(parse("ASK { <urn:ex:z> <urn:ex:p>* <urn:ex:y> }", "")?, dataset)?
+}
+
 test "SPARQL subquery expressions and paths use the active named graph" {
     let dataset = semantic.trig.parse(
         """

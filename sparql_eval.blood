@@ -14,14 +14,6 @@ pub fn Result.column(result: Result, name: str) -> Option<u64> {
     .None
 }
 
-priv struct GraphIndex {
-    triples: Vec<[semantic.rdf.Object; 3]>,
-    predicates: Map<str, Vec<u64>>,
-    outgoing: Map<semantic.rdf.Object, Vec<u64>>,
-    incoming: Map<semantic.rdf.Object, Vec<u64>>,
-    has_blanks: bool,
-}
-
 /// Indexes over one dataset, reusable by any number of queries.
 pub struct Index {
     default_graph: GraphIndex,
@@ -97,29 +89,6 @@ priv struct Solutions {
     offset: u64,
 }
 
-priv fn index_graph(triples: Vec<semantic.rdf.Triple>, endpoints: EndpointIndexes) -> GraphIndex {
-    let seen: Set<semantic.rdf.Triple> = Set.new()
-    let graph = GraphIndex { triples: [], predicates: Map.new(), outgoing: Map.new(), incoming: Map.new(), has_blanks: false }
-    for triple in triples {
-        if seen.insert(triple.clone()) {
-            if triple.subject is .Blank(_) || triple.object is .Resource(.Blank(_)) { graph.has_blanks = true }
-            let index = graph.predicates.ensure_str(triple.predicate, [])
-            let edge = graph.triples.len()
-            graph.predicates.push_at(index, edge)
-            if endpoints.outgoing {
-                let subject = graph.outgoing.ensure(.Resource(triple.subject.clone()), [])
-                graph.outgoing.push_at(subject, edge)
-            }
-            if endpoints.incoming {
-                let object = graph.incoming.ensure(triple.object.clone(), [])
-                graph.incoming.push_at(object, edge)
-            }
-            graph.triples.push([.Resource(triple.subject.clone()), .Resource(.Iri(triple.predicate.clone())), triple.object.clone()])
-        }
-    }
-    move graph
-}
-
 priv fn build_index(dataset: semantic.rdf.Dataset, endpoints: EndpointIndexes, needs_blanks: bool) -> Index {
     let named: Map<semantic.rdf.Node, GraphIndex> = Map.new()
     let names = dataset.named_graphs.keys_view()
@@ -186,36 +155,59 @@ mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.s
         return
     }
     let .Triple(slots) = steps[at] else { return }
-    let candidates: Option<view Vec<u64>> = if semantic.internal.matching.bound(slots[1], bindings) is .Some(predicate) {
-        let .Resource(.Iri(iri)) = predicate else { return }
-        let .Some(indices) = index.predicates.get_view_str(iri) else { return }
-        .Some(indices)
-    } else {
-        .None
+    // The IDs of the terms that are already known. A term that the graph lacks matches nothing.
+    let known: [Option<u32>; 3] = [.None, .None, .None]
+    for i in 0..3 {
+        let id = match slots[i] {
+            .Constant(term) => term_id(index, term),
+            .Variable(slot) => {
+                let .Some(term) = bindings[slot] else { continue }
+                term_id(index, term)
+            },
+        }
+        if id.is_none() { return }
+        known[i] = id
     }
-    let count = if candidates is .Some(indices) { indices.len() } else { index.triples.len() }
-    if !index.outgoing.is_empty() && semantic.internal.matching.bound(slots[0], bindings) is .Some(subject) {
-        let .Some(indices) = index.outgoing.get_view(subject) else { return }
-        if indices.len() < count {
-            candidates = .Some(indices)
-            count = indices.len()
+    let triples = index.triples.items_view()
+    let places: Option<[u32]> = .None
+    let count = triples.len()
+    if known[1] is .Some(predicate) {
+        let edges = edges_of(index.predicates, predicate)
+        places = .Some(edges)
+        count = edges.len()
+    }
+    if known[0] is .Some(subject) && !index.outgoing.starts.is_empty() {
+        let edges = edges_of(index.outgoing, subject)
+        if edges.len() < count {
+            places = .Some(edges)
+            count = edges.len()
         }
     }
-    if !index.incoming.is_empty() && semantic.internal.matching.bound(slots[2], bindings) is .Some(object) {
-        let .Some(indices) = index.incoming.get_view(object) else { return }
-        if indices.len() < count {
-            candidates = .Some(indices)
-            count = indices.len()
+    if known[2] is .Some(object) && !index.incoming.starts.is_empty() {
+        let edges = edges_of(index.incoming, object)
+        if edges.len() < count {
+            places = .Some(edges)
+            count = edges.len()
         }
     }
-    // Every bucket is in graph order, so probing a narrower bucket preserves row order.
+    // Edges are in graph order, so probing a shorter list preserves row order.
     let added: Vec<u64> = []
     for i in 0..count {
         if is_full(found) || exhausted(dataset.budget) { return }
-        let triple = if candidates is .Some(indices) { indices[i] } else { i }
-        if semantic.internal.matching.triple(slots, index.triples[triple], mut bindings, mut added) {
-            match_basic(mut found, dataset, index, steps, mut bindings, at + 1, end)
+        let triple = ids(triples[if places is .Some(edges) { edges[i].to_u64() } else { i }])
+        let matches = true
+        for part in 0..3 {
+            if known[part] is .Some(id) && triple[part] != id { matches = false }
         }
+        if !matches { continue }
+        for part in 0..3 {
+            if known[part].is_none() &&
+                !semantic.internal.matching.bind(slots[part], term_at(index, triple[part]), mut bindings, mut added) {
+                matches = false
+                break
+            }
+        }
+        if matches { match_basic(mut found, dataset, index, steps, mut bindings, at + 1, end) }
         semantic.internal.matching.undo(mut bindings, mut added)
     }
 }
