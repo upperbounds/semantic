@@ -26,8 +26,14 @@ priv fn media_type(content_type: str) -> str {
     content_type[0..content_type.find(";") ?? content_type.len()].trim().lower()
 }
 
-// Finds the query text, or explains why the request is not a query.
-priv fn query_text(request: Request) -> str fails { Reply } {
+priv struct Operation {
+    query: str,
+    default_graphs: Vec<str>,
+    named_graphs: Vec<str>,
+}
+
+// Finds the query and its dataset, or explains why the request is not a query.
+priv fn operation(request: Request) -> Operation fails { Reply } {
     let fields = http.Form.parse(request.parameters)
     let queries: Vec<str> = []
     if request.post {
@@ -38,18 +44,31 @@ priv fn query_text(request: Request) -> str fails { Reply } {
             _ => fail problem(415, "send a query as application/sparql-query or application/x-www-form-urlencoded"),
         }
     }
+    let default_graphs: Vec<str> = []
+    let named_graphs: Vec<str> = []
     for (name, value) in fields {
         match name {
             "query" => queries.push(value.clone()),
             "update" => fail problem(403, "this endpoint is read-only"),
-            // Ignoring these would answer from the wrong dataset.
-            "default-graph-uri" | "named-graph-uri" => fail problem(400, "$name is not supported; use FROM or FROM NAMED in the query"),
+            "default-graph-uri" => default_graphs.push(value.clone()),
+            "named-graph-uri" => named_graphs.push(value.clone()),
             _ => {},
         }
     }
     if queries.len() != 1 { fail problem(400, "expected exactly one 'query', found ${queries.len()}") }
-    queries[0].clone()
+    Operation { query: queries[0].clone(), default_graphs: move default_graphs, named_graphs: move named_graphs }
 }
+
+// Clients request the endpoint itself to learn what it is. `<>` is the address they used.
+priv const DESCRIPTION: str = "@prefix sd: <http://www.w3.org/ns/sparql-service-description#> .
+@prefix format: <http://www.w3.org/ns/formats/> .
+
+[] a sd:Service ;
+    sd:endpoint <> ;
+    sd:supportedLanguage sd:SPARQL11Query ;
+    sd:resultFormat format:SPARQL_Results_JSON, format:SPARQL_Results_XML, format:SPARQL_Results_CSV,
+        format:SPARQL_Results_TSV, format:Turtle, format:N-Triples, format:JSON-LD .
+"
 
 priv fn choose(request: Request, offers: Vec<str>) -> u64 fails { Reply } {
     let .Some(index) = semantic_server.accept.choose(request.accept, offers) else {
@@ -85,7 +104,8 @@ priv fn encode(request: Request, query: semantic.sparql.Query, answer: semantic.
         },
         .Graph(triples) => {
             let offers: Vec<str> = ["text/turtle", "application/n-triples", "application/ld+json"]
-            let index = choose(request, offers)?
+            // Some clients accept only RDF/XML but read Turtle when the reply is labeled as such.
+            let index = semantic_server.accept.choose(request.accept, offers) ?? 0
             let body = match index {
                 1 => semantic.ntriples.serialize(triples),
                 2 => semantic.jsonld.serialize(semantic.rdf.Dataset { default_graph: triples.clone(), named_graphs: Map.new() }),
@@ -100,8 +120,13 @@ priv fn encode(request: Request, query: semantic.sparql.Query, answer: semantic.
 /// Answers one SPARQL Protocol query. Problems are plain-text replies.
 pub fn respond(store: semantic.store.Store, limits: semantic.sparql.Limits, request: Request) -> Reply
 needs { std.sys.Clock, std.sys.Random } {
+    if !request.post && request.parameters.is_empty() {
+        return Reply { status: 200, content_type: "text/turtle; charset=utf-8", body: DESCRIPTION }
+    }
     try {
-        let query = store.prepare(query_text(request)?)?
+        let Operation { query: text, default_graphs, named_graphs } = operation(request)?
+        let query = store.prepare(text)?
+        if !default_graphs.is_empty() || !named_graphs.is_empty() { query.use_dataset(default_graphs, named_graphs) }
         let answer = store.run_within(query, limits)?
         encode(request, query, answer)?
     } catch {

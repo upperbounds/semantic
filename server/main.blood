@@ -12,6 +12,8 @@ pub struct Args {
     @cli.Command(default: "30", value_name: "SECONDS") timeout: u64,
     /// Approximate memory one query may use
     @cli.Command(default: "512", value_name: "MB") memory: u64,
+    /// Website allowed to query from a browser, such as https://yasgui.org; * allows every site
+    @cli.Command(value_name: "ORIGIN") allow_origin: Vec<str>,
     /// Input format, instead of using the file extension
     @cli.Command(value_name: "FORMAT") from: Option<semantic.format.Format>,
     /// Base IRI for relative IRIs in the data and queries
@@ -24,7 +26,14 @@ priv const WORKERS: u64 = 4
 // Queries that wait for a worker. More are refused with 503.
 priv const MAX_WAITING: u64 = 64
 
-priv layer Routes: http.Exchange {
+priv fn cors(origins: Vec<str>) -> http.CorsConfig {
+    http.CorsConfig {
+        allow_origins: origins.clone(), allow_methods: "GET, POST", allow_headers: "Accept, Content-Type",
+        max_age_secs: .Some(600),
+    }
+}
+
+priv layer Routes(origins: Vec<str>): http.Exchange {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add_with_plan(.Get, "/sparql", 1, .Worker {})?
@@ -32,12 +41,13 @@ priv layer Routes: http.Exchange {
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.cors_preflight(cors(origins)) is .Some(answer) { return .Reply(answer) }
         if http.unmatched_response(req) is .Some(answer) { return .Reply(answer) }
         .Reply(http.Response.text(200, "This is a SPARQL endpoint. Send queries to /sparql, for example:\n\ncurl --data-urlencode 'query=SELECT * { ?s ?p ?o } LIMIT 10' http://HOST/sparql\n"))
     }
 }
 
-priv layer Queries(store: std.sync.Shared<semantic.store.Store>, limits: semantic.sparql.Limits): http.WorkerHandler
+priv layer Queries(store: std.sync.Shared<semantic.store.Store>, limits: semantic.sparql.Limits, origins: Vec<str>): http.WorkerHandler
 needs { std.sys.Clock, std.sys.Random } {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let request = try {
@@ -52,12 +62,12 @@ needs { std.sys.Clock, std.sys.Random } {
             std.Malformed { .. } => return .Reply(http.Response.text(400, "the request is not valid UTF-8\n")),
         }
         let reply = std.sync.Shared.with(store, { opened => semantic_server.protocol.respond(opened, limits, request) })
-        .Reply(
-            http.Response.text(reply.status, reply.body)
-                .with_content_type(reply.content_type)
-                .with_header("Vary", "Accept")
-                .with_header("X-Content-Type-Options", "nosniff"),
-        )
+        let response = http.Response.text(reply.status, reply.body)
+            .with_content_type(reply.content_type)
+            .with_header("Vary", "Accept, Origin")
+            .with_header("X-Content-Type-Options", "nosniff")
+        req.apply_cors(mut response, cors(origins))
+        .Reply(response)
     }
 }
 
@@ -86,7 +96,7 @@ priv fn serve(args: Args) needs { std.sys.Host, std.tasks.Tasks } fails { semant
         let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: address.bits(), port: args.port })?
         defer handle.release()
         std.sys.Stdio.eprintln("serving $triples triples at http://${args.host}:${handle.port()}/sparql")
-        provide { Queries(store, limits), Routes, http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+        provide { Queries(store, limits, args.allow_origin), Routes(args.allow_origin), http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
             scope {
                 let workers = fork { pool.run() }
                 // Closing the pool lets the workers finish, so join them after it.
