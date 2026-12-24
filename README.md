@@ -294,6 +294,40 @@ python3 tests/sparql_conformance.py --binary ./semantic
 
 Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout at the required revision. The N3 and JSON-LD runners accept `--jobs N`. The SPARQL runner requires RDFLib 7.6 or later and accepts `--compare-rdflib` to also compare RDFLib's evaluator against the W3C results. These runners cover selected fixtures; see `tests/jsonld_cases.json` and `tests/sparql_cases.json`.
 
+### SPARQL benchmark
+
+```sh
+blood build
+python3 tests/sparql_benchmark.py
+python3 tests/sparql_benchmark.py --sizes 1000 4000 10000 --repeats 5 --json > benchmark.json
+```
+
+The runner generates deterministic Turtle datasets at each size and verifies the complete TSV results for three workloads:
+
+- **Selective join:** join two properties for the roughly 1 in 16 resources that match a marker.
+- **Property path:** follow a transitive chain with shortcut edges from one bound starting node.
+- **Grouped sort:** sum values in buckets and sort the totals, with ties broken by bucket IRI.
+
+Measurements include starting the CLI, parsing the dataset and query, evaluating it, and writing TSV. Dataset generation, result verification, and the default one warmup per workload and size are excluded. The table reports median elapsed time and the largest peak RSS among measured runs; `--json` includes every sample. Use `--binary` to compare builds on the same machine, `--workload` to rerun a single query shape, and `--warmups` to change the warmup count. The runner needs Python 3.9+ and a C compiler (`CC` or `cc`) on Linux or macOS; it uses no network or third-party Python packages.
+
+#### Initial baseline
+
+Engine source `082116b`, built with `blood build` on an AMD Ryzen 7 255 running x86-64 Linux 7.3.9 (Blood 0.0.20, Python 3.14.10, GCC 16.2.1 for the timing helper). Each measurement used one warmup and three timed runs.
+
+| Resources | Triples | Workload | Median time (ms) | Max peak RSS (MiB) |
+| ---: | ---: | --- | ---: | ---: |
+| 1,000 | 4,312 | Selective join | 4.12 | 6.48 |
+| 1,000 | 4,312 | Property path | 5.65 | 6.87 |
+| 1,000 | 4,312 | Grouped sort | 4.35 | 6.44 |
+| 4,000 | 17,249 | Selective join | 25.49 | 17.73 |
+| 4,000 | 17,249 | Property path | 16.92 | 20.80 |
+| 4,000 | 17,249 | Grouped sort | 16.25 | 21.54 |
+| 10,000 | 43,124 | Selective join | 112.79 | 44.95 |
+| 10,000 | 43,124 | Property path | 39.08 | 46.92 |
+| 10,000 | 43,124 | Grouped sort | 35.17 | 44.88 |
+
+The selective join had the largest increase in elapsed time across these sizes. These measurements are a reference for comparison on the same machine, rather than pass/fail thresholds.
+
 ## Current scope
 
 The project is experimental. In particular, JSON-LD support is limited to expanded documents and a subset of JSON-LD 1.1 with inline contexts. Remote contexts and features including `@reverse`, `@nest`, `@direction`, protected contexts, and several container modes are not implemented. N3-to-RDF conversion rejects variables, quoted formulas, literal subjects, non-IRI predicates, and other constructs that have no RDF dataset representation.
