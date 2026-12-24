@@ -1,5 +1,20 @@
 namespace semantic.shacl
 
+test "SHACL string constraints count Unicode and report each repeated language once" {
+    let data = semantic.turtle.parse("""
+        <urn:subject> <urn:label> "🌳é"@en, "🌳à"@EN, "🌳ï"@en, "🌳ê"@en-GB .
+        """, "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:shape> sh:targetNode <urn:subject> ; sh:path <urn:label> ;
+            sh:minLength 2 ; sh:maxLength 2 ; sh:pattern "^🌳" ; sh:languageIn ( "EN" ) ; sh:uniqueLang true .
+        """, "")?
+    let report = validate(data, shapes)?
+    assert report.violations.len() == 1
+    assert report.violations[0].component == "${SH}UniqueLangConstraintComponent"
+    assert report.violations[0].value.is_none()
+}
+
 test "SHACL alternative and repetition paths handle shared endpoints, cycles, and empty walks" {
     let data = semantic.turtle.parse("""
         <urn:start> <urn:p> <urn:next> ; <urn:q> <urn:next> .

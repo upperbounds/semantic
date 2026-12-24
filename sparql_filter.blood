@@ -733,7 +733,8 @@ active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Clock, std.sy
     .Some(.Value(semantic.rdf.Literal { lexical: move lexical, kind: move kind }))
 }
 
-priv fn language_match(tag: str, range: str) -> bool {
+/// Match an RFC 4647 basic language range, as used by SPARQL LANGMATCHES.
+pub fn language_match(tag: str, range: str) -> bool {
     if tag.is_empty() || range.is_empty() { return false }
     if range == "*" { return true }
     let normalized = tag.lower()

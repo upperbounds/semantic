@@ -54,6 +54,11 @@ ex:StatusShape sh:targetSubjectsOf ex:status ;
     ] .
 ```
 
+`sh:minLength` and `sh:maxLength` count Unicode code points. `sh:pattern`
+and `sh:flags` use the same regex syntax as SPARQL `REGEX`. `sh:languageIn`
+uses basic language ranges such as `en` for `en` and `en-GB`; `sh:uniqueLang`
+requires at most one distinct value per nonempty language tag.
+
 Reports carry the shape's severity and copy its custom messages, including
 language tags, into Turtle. A warning or info result still counts as
 nonconforming. `sh:deactivated true` disables validation by that shape,
