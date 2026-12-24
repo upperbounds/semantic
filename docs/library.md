@@ -20,7 +20,7 @@ priv fn names(text: str) -> Vec<str> needs { std.sys.Clock, std.sys.Random } fai
 - To repeat a query, parse it once with `prepare` and pass it to `run_query`. A prepared query also lists `warnings` about likely mistakes.
 - `run_within` stops a query that passes a time or memory limit, for queries you do not trust.
 - A store is read-only, so several threads can query it at once.
-- Queries with `FROM` clauses build a new index each time they run.
+- A query that merges several graphs into its default graph, such as one with two `FROM` clauses, builds a new index each time it runs. So does one that combines `FROM` and `FROM NAMED` when the `FROM` graph has blank nodes. Other queries reuse the store's indexes.
 
 To create data, use the checked constructors:
 

@@ -33,6 +33,34 @@ pub fn Query.use_dataset(mut query: Query, default_graphs: Vec<str>, named_graph
     query.sources = move sources
 }
 
+// Dataset clauses that existing graph indexes can satisfy without merging any graphs.
+priv struct Selection {
+    default_graph: Option<semantic.rdf.Node>,
+    named_graphs: Set<semantic.rdf.Node>,
+}
+
+// Returns `.None` when the clauses need a new dataset, because several graphs merge into the
+// default graph, or because blank nodes in it must differ from those in the named graphs.
+priv fn select_indexed(query: Query, index: Index) -> Option<Selection> fails { MissingGraph } {
+    let default_graphs: Set<semantic.rdf.Node> = Set.new()
+    let named_graphs: Set<semantic.rdf.Node> = Set.new()
+    let has_blanks = false
+    for source in query.sources {
+        let name: semantic.rdf.Node = .Iri(source.iri.clone())
+        let .Some(graph) = index.named_graphs.get_view(name) else { fail MissingGraph { iri: source.iri.clone() } }
+        if source.named {
+            let _ = named_graphs.insert(move name)
+        } else {
+            has_blanks = has_blanks || graph.has_blanks
+            let _ = default_graphs.insert(move name)
+        }
+    }
+    if default_graphs.len() > 1 || (has_blanks && !named_graphs.is_empty()) { return .None }
+    let default_graph: Option<semantic.rdf.Node> = .None
+    for name in default_graphs.items_view() { default_graph = .Some(name.clone()) }
+    .Some(Selection { default_graph: move default_graph, named_graphs: move named_graphs })
+}
+
 priv fn selected_dataset(query: Query, dataset: semantic.rdf.Dataset) -> Option<semantic.rdf.Dataset> fails { MissingGraph } {
     if query.sources.is_empty() { return .None }
 

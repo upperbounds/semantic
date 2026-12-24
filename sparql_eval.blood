@@ -19,12 +19,15 @@ priv struct GraphIndex {
     predicates: Map<str, Vec<u64>>,
     outgoing: Map<semantic.rdf.Object, Vec<u64>>,
     incoming: Map<semantic.rdf.Object, Vec<u64>>,
+    has_blanks: bool,
 }
 
 /// Indexes over one dataset, reusable by any number of queries.
 pub struct Index {
     default_graph: GraphIndex,
     named_graphs: Map<semantic.rdf.Node, GraphIndex>,
+    // The default graph of a query that selects only named graphs.
+    empty_graph: GraphIndex,
     // Labels that generated blank nodes must avoid.
     blanks: Set<str>,
     blank_prefix: str,
@@ -34,6 +37,8 @@ pub struct Index {
 priv struct DatasetIndex {
     default_graph: view GraphIndex,
     named_graphs: view Map<semantic.rdf.Node, GraphIndex>,
+    // The named graphs that dataset clauses make visible, or `.None` for all of them.
+    visible: Option<Set<semantic.rdf.Node>>,
     now: semantic.rdf.Object,
     blank_nodes: BlankNodes,
     budget: Budget,
@@ -76,9 +81,10 @@ priv struct Solutions {
 
 priv fn index_graph(triples: Vec<semantic.rdf.Triple>, endpoints: EndpointIndexes) -> GraphIndex {
     let seen: Set<semantic.rdf.Triple> = Set.new()
-    let graph = GraphIndex { triples: [], predicates: Map.new(), outgoing: Map.new(), incoming: Map.new() }
+    let graph = GraphIndex { triples: [], predicates: Map.new(), outgoing: Map.new(), incoming: Map.new(), has_blanks: false }
     for triple in triples {
         if seen.insert(triple.clone()) {
+            if triple.subject is .Blank(_) || triple.object is .Resource(.Blank(_)) { graph.has_blanks = true }
             let index = graph.predicates.ensure_str(triple.predicate, [])
             let edge = graph.triples.len()
             graph.predicates.push_at(index, edge)
@@ -105,7 +111,7 @@ priv fn build_index(dataset: semantic.rdf.Dataset, endpoints: EndpointIndexes, n
     let prefix = blank_prefix(blanks)
     Index {
         default_graph: index_graph(dataset.default_graph, endpoints), named_graphs: move named,
-        blanks: move blanks, blank_prefix: move prefix,
+        empty_graph: index_graph([], endpoints), blanks: move blanks, blank_prefix: move prefix,
     }
 }
 
@@ -122,11 +128,18 @@ priv fn index_for(query: Query, dataset: semantic.rdf.Dataset) -> Index {
     build_index(dataset, endpoints, query.has_bnode || template_blanks)
 }
 
-priv fn begin(query: Query, index: Index, limits: Limits) -> DatasetIndex from { index } needs { std.sys.Clock } {
+priv fn begin(query: Query, index: Index, move selection: Option<Selection>, limits: Limits) -> DatasetIndex from { index } needs { std.sys.Clock } {
     // Every group and subquery evaluates against this one wall-clock reading.
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let default_graph: view GraphIndex = index.default_graph
+    let visible: Option<Set<semantic.rdf.Node>> = .None
+    if move selection is .Some(Selection { default_graph: name, named_graphs }) {
+        default_graph = index.empty_graph
+        if name is .Some(node) && index.named_graphs.get_view(node) is .Some(graph) { default_graph = graph }
+        visible = .Some(move named_graphs)
+    }
     DatasetIndex {
-        default_graph: index.default_graph, named_graphs: index.named_graphs,
+        default_graph, named_graphs: index.named_graphs, visible: move visible,
         now: .Value(semantic.rdf.Literal { lexical: move now, kind: .Datatype("${XSD}dateTime") }),
         blank_nodes: BlankNodes {
             prefix: if query.has_bnode { index.blank_prefix.clone() } else { "" },
@@ -240,15 +253,21 @@ priv fn join(left: Vec<Solution>, right: Vec<Solution>,
     move rows
 }
 
+priv fn is_visible(dataset: DatasetIndex, name: semantic.rdf.Node) -> bool {
+    if dataset.visible is .Some(names) { names.contains(name) } else { true }
+}
+
 priv fn named_rows(dataset: DatasetIndex, name: semantic.internal.matching.Slot, group: Group, empty: Vec<Option<semantic.rdf.Object>>)
 -> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
     if name is .Constant(.Resource(node)) {
+        if !is_visible(dataset, node) { return [] }
         let .Some(index) = dataset.named_graphs.get_view(node) else { return [] }
         return evaluate_group(dataset, index, group, empty, true)
     }
     let rows: Vec<Solution> = []
     let added: Vec<u64> = []
     for node in dataset.named_graphs.keys_view() {
+        if !is_visible(dataset, node) { continue }
         if dataset.named_graphs.get_view(node) is .Some(index) {
             let solutions = evaluate_group(dataset, index, group, empty, true)
             for row in solutions {
