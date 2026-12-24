@@ -89,6 +89,7 @@ priv enum Constraint {
     MaxCount(u64),
     NodeKind(Kind),
     Class(semantic.rdf.Node),
+    Datatype(str),
 }
 
 priv struct Shape {
@@ -181,7 +182,7 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
         let triple = graph.triples[i]
         if !triple.predicate.starts_with(SH) || !seen.insert(triple.clone()) { continue }
         let name = triple.predicate[SH.len()..triple.predicate.len()]
-        if name == "minCount" || name == "maxCount" || name == "nodeKind" {
+        if name == "minCount" || name == "maxCount" || name == "nodeKind" || name == "datatype" {
             if !single.insert(name.clone()) { fail shape_error(id, "expected at most one sh:$name") }
         }
         let value = triple.object
@@ -209,6 +210,10 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 shape.constraints.push(if name == "minCount" { .MinCount(limit) } else { .MaxCount(limit) })
             },
             "nodeKind" => shape.constraints.push(.NodeKind(kind(value, id)?)),
+            "datatype" => {
+                let .Resource(.Iri(iri)) = value else { fail shape_error(id, "sh:datatype requires an IRI") }
+                shape.constraints.push(.Datatype(iri.clone()))
+            },
             _ => fail shape_error(id, "unsupported SHACL feature sh:$name"),
         }
     }
@@ -224,6 +229,15 @@ priv fn matches_kind(kind: Kind, value: semantic.rdf.Object) -> bool {
         .BlankNodeOrLiteral => !(value is .Resource(.Iri(_))),
         .IriOrLiteral => !(value is .Resource(.Blank(_))),
     }
+}
+
+priv fn matches_datatype(expected: str, value: semantic.rdf.Object) -> bool {
+    let .Value(literal) = value else { return false }
+    let matches = match literal.kind {
+        .Datatype(iri) => iri == expected,
+        .Language(_) => expected == semantic.rdf.LANG_STRING,
+    }
+    matches && semantic.sparql.valid_literal_lexical_form(literal)
 }
 
 priv fn violation(mut report: Report, shape: Shape, focus: semantic.rdf.Object, move value: Option<semantic.rdf.Object>,
@@ -265,6 +279,14 @@ priv fn check(mut report: Report, data: Graph, shape: Shape, focus: semantic.rdf
                         let expected: semantic.rdf.Object = .Resource(class.clone())
                         violation(mut report, shape, focus, .Some(item.clone()), "Class",
                             "value is not an instance of ${object_text(expected)}")
+                    }
+                }
+            },
+            .Datatype(expected) => {
+                for item in found.items_view() {
+                    if !matches_datatype(expected, item) {
+                        violation(mut report, shape, focus, .Some(item.clone()), "Datatype",
+                            "expected a well-typed literal with datatype <$expected>")
                     }
                 }
             },

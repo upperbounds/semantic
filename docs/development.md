@@ -47,6 +47,7 @@ Run the pinned W3C suites against a built executable:
 python3 tests/n3_conformance.py --binary ./semantic
 python3 tests/jsonld_conformance.py --binary ./semantic
 python3 tests/sparql_conformance.py --binary ./semantic
+python3 tests/shacl_conformance.py --binary ./semantic
 ```
 
 Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout at the required revision. The N3 and JSON-LD runners accept `--jobs N`. The SPARQL runner requires RDFLib 7.6 or later and accepts `--compare-rdflib` to also compare RDFLib's evaluator against the W3C results. These runners cover selected fixtures; see `tests/jsonld_cases.json` and `tests/sparql_cases.json`.

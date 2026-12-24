@@ -1,5 +1,50 @@
 namespace semantic.shacl
 
+test "SHACL datatype checks lexical forms without coercing or rewriting literals" {
+    let cases: Vec<(str, str, bool)> = [
+        ("integer", "\"+000123456789012345678901234567890\"^^xsd:integer", true),
+        ("integer", "\"abc\"^^xsd:integer", false),
+        ("integer", "10.0", false),
+        ("int", "10", false),
+        ("unsignedByte", "\"255\"^^xsd:unsignedByte", true),
+        ("unsignedByte", "\"256\"^^xsd:unsignedByte", false),
+        ("boolean", "\"0\"^^xsd:boolean", true),
+        ("boolean", "\"True\"^^xsd:boolean", false),
+        ("date", "\"2024-02-29\"^^xsd:date", true),
+        ("date", "\"2025-02-29\"^^xsd:date", false),
+        ("decimal", "\"1e3\"^^xsd:decimal", false),
+        ("double", "\"1e3\"^^xsd:double", true),
+    ]
+    let prefix = "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+    for item in cases {
+        let data = semantic.turtle.parse("$prefix<urn:focus> <urn:value> ${item.1} .", "")?
+        let shapes = semantic.turtle.parse("""
+            $prefix
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:shape> sh:targetNode <urn:focus> ; sh:path <urn:value> ; sh:datatype xsd:${item.0} .
+            """, "")?
+        let report = validate(data, shapes)?
+        assert report.violations.is_empty() == item.2
+        if !item.2 {
+            assert report.violations.len() == 1
+            assert report.violations[0].component == "${SH}DatatypeConstraintComponent"
+            assert report.violations[0].value == .Some(data[0].object.clone())
+        }
+    }
+}
+
+test "SHACL datatype requires a single IRI and matches custom types by IRI" {
+    let prefix = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n<urn:shape> sh:targetNode \"content\"^^<urn:custom> ;"
+    let shapes = semantic.turtle.parse("$prefix sh:datatype <urn:custom> .", "")?
+    assert validate([], shapes)?.violations.is_empty()
+
+    for parameter in ["\"not an IRI\"", "_:blank", "<urn:a>, <urn:b>"] {
+        let malformed = semantic.turtle.parse("$prefix sh:datatype $parameter .", "")?
+        let result = try validate([], malformed)
+        assert result.is_err()
+    }
+}
+
 test "SHACL follows subclass cycles for targets and class constraints and deduplicates RDF values" {
     let data = semantic.turtle.parse("""
         @prefix ex: <urn:example:> .

@@ -534,6 +534,20 @@ priv fn is_numeric_term(value: semantic.rdf.Object) -> bool {
     float_number(literal.lexical, kind).is_some()
 }
 
+/// Check the lexical form of a literal for datatypes interpreted by the
+/// SPARQL evaluator. Other datatypes are opaque to the evaluator.
+pub fn valid_literal_lexical_form(literal: semantic.rdf.Literal) -> bool {
+    if literal.kind is .Language(tag) { return semantic.rdf.is_language_tag(tag) }
+    let .Datatype(datatype) = literal.kind else { return false }
+    if datatype == semantic.rdf.LANG_STRING { return false }
+    if datatype == "${XSD}boolean" { return boolean(literal.lexical).is_some() }
+    if temporal_kind(datatype) is .Some(kind) { return temporal_parts(literal.lexical, kind).is_some() }
+    let kind = numeric_kind(literal)
+    if kind == 0 { return true }
+    if kind <= 2 { return numeric_decimal(literal, kind).is_some() }
+    float_number(literal.lexical, kind).is_some()
+}
+
 priv fn promote_numeric(literal: semantic.rdf.Literal, kind: u8, promoted: u8) -> Option<f64> {
     if kind == 1 && numeric_decimal(literal, kind).is_none() { return .None }
     promoted_float(literal.lexical, kind, promoted)
