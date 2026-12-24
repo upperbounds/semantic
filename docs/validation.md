@@ -115,14 +115,11 @@ levels, and paths that expand to more than 4,096 steps are reported as errors.
 
 ## SHACL 1.0 conformance
 
-The [pinned W3C Core audit](development.md#tests) passes 95 of 98 cases.
-The remaining cases are:
+CI runs all **98 cases** in the [pinned W3C SHACL 1.0 Core manifest](development.md#tests).
+Report comparison checks path structure independently of whether the RDF
+representation shares or copies blank nodes used in the path syntax.
+Blank-node identity elsewhere in the report is still checked.
 
-| Fixture | Gap |
-| --- | --- |
-| `complex/shacl-shacl.ttl` | The meta-validation shapes use vocabulary declarations starting with `sh:prefix` that the validator does not support. |
-| `path/path-complex-002.ttl` | Validation finds all four expected violations. The report preserves shared path blank nodes where the fixture uses separate copies of the equivalent path, so strict graph comparison differs. |
-| `property/nodeKind-001.ttl` | Validation completes, but blank-node graph comparison of the reports exceeds the runner's timeout. |
-
-The selected CI suite covers 74 cases. Full SHACL Core conformance is
-not claimed.
+SHACL-SPARQL constraints and recursive shape references remain unsupported.
+SHACL-SPARQL prefix declarations can appear alongside Core shapes; they
+have no effect on Core validation.

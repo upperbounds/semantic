@@ -69,6 +69,87 @@ priv struct Task {
     choices: u64,
 }
 
+@derive(Copy, Eq, Hash)
+priv struct Occurrence {
+    bucket: u64,
+    position: u64,
+    colors: [u64; 3],
+}
+
+@derive(Eq, Hash)
+priv struct Signature {
+    previous: u64,
+    occurrences: Vec<u64>,
+}
+
+priv fn label_colors(labels: Vec<str>, colors: Map<str, u64>) -> [u64; 3] {
+    // Subject, object, and graph name are the only possible blank positions.
+    let result: [u64; 3] = [0, 0, 0]
+    for i in 0..labels.len() { result[i] = colors.lookup_str(labels[i]) ?? 0 }
+    result
+}
+
+// Give matching neighborhoods the same color on both sides. Sorting the
+// occurrences makes colors independent of both graph order and node labels.
+priv fn refine(buckets: [Vec<Vec<str>>], indices: Vec<u64>, previous: Map<str, u64>,
+ mut occurrences: Map<Occurrence, u64>, mut signatures: Map<Signature, u64>) -> Map<str, u64> {
+    let neighborhoods: Map<str, Vec<u64>> = Map.new()
+    for bucket in 0..indices.len() {
+        for labels in buckets[indices[bucket]] {
+            let colors = label_colors(labels, previous)
+            for position in 0..labels.len() {
+                let occurrence = Occurrence { bucket, position, colors }
+                let color = occurrences.ensure(occurrence, occurrences.len())
+                let slot = neighborhoods.ensure_str(labels[position], [])
+                neighborhoods.push_at(slot, color)
+            }
+        }
+    }
+    let refined: Map<str, u64> = Map.new()
+    let labels = neighborhoods.keys_view()
+    let lists = neighborhoods.values_view()
+    for i in 0..labels.len() {
+        let sorted = lists[i].clone()
+        sorted.sort()
+        let signature = Signature { previous: previous.lookup_str(labels[i]) ?? 0, occurrences: move sorted }
+        let color = signatures.ensure(move signature, signatures.len())
+        refined.insert(labels[i].clone(), color)
+    }
+    move refined
+}
+
+priv fn colors_in_order(colors: Map<str, u64>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for color in colors.values_view() { order.push(color) }
+    order.sort()
+    move order
+}
+
+priv fn refine_pair(left: [Vec<Vec<str>>], left_indices: Vec<u64>,
+ right: [Vec<Vec<str>>], right_indices: Vec<u64>) -> Option<(Map<str, u64>, Map<str, u64>)> {
+    let a: Map<str, u64> = Map.new()
+    let b: Map<str, u64> = Map.new()
+    let previous_count: u64 = 0
+    // Refinement is only a filter. Bound its cost on large graphs; the
+    // exact search still handles labels which remain indistinguishable.
+    for pass in 0..8 {
+        let occurrences: Map<Occurrence, u64> = Map.new()
+        let signatures: Map<Signature, u64> = Map.new()
+        a = refine(left, left_indices, a, mut occurrences, mut signatures)
+        b = refine(right, right_indices, b, mut occurrences, mut signatures)
+        if colors_in_order(a) != colors_in_order(b) { return .None }
+        if previous_count == signatures.len() || signatures.len() == a.len() { break }
+        previous_count = signatures.len()
+    }
+    .Some((move a, move b))
+}
+
+@derive(Copy, Eq, Hash)
+priv struct ColoredBucket {
+    pattern: u64,
+    colors: [u64; 3],
+}
+
 priv struct Mapping {
     forward: Map<str, str>,
     used: Set<str>,
@@ -135,18 +216,37 @@ pub fn isomorphic(left: semantic.rdf.Dataset, right: semantic.rdf.Dataset) -> bo
     if a.len() != b.len() { return false }
     let shapes = a.keys_view()
     let patterns = a.values_view()
-    let candidates = b.values_view()
-    let tasks: Vec<Task> = []
+    let right_patterns = b.values_view()
+    let left_indices: Vec<u64> = []
+    let right_indices: Vec<u64> = []
     for i in 0..shapes.len() {
         let .Some(bucket) = b.index_of_opt(shapes[i]) else { return false }
-        let choices = candidates[bucket].len()
-        if patterns[i].len() != choices { return false }
-        for labels in patterns[i] {
-            if !labels.is_empty() {
-                tasks.push(Task { labels: labels.clone(), bucket, choices })
-            }
+        if patterns[i].len() != right_patterns[bucket].len() { return false }
+        if !patterns[i][0].is_empty() {
+            left_indices.push(i)
+            right_indices.push(bucket)
+        }
+    }
+    if left_indices.is_empty() { return true }
+    let .Some((left_colors, right_colors)) = refine_pair(patterns, left_indices, right_patterns, right_indices) else {
+        return false
+    }
+    let colored: Map<ColoredBucket, Vec<Vec<str>>> = Map.new()
+    for i in 0..right_indices.len() {
+        for labels in right_patterns[right_indices[i]] {
+            let colors = label_colors(labels, right_colors)
+            let slot = colored.ensure(ColoredBucket { pattern: i, colors }, [])
+            colored.push_at(slot, labels.clone())
+        }
+    }
+    let tasks: Vec<Task> = []
+    for i in 0..left_indices.len() {
+        for labels in patterns[left_indices[i]] {
+            let colors = label_colors(labels, left_colors)
+            let bucket = colored.index_of_opt(ColoredBucket { pattern: i, colors }) ?? return false
+            tasks.push(Task { labels: labels.clone(), bucket, choices: colored.values_view()[bucket].len() })
         }
     }
     tasks.sort_by_key { task => task.choices }
-    match_labels(tasks, candidates)
+    match_labels(tasks, colored.values_view())
 }
