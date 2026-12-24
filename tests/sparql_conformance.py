@@ -8,6 +8,7 @@ import csv
 from decimal import Decimal
 from io import BytesIO, StringIO
 import json
+import logging
 from pathlib import Path
 import re
 import subprocess
@@ -297,6 +298,8 @@ def main():
     if not binary.is_file():
         parser.error(f"{binary} does not exist; run blood build or pass --binary")
     rdf.NORMALIZE_LITERALS = False
+    # Some fixtures contain invalid literals on purpose; RDFLib logs a traceback for each one.
+    logging.getLogger("rdflib.term").setLevel(logging.ERROR)
     rdf_sparql.SPARQL_LOAD_GRAPHS = False
     selected = json.loads(Path(__file__).with_name("sparql_cases.json").read_text(encoding="utf-8"))
     counts = Counter()
