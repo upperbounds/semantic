@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BLOOD_VERSION: '0.0.21'
+      BLOOD_ARCHIVE_SHA256: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        run: |
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/$archive"
+          printf '%s  %s\n' "$BLOOD_ARCHIVE_SHA256" "$RUNNER_TEMP/$archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Check, test, and build
+        run: |
+          blood --version
+          clang --version
+          blood pkg fetch
+          blood check
+          blood test
+          blood build semantic.main -o semantic
+          ./semantic --help
+          tar -czf semantic-linux-x86_64.tar.gz semantic
+
+      - name: Upload Linux executable
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: semantic-linux-x86_64
+          path: semantic-linux-x86_64.tar.gz
+          if-no-files-found: error
