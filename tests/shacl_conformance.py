@@ -15,6 +15,7 @@ PROJECT = Path(__file__).resolve().parent.parent
 CASES = (
     "core/node/datatype-001.ttl",
     "core/node/datatype-002.ttl",
+    "core/node/node-001.ttl",
     "core/node/or-001.ttl",
     "core/path/path-inverse-001.ttl",
     "core/path/path-sequence-001.ttl",
@@ -23,6 +24,8 @@ CASES = (
     "core/property/datatype-001.ttl",
     "core/property/datatype-002.ttl",
     "core/property/datatype-003.ttl",
+    "core/property/node-001.ttl",
+    "core/property/node-002.ttl",
     "core/property/or-001.ttl",
 )
 

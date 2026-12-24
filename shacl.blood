@@ -96,6 +96,7 @@ priv enum Constraint {
     Class(semantic.rdf.Node),
     Datatype(str),
     Or(Vec<semantic.rdf.Node>),
+    Node(semantic.rdf.Node),
 }
 
 priv struct Step {
@@ -298,15 +299,18 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 if value is .Resource(.Blank(_)) { fail shape_error(id, "sh:targetNode requires an IRI or literal") }
                 shape.targets.insert(value.clone())
             },
-            "targetClass" | "class" | "property" => {
+            "targetClass" | "class" | "property" | "node" => {
                 let .Resource(resource) = value else { fail shape_error(id, "sh:$name requires an RDF resource") }
-                if name != "property" && !(resource is .Iri(_)) { fail shape_error(id, "sh:$name requires an IRI") }
+                if (name == "class" || name == "targetClass") && !(resource is .Iri(_)) {
+                    fail shape_error(id, "sh:$name requires an IRI")
+                }
                 if name == "class" {
                     shape.constraints.push(.Class(resource.clone()))
                 } else if name == "targetClass" {
                     shape.classes.insert(resource.clone())
+                } else if name == "node" {
+                    shape.constraints.push(.Node(resource.clone()))
                 } else {
-                    if is_property { fail shape_error(id, "nested sh:property on a property shape is not supported") }
                     shape.properties.insert(resource.clone())
                 }
             },
@@ -487,15 +491,27 @@ priv fn check(mut report: Report, validation: Validation, mut checked: Map<Check
                     }
                 }
             },
+            .Node(child) => {
+                for item in found.items_view() {
+                    if !conforms(validation, mut checked, child, item) {
+                        if !emit_results { return false }
+                        let expected: semantic.rdf.Object = .Resource(child.clone())
+                        violation(mut report, shape, focus, .Some(item.clone()), "Node",
+                            "value does not conform to shape ${object_text(expected)}")
+                    }
+                }
+            },
         }
     }
     for property in shape.properties.items_view() {
-        if emit_results {
-            if validation.shapes.get_view(property) is .Some(child) {
-                let _ = check(mut report, validation, mut checked, child, focus, true)
+        for item in found.items_view() {
+            if emit_results {
+                if validation.shapes.get_view(property) is .Some(child) {
+                    let _ = check(mut report, validation, mut checked, child, item, true)
+                }
+            } else if !conforms(validation, mut checked, property, item) {
+                return false
             }
-        } else if !conforms(validation, mut checked, property, focus) {
-            return false
         }
     }
     report.violations.len() == before
@@ -507,6 +523,8 @@ priv fn dependencies(shape: Shape) -> Vec<semantic.rdf.Node> {
     for constraint in shape.constraints {
         if constraint is .Or(branches) {
             for branch in branches { ids.push(branch.clone()) }
+        } else if constraint is .Node(child) {
+            ids.push(child.clone())
         }
     }
     move ids
@@ -574,6 +592,11 @@ pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>
             let child = compiled.get_view(property)
             if !(child is .Some(item) && item.path.is_some()) {
                 fail shape_error(shape.id, "sh:property must refer to a shape with sh:path")
+            }
+        }
+        for constraint in shape.constraints {
+            if constraint is .Node(id) && compiled.get_view(id) is .Some(child) && child.path.is_some() {
+                fail shape_error(shape.id, "sh:node must refer to a node shape without sh:path")
             }
         }
         dependency_depth(compiled, shape.id, mut visiting, mut depths, MAX_SHAPE_DEPTH)?

@@ -18,7 +18,7 @@ checking the shapes. An optional `--schema FILE` supplies the RDF schema.
 
 This preview supports node and class targets (including implicit class targets),
 property shapes with predicate, inverse, and sequence paths, and `sh:minCount`, `sh:maxCount`, `sh:nodeKind`,
-`sh:class`, `sh:datatype`, and `sh:or`. Class checks follow `rdfs:subClassOf` in the
+`sh:class`, `sh:datatype`, `sh:node`, and `sh:or`. Class checks follow `rdfs:subClassOf` in the
 data graph. Datatype checks require an exact datatype IRI match, including
 `rdf:langString` for language-tagged literals. They also check lexical forms
 for integers (including bounded integer types), decimals, floats, doubles,
@@ -31,6 +31,18 @@ a property can accept either a plain string or a language-tagged string:
 ```turtle
 sh:or ( [ sh:datatype xsd:string ] [ sh:datatype rdf:langString ] )
 ```
+
+Use `sh:node` to require each value to conform to another node shape. For
+example, this property shape checks that each address has a postal code:
+
+```turtle
+ex:AddressProperty sh:path ex:address ; sh:node ex:AddressShape .
+ex:AddressShape sh:property [ sh:path ex:postalCode ; sh:minCount 1 ] .
+```
+
+If the nested check fails, `sh:node` reports the offending address at the
+outer shape. A nested `sh:property` instead reports the child shape's
+violations against each value node.
 
 Use `sh:path [ sh:inversePath ex:knows ]` to follow incoming edges or
 `sh:path ( ex:address ex:postalCode )` to follow a chain. Paths can be
