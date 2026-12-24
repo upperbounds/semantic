@@ -17,7 +17,7 @@ Query, convert, validate, and reason over RDF from the command line. `semantic` 
 - **Query** files with SPARQL, including property paths, aggregates, and subqueries.
 - **Convert** between Turtle, TriG, JSON-LD, N-Quads, N-Triples, and Notation3.
 - **Compare and merge** datasets without tripping over blank node labels.
-- **Infer** new facts from N3 rules or an RDFS schema, and see why each N3 fact was derived.
+- **Infer** new facts from N3 rules or an RDFS schema, and see why each fact was derived.
 - **Validate** graphs against a subset of SHACL.
 - **Serve** files over HTTP as a read-only SPARQL endpoint.
 

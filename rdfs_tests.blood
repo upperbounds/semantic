@@ -26,6 +26,19 @@ test "RDFS reaches a fixed point over inherited properties, inferred schema and 
     assert closure.len() == data.len() + expected.len()
     for triple in expected { assert closure.contains(triple) }
     assert materialize(closure) == closure
+
+    let explained = evaluate(data, true)
+    assert explained.facts == closure
+    assert explained.proofs.len() == expected.len()
+    let uses_inferred_premise = false
+    for i in 0..explained.proofs.len() {
+        let derived = explained.asserted + i
+        for premise in explained.proofs[i].premises {
+            assert premise < derived
+            if premise >= explained.asserted { uses_inferred_premise = true }
+        }
+    }
+    assert uses_inferred_premise
 }
 
 test "RDFS cycles terminate and duplicate assertions do not multiply results" {

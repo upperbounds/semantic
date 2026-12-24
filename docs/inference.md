@@ -38,6 +38,18 @@ Use `infer --rdfs` to save the same graph as Turtle:
 The graph contains both asserted and inferred triples. The optional `--schema`
 file is parsed using its own format, base IRI, and blank-node scope.
 
+To see why facts were inferred, add `--explain`:
+
+```sh
+./semantic infer examples/people.ttl --rdfs --schema examples/people-schema.ttl --explain
+```
+
+This prints a text report with the first derivation for each new fact. Each
+derivation names its RDFS rule and references numbered premises, which may
+themselves be inferred facts. In the example, `rdfs3` (range typing) takes
+Alice's `foaf:knows` triple and the `foaf:knows` range declaration and infers
+that the blank node representing Carol is a `foaf:Person`.
+
 This mode supports subclass and subproperty transitivity, type and property
 inheritance, and domain and range typing. It implements a subset of RDFS for
 resource-valued schema declarations. It does not add axiomatic triples.

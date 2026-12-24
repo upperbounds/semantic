@@ -108,7 +108,7 @@ pub enum Args {
     },
     /// Derive facts from N3 rules or materialize an RDF graph with RDFS
     Infer {
-        /// Report the rules and premises behind each N3 fact
+        /// Report the rules and premises behind each inferred fact
         explain: bool,
         /// Materialize an RDF graph using the supported RDFS rules; write Turtle
         rdfs: bool,
@@ -229,13 +229,10 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     Combined { document: move document, conflicts: move conflicts }
 }
 
-// Builds the same in-memory graph for infer, query and SHACL.
-priv fn load_data(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
- rdfs: bool, schema: Option<str>) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    if !rdfs && schema.is_some() { fail misused("--schema requires --rdfs") }
+priv fn load_rdfs_input(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
+ schema: Option<str>) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     if schema is .Some(path) && path == "-" { fail misused("--schema requires a local RDF file") }
     let data = load_all(files, from, base)?
-    if !rdfs { return move data }
     if !data.document.dataset.named_graphs.is_empty() {
         let names = files.map { file => source_name(file) }
         fail failed("${std.text.join(names, ", ")}: RDFS inference requires a single RDF graph; named graphs are not supported")
@@ -253,6 +250,17 @@ priv fn load_data(files: Vec<str>, from: Option<semantic.format.Format>, base: O
             if !data.conflicts.contains(name) { data.conflicts.push(name.clone()) }
         }
     }
+    move data
+}
+
+// Builds the graph used by query and SHACL, with optional RDFS materialization.
+priv fn load_data(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
+ rdfs: bool, schema: Option<str>) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    if !rdfs {
+        if schema.is_some() { fail misused("--schema requires --rdfs") }
+        return load_all(files, from, base)?
+    }
+    let data = load_rdfs_input(files, from, base, schema)?
     data.document.dataset.default_graph = semantic.rdfs.materialize(data.document.dataset.default_graph)
     move data
 }
@@ -405,12 +413,18 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     write_text(output)?
 }
 
-priv fn infer_rdfs(path: str, schema: Option<str>, from: Option<semantic.format.Format>, base: Option<str>)
+priv fn infer_rdfs(path: str, explain: bool, schema: Option<str>, from: Option<semantic.format.Format>, base: Option<str>)
  needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let format = input_format(path, from)?
     check_base(path, format, base)?
-    let document = load_data([path.clone()], from, base, true, schema)?.document
-    write_text(semantic.turtle.write(document.dataset.default_graph, document.prefixes))?
+    let document = load_rdfs_input([path.clone()], from, base, schema)?.document
+    let graph = document.dataset.default_graph
+    let output = if explain {
+        semantic.rdfs.explain(graph, document.prefixes)
+    } else {
+        semantic.turtle.write(semantic.rdfs.materialize(graph), document.prefixes)
+    }
+    write_text(output)?
 }
 
 priv struct QuerySource {
@@ -556,8 +570,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
         .Compare { from, left, right } => compare(left, right, from)?,
         .Infer { explain, rdfs, schema, from, base, file } => {
             if rdfs {
-                if explain { fail misused("infer --explain is only supported for N3 rules") }
-                infer_rdfs(file, schema, from, base)?
+                infer_rdfs(file, explain, schema, from, base)?
             } else {
                 if schema.is_some() { fail misused("infer --schema requires --rdfs") }
                 infer(file, explain, from, base)?

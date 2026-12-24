@@ -18,6 +18,34 @@ priv struct Index {
     objects: Map<Key, Vec<u64>>,
 }
 
+@derive(Copy, Eq)
+priv enum Rule {
+    Domain,
+    Range,
+    SubpropertyTransitivity,
+    PropertyInheritance,
+    TypeInheritance,
+    SubclassTransitivity,
+}
+
+@derive(Copy)
+priv struct Proof {
+    rule: Rule,
+    premises: [u64; 2],
+}
+
+priv struct Pending {
+    facts: Vec<semantic.rdf.Triple>,
+    proofs: Vec<Proof>,
+    explain: bool,
+}
+
+priv struct Evaluation {
+    facts: Vec<semantic.rdf.Triple>,
+    asserted: u64,
+    proofs: Vec<Proof>,
+}
+
 priv fn note(mut index: Index, triple: semantic.rdf.Triple, position: u64) {
     let predicate = triple.predicate
     let slot = index.predicates.ensure(predicate.clone(), [])
@@ -33,94 +61,167 @@ priv fn note(mut index: Index, triple: semantic.rdf.Triple, position: u64) {
     }
 }
 
-priv fn emit(mut pending: Vec<semantic.rdf.Triple>, subject: semantic.rdf.Node, predicate: str,
- object: semantic.rdf.Object) {
-    pending.push(semantic.rdf.Triple { subject: subject.clone(), predicate: predicate.clone(), object: object.clone() })
+priv fn emit(mut pending: Pending, subject: semantic.rdf.Node, predicate: str, object: semantic.rdf.Object, proof: Proof) {
+    pending.facts.push(semantic.rdf.Triple { subject: subject.clone(), predicate: predicate.clone(), object: object.clone() })
+    if pending.explain { pending.proofs.push(proof) }
 }
 
 // The right-hand hierarchy edge can extend a hierarchy or pass membership to a superclass.
-priv fn extend(mut pending: Vec<semantic.rdf.Triple>, index: Index, triples: Vec<semantic.rdf.Triple>,
- left: semantic.rdf.Triple, hierarchy: str) {
+priv fn extend(mut pending: Pending, index: Index, triples: Vec<semantic.rdf.Triple>,
+ position: u64, hierarchy: str, rule: Rule) {
+    let left = triples[position]
     let .Resource(middle) = left.object else { return }
     let key = Key { predicate: hierarchy.clone(), node: middle.clone() }
     let indices = index.subjects.get_view(key) ?? return
     for i in indices.view_of() {
         let right = triples[i]
-        if right.object is .Resource(_) { emit(mut pending, left.subject, left.predicate, right.object) }
+        if right.object is .Resource(_) {
+            emit(mut pending, left.subject, left.predicate, right.object, Proof { rule, premises: [position, i] })
+        }
     }
 }
 
-priv fn prepend(mut pending: Vec<semantic.rdf.Triple>, index: Index, triples: Vec<semantic.rdf.Triple>,
- right: semantic.rdf.Triple, predicate: str) {
+priv fn prepend(mut pending: Pending, index: Index, triples: Vec<semantic.rdf.Triple>,
+ position: u64, predicate: str, rule: Rule) {
+    let right = triples[position]
     if !(right.object is .Resource(_)) { return }
     let key = Key { predicate: predicate.clone(), node: right.subject.clone() }
     let indices = index.objects.get_view(key) ?? return
-    for i in indices.view_of() { emit(mut pending, triples[i].subject, predicate, right.object) }
+    for i in indices.view_of() {
+        emit(mut pending, triples[i].subject, predicate, right.object, Proof { rule, premises: [i, position] })
+    }
 }
 
-priv fn apply_property_axiom(mut pending: Vec<semantic.rdf.Triple>, axiom: semantic.rdf.Triple, fact: semantic.rdf.Triple) {
+priv fn apply_property_axiom(mut pending: Pending, triples: Vec<semantic.rdf.Triple>, axiom_id: u64, fact_id: u64) {
+    let axiom = triples[axiom_id]
+    let fact = triples[fact_id]
+    let premises = [axiom_id, fact_id]
     match axiom.predicate {
         predicate if predicate == SUBPROPERTY => {
-            if axiom.object is .Resource(.Iri(superproperty)) { emit(mut pending, fact.subject, superproperty, fact.object) }
+            if axiom.object is .Resource(.Iri(superproperty)) {
+                emit(mut pending, fact.subject, superproperty, fact.object, Proof { rule: .PropertyInheritance, premises })
+            }
         },
         predicate if predicate == DOMAIN => {
-            if axiom.object is .Resource(_) { emit(mut pending, fact.subject, TYPE, axiom.object) }
+            if axiom.object is .Resource(_) {
+                emit(mut pending, fact.subject, TYPE, axiom.object, Proof { rule: .Domain, premises })
+            }
         },
         predicate if predicate == RANGE => {
-            if axiom.object is .Resource(_) && fact.object is .Resource(node) { emit(mut pending, node, TYPE, axiom.object) }
+            if axiom.object is .Resource(_) && fact.object is .Resource(node) {
+                emit(mut pending, node, TYPE, axiom.object, Proof { rule: .Range, premises })
+            }
         },
         _ => {},
     }
 }
 
-priv fn derive_facts(mut pending: Vec<semantic.rdf.Triple>, index: Index, triples: Vec<semantic.rdf.Triple>,
- fact: semantic.rdf.Triple) {
+priv fn derive_facts(mut pending: Pending, index: Index, triples: Vec<semantic.rdf.Triple>, position: u64) {
+    let fact = triples[position]
     match fact.predicate {
         predicate if predicate == SUBCLASS => {
-            extend(mut pending, index, triples, fact, SUBCLASS)
-            prepend(mut pending, index, triples, fact, SUBCLASS)
-            prepend(mut pending, index, triples, fact, TYPE)
+            extend(mut pending, index, triples, position, SUBCLASS, .SubclassTransitivity)
+            prepend(mut pending, index, triples, position, SUBCLASS, .SubclassTransitivity)
+            prepend(mut pending, index, triples, position, TYPE, .TypeInheritance)
         },
         predicate if predicate == SUBPROPERTY => {
-            extend(mut pending, index, triples, fact, SUBPROPERTY)
-            prepend(mut pending, index, triples, fact, SUBPROPERTY)
+            extend(mut pending, index, triples, position, SUBPROPERTY, .SubpropertyTransitivity)
+            prepend(mut pending, index, triples, position, SUBPROPERTY, .SubpropertyTransitivity)
         },
-        predicate if predicate == TYPE => extend(mut pending, index, triples, fact, SUBCLASS),
+        predicate if predicate == TYPE => extend(mut pending, index, triples, position, SUBCLASS, .TypeInheritance),
         _ => {},
     }
     // A schema triple can itself be derived; apply it to all earlier assertions of its property.
     if (fact.predicate == SUBPROPERTY || fact.predicate == DOMAIN || fact.predicate == RANGE) &&
         fact.subject is .Iri(property) && index.predicates.get_view(property) is .Some(indices) {
-        for i in indices.view_of() { apply_property_axiom(mut pending, fact, triples[i]) }
+        for i in indices.view_of() { apply_property_axiom(mut pending, triples, position, i) }
     }
     for predicate in [SUBPROPERTY, DOMAIN, RANGE] {
         let key = Key { predicate: predicate.clone(), node: .Iri(fact.predicate.clone()) }
         if index.subjects.get_view(key) is .Some(indices) {
-            for i in indices.view_of() { apply_property_axiom(mut pending, triples[i], fact) }
+            for i in indices.view_of() { apply_property_axiom(mut pending, triples, i, position) }
         }
     }
 }
 
-/// Materialize subclass and subproperty transitivity, type and property inheritance,
-/// and domain/range typing over one RDF graph. Only ordinary RDF triples are emitted.
-pub fn materialize(graph: Vec<semantic.rdf.Triple>) -> Vec<semantic.rdf.Triple> {
+priv fn evaluate(graph: Vec<semantic.rdf.Triple>, explain: bool) -> Evaluation {
     let triples: Vec<semantic.rdf.Triple> = []
     let seen: Set<semantic.rdf.Triple> = Set.new()
     for fact in graph {
         if seen.insert(fact.clone()) { triples.push(fact.clone()) }
     }
+    let asserted = triples.len()
     let index = Index { predicates: Map.new(), subjects: Map.new(), objects: Map.new() }
-    let pending: Vec<semantic.rdf.Triple> = []
+    let pending = Pending { facts: [], proofs: [], explain }
+    let proofs: Vec<Proof> = []
     let cursor: u64 = 0
     // Each triple is indexed once. A rule can fire as soon as its last premise is indexed.
     while cursor < triples.len() {
         note(mut index, triples[cursor], cursor)
-        derive_facts(mut pending, index, triples, triples[cursor])
-        for fact in pending {
-            if seen.insert(fact.clone()) { triples.push(fact.clone()) }
+        derive_facts(mut pending, index, triples, cursor)
+        for i in 0..pending.facts.len() {
+            let fact = pending.facts[i]
+            if seen.insert(fact.clone()) {
+                triples.push(fact.clone())
+                if explain { proofs.push(pending.proofs[i]) }
+            }
         }
-        pending.clear()
+        pending.facts.clear()
+        pending.proofs.clear()
         cursor += 1
     }
-    move triples
+    Evaluation { facts: move triples, asserted, proofs: move proofs }
+}
+
+/// Materialize subclass and subproperty transitivity, type and property inheritance,
+/// and domain/range typing over one RDF graph. Only ordinary RDF triples are emitted.
+pub fn materialize(graph: Vec<semantic.rdf.Triple>) -> Vec<semantic.rdf.Triple> {
+    evaluate(graph, false).facts
+}
+
+priv fn rule_label(rule: Rule) -> str {
+    match rule {
+        .Domain => "rdfs2 (domain typing)",
+        .Range => "rdfs3 (range typing)",
+        .SubpropertyTransitivity => "rdfs5 (subproperty transitivity)",
+        .PropertyInheritance => "rdfs7 (property inheritance)",
+        .TypeInheritance => "rdfs9 (type inheritance)",
+        .SubclassTransitivity => "rdfs11 (subclass transitivity)",
+    }
+}
+
+priv fn write_fact(mut names: semantic.internal.names.Names, mut out: str, fact: semantic.rdf.Triple, id: u64) {
+    out.push("[${id + 1}] ")
+    names.write_node(mut out, fact.subject)
+    out.push(" ")
+    names.write_predicate(mut out, fact.predicate)
+    out.push(" ")
+    names.write_object(mut out, fact.object)
+    out.push(" .\n")
+}
+
+/// Report the first derivation of each newly inferred triple, with numbered premises.
+pub fn explain(graph: Vec<semantic.rdf.Triple>, prefixes: Map<str, str>) -> str {
+    let result = evaluate(graph, true)
+    if result.proofs.is_empty() { return "No new facts inferred.\n" }
+    let names = semantic.internal.names.Names.new(prefixes)
+    let used: Set<u64> = Set.new()
+    for proof in result.proofs {
+        for id in proof.premises {
+            if id < result.asserted { used.insert(id) }
+        }
+    }
+    let out = "Asserted premises:\n"
+    for id in 0..result.asserted {
+        if used.contains(id) { write_fact(mut names, mut out, result.facts[id], id) }
+    }
+    out.push("\nInferred facts:\n")
+    for i in 0..result.proofs.len() {
+        let id = result.asserted + i
+        let proof = result.proofs[i]
+        write_fact(mut names, mut out, result.facts[id], id)
+        out.push("  Rule ${rule_label(proof.rule)}\n")
+        out.push("  Premises: [${proof.premises[0] + 1}] [${proof.premises[1] + 1}]\n")
+    }
+    "${names.header()}$out"
 }

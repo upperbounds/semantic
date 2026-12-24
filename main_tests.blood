@@ -173,3 +173,15 @@ test "query and SHACL opt into the same RDFS graph as infer" {
     assert direct.out == piped.out
     assert direct.out.contains("<urn:ex:a> <urn:ex:age>")
 }
+
+test "RDFS explanations link a derived triple to its rule and asserted premises" {
+    let explained = semantic_command(["infer", "people.ttl", "--rdfs", "--explain", "--schema", "schema.ttl"], "", false)?
+    assert explained.status == 0
+    assert explained.err.is_empty()
+    assert explained.out.contains("[1] ex:a ex:name \"Ann\" .")
+    assert explained.out.contains("[2] ex:name rdfs:domain <urn:schema:Person> .")
+    assert explained.out.contains("[3] ex:a a <urn:schema:Person> .\n  Rule rdfs2 (domain typing)\n  Premises: [2] [1]\n")
+    let unchanged = semantic_command(["infer", "people.ttl", "--rdfs", "--explain"], "", false)?
+    assert unchanged.status == 0
+    assert unchanged.out == "No new facts inferred.\n"
+}
