@@ -8,9 +8,9 @@ pub enum Answer {
 }
 
 // The second value is set when a limit stopped the evaluation, and the answer is then incomplete.
-priv fn answer(query: Query, index: Index, limits: Limits) -> (Answer, Option<Limit>)
+priv fn answer(query: Query, index: Index, move selection: Option<Selection>, limits: Limits) -> (Answer, Option<Limit>)
 needs { std.sys.Clock, std.sys.Random } {
-    let evaluation = begin(query, index, limits)
+    let evaluation = begin(query, index, move selection, limits)
     let found: Answer = match query.form {
         .Select => .Rows(select(query, evaluation)),
         .Ask => .Boolean(ask(query, evaluation)),
@@ -23,8 +23,8 @@ needs { std.sys.Clock, std.sys.Random } {
 
 priv fn answer_once(query: Query, dataset: semantic.rdf.Dataset, limits: Limits) -> (Answer, Option<Limit>)
 needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
-    if selected_dataset(query, dataset)? is .Some(selected) { return answer(query, index_for(query, selected), limits) }
-    answer(query, index_for(query, dataset), limits)
+    if selected_dataset(query, dataset)? is .Some(selected) { return answer(query, index_for(query, selected), .None, limits) }
+    answer(query, index_for(query, dataset), .None, limits)
 }
 
 /// Runs one query, building only the indexes it needs. For repeated queries, open a `semantic.store.Store`.
@@ -34,22 +34,27 @@ needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
     move found
 }
 
-/// Runs a query with an index already built from `dataset`. A query with FROM clauses
-/// defines a new dataset, so it still builds its own index.
+priv fn answer_indexed(query: Query, dataset: semantic.rdf.Dataset, index: Index, limits: Limits) -> (Answer, Option<Limit>)
+needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
+    if query.sources.is_empty() { return answer(query, index, .None, limits) }
+    let selection = select_indexed(query, index)?
+    if selection.is_none() { return answer_once(query, dataset, limits)? }
+    answer(query, index, move selection, limits)
+}
+
+/// Runs a query with an index already built from `dataset`. Dataset clauses that merge several
+/// graphs into the default graph define new data, so those queries still build their own index.
 pub fn run_indexed(query: Query, dataset: semantic.rdf.Dataset, index: Index) -> Answer
 needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
-    if !query.sources.is_empty() { return run(query, dataset)? }
-    let (found, _) = answer(query, index, Limits {})
+    let (found, _) = answer_indexed(query, dataset, index, Limits {})?
     move found
 }
 
-/// Like `run_indexed`, but stops a query that passes its limits. Building an index for FROM
-/// clauses does not count toward them.
+/// Like `run_indexed`, but stops a query that passes its limits. Building an index for merged
+/// graphs does not count toward them.
 pub fn run_within(query: Query, dataset: semantic.rdf.Dataset, index: Index, limits: Limits) -> Answer
 needs { std.sys.Clock, std.sys.Random } fails { MissingGraph, LimitExceeded } {
-    let (found, stopped) = if query.sources.is_empty() { answer(query, index, limits) } else {
-        answer_once(query, dataset, limits)?
-    }
+    let (found, stopped) = answer_indexed(query, dataset, index, limits)?
     if stopped is .Some(limit) { fail LimitExceeded { limit } }
     move found
 }

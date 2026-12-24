@@ -1277,6 +1277,41 @@ test "SPARQL FROM merges triples without joining blank nodes across sources" {
     assert !ask_fixed(disjoint, dataset)?
 }
 
+test "SPARQL dataset clauses reuse graph indexes without exposing other graphs" {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        :root :p "ignored" .
+        :plain { :a :p :b . :b :p :c . }
+        :blank { _:x :p _:y . _:y :p "end" . }
+        :other { :a :p "hidden" . }
+        """,
+        "",
+    )?
+    let index = Index.new(dataset)
+    let cases: Vec<(str, bool, u64)> = [
+        ("SELECT * FROM :plain { ?s :p ?o }", true, 2),
+        ("SELECT * FROM :blank { ?s :p ?m . ?m :p ?o }", true, 1),
+        ("SELECT * FROM :plain { ?s :p+ ?o }", true, 3),
+        ("SELECT * FROM :plain { GRAPH ?g { ?s ?p ?o } }", true, 0),
+        ("SELECT * FROM NAMED :plain FROM NAMED :blank { GRAPH ?g { ?s ?p ?o } }", true, 4),
+        ("SELECT * FROM NAMED :plain { GRAPH :other { ?s ?p ?o } }", true, 0),
+        ("SELECT * FROM NAMED :plain { ?s ?p ?o }", true, 0),
+        ("SELECT * FROM :plain FROM NAMED :blank { ?s ?p ?o GRAPH ?g { ?x ?y 'end' } }", true, 2),
+        ("SELECT * FROM :blank FROM NAMED :plain { ?s ?p ?o }", false, 2),
+        ("SELECT * FROM :plain FROM :other { ?s ?p ?o }", false, 3),
+    ]
+    for (text, reuses, rows) in cases {
+        let query = parse("PREFIX : <urn:ex:> $text", "")?
+        assert (select_indexed(query, index)?).is_some() == reuses
+        let single = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { select_with(query, dataset)? }
+        assert single.rows.len() == rows
+        let indexed = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { run_indexed(query, dataset, index)? }
+        let .Rows(found) = indexed else { assert false; return }
+        assert found.rows.len() == rows
+    }
+}
+
 test "SPARQL FROM NAMED preserves selected empty graphs and replaces the default graph" {
     let dataset = semantic.trig.parse("<urn:s> <urn:p> 0 . <urn:empty> {} <urn:other> {}", "")?
     let query = parse(
