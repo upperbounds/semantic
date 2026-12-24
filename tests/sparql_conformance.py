@@ -6,7 +6,7 @@ from collections import Counter
 from ctypes import c_float
 import csv
 from decimal import Decimal
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import re
@@ -236,6 +236,9 @@ def check_case(
             actual = json.loads(result.stdout)
             if actual != {"head": {}, "boolean": expected} or type(actual["boolean"]) is not bool:
                 return "failed", "ASK JSON did not match the W3C expected boolean"
+        elif result_format == "xml":
+            if from_result(Result.parse(BytesIO(result.stdout.encode("utf-8")), format="xml")) is not expected:
+                return "failed", "ASK XML did not match the W3C expected boolean"
         elif result.stdout != ("true\n" if expected else "false\n"):
             return "failed", "ASK did not match the W3C expected boolean"
         actual = expected
@@ -244,8 +247,12 @@ def check_case(
             bindings = parse_csv(StringIO(result.stdout, newline=""))
         elif result_format == "json":
             bindings = from_result(Result.parse(StringIO(result.stdout), format="json"))
+        elif result_format == "xml":
+            bindings = from_result(Result.parse(BytesIO(result.stdout.encode("utf-8")), format="xml"))
         else:
             bindings = parse_tsv(result.stdout)
+        if isinstance(bindings, bool):
+            return "failed", "expected SELECT bindings, received an ASK result"
         if result_format and bindings[0] != expected[0]:
             return "failed", f"{result_format.upper()} column names or order differed from the W3C result"
         actual = result_graph(bindings, ordered, numeric_values, lax)

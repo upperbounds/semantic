@@ -87,6 +87,47 @@ test "SPARQL results distinguish empty result sets from empty solutions" {
     assert csv(blank) == "none\r\n\"\"\r\n"
     assert ask_json(true) == "{\"head\":{},\"boolean\":true}\n"
     assert ask_json(false) == "{\"head\":{},\"boolean\":false}\n"
+    assert xml(empty)?.contains("<results>\n  </results>")
+    assert xml(unbound)?.contains("<result>\n    </result>\n    <result>\n    </result>")
+    assert ask_xml(true).contains("<head/>\n  <boolean>true</boolean>")
+    assert ask_xml(false).contains("<head/>\n  <boolean>false</boolean>")
+}
+
+test "SPARQL XML results escape text and attributes and omit only unbound terms" {
+    let result = Result {
+        columns: ["iri", "blank", "message", "typed", "empty", "missing"],
+        rows: [
+            [
+                .Some(.Resource(.Iri("urn:sample:é?a&b"))),
+                .Some(.Resource(.Blank("b0"))),
+                .Some(.Value(semantic.rdf.Literal { lexical: "a<&]]>\r\n\t😀", kind: .Language("fr") })),
+                .Some(.Value(semantic.rdf.Literal { lexical: "+007", kind: .Datatype("urn:datatype?a&b") })),
+                .Some(string_term("")),
+                .None,
+            ],
+            [.None, .Some(.Resource(.Blank("b0"))), .None, .None, .None, .None],
+        ],
+    }
+    let document = xml(result)?
+    assert document.starts_with(XML_START)
+    assert document.contains("<binding name=\"iri\"><uri>urn:sample:é?a&amp;b</uri></binding>")
+    assert document.contains("<literal xml:lang=\"fr\">a&lt;&amp;]]&gt;&#xD;\n\t😀</literal>")
+    assert document.contains("<literal datatype=\"urn:datatype?a&amp;b\">+007</literal>")
+    assert document.contains("<binding name=\"empty\"><literal></literal></binding>")
+    assert document.contains("<variable name=\"missing\"/>") && !document.contains("<binding name=\"missing\">")
+    assert document.split("<bnode>b0</bnode>").len() == 3
+}
+
+test "SPARQL XML results reject forbidden XML characters without altering RDF values" {
+    for codepoint in [0u32, 11, 0xFFFE, 0xFFFF] {
+        let text = std.text.from_scalar(codepoint)
+        let result = Result { columns: ["bad"], rows: [[.Some(string_term(text))]] }
+        let rejected = try {
+            let _ = xml(result)?
+            false
+        } catch { InvalidXmlCharacter { codepoint: actual } => actual == codepoint }
+        assert rejected
+    }
 }
 
 test "SPARQL separates the default graph and joins named graph names" {

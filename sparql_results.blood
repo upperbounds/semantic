@@ -23,14 +23,19 @@ priv fn write_json_binding(mut writer: std.json.Writer, name: str, value: semant
     }
 }
 
-/// Encodes SELECT results as W3C SPARQL Results JSON.
-pub fn json(result: Result) -> str {
-    // JSON bindings are keyed by name, even when SELECT projects a variable twice.
+priv fn binding_columns(result: Result) -> Vec<u64> {
+    // Named bindings appear once, even when SELECT projects a variable twice.
     let seen: Set<str> = Set.new()
     let columns: Vec<u64> = []
     for i in 0..result.columns.len() {
         if seen.insert(result.columns[i].clone()) { columns.push(i) }
     }
+    move columns
+}
+
+/// Encodes SELECT results as W3C SPARQL Results JSON.
+pub fn json(result: Result) -> str {
+    let columns = binding_columns(result)
     let writer = std.json.Writer.new()
     writer.object { mut document =>
         document.field_object("head") { mut head =>

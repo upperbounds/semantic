@@ -2,7 +2,7 @@
   "basic": [
     "bgp-no-match", "prefix-name-1", "spoo-1", "base-prefix-1", "base-prefix-2",
     "base-prefix-3", "base-prefix-4", "base-prefix-5", "list-1", "list-2",
-    "list-3", "list-4", "quotes-1", "quotes-2", "quotes-3", "quotes-4",
+    "list-3", "list-4", {"id": "quotes-1", "format": "xml"}, "quotes-2", "quotes-3", "quotes-4",
     "term-1", "term-2", "term-3", "term-4", "term-5", "term-6", "term-7",
     "term-8", "term-9", "var-1", "var-2"
   ],
@@ -48,7 +48,7 @@
     "dawg-lang-1", "dawg-lang-2", "dawg-lang-3", "dawg-langMatches-1", "dawg-langMatches-2",
     "dawg-langMatches-3", "dawg-langMatches-4", "dawg-langMatches-basic"
   ],
-  "ask": ["ask-1", "ask-4", "ask-7", "ask-8"],
+  "ask": [{"id": "ask-1", "format": "xml"}, {"id": "ask-4", "format": "xml"}, "ask-7", "ask-8"],
   "cast": ["cast-str", "cast-flt", "cast-dbl", "cast-dec", "cast-int", "cast-dT", "cast-bool"],
   "reduced": ["reduced-1", "reduced-2"],
   "dataset": [
@@ -136,8 +136,9 @@
     "substring01", "substring01-non-bmp", "substring02", "substring02-non-bmp",
     "ucase01", "ucase01-non-bmp", "lcase01", "lcase01-non-bmp",
     "strbefore01a", "strbefore02", "strafter01a", "strafter02",
-    "iri01", "iri02", "encode01", "encode01-non-bmp", "bnode01", "bnode02",
-    "strdt01", "strdt02", "strdt03-rdf11", "strlang01", "strlang02", "strlang03-rdf11", "strlang04",
+    "iri01", "iri02", "encode01", "encode01-non-bmp", {"id": "bnode01", "format": "xml"}, "bnode02",
+    {"id": "strdt01", "format": "xml"}, "strdt02", "strdt03-rdf11",
+    {"id": "strlang01", "format": "xml"}, "strlang02", "strlang03-rdf11", "strlang04",
     "uuid01", "uuid02", "struuid01", "rand01"
   ],
   "sparql11/exists": ["exists01", "exists02", "exists03", "exists04", "exists05", "exists-graph-variable"],

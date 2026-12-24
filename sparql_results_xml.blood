@@ -1,0 +1,96 @@
+namespace semantic.sparql
+
+/// A result contains a character that XML 1.0 cannot represent.
+@derive(Copy)
+pub struct InvalidXmlCharacter {
+    pub codepoint: u32,
+}
+
+priv const XML_START: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n"
+
+priv fn write_xml_text(mut out: str, text: str, attribute: bool) fails { InvalidXmlCharacter } {
+    for cp in text.chars() {
+        out.push(match cp {
+            38 => "&amp;",
+            60 => "&lt;",
+            62 => "&gt;",
+            34 if attribute => "&quot;",
+            // References keep XML newline and attribute normalization from changing RDF values.
+            13 => "&#xD;",
+            9 if attribute => "&#x9;",
+            10 if attribute => "&#xA;",
+            _ => {
+                if (cp < 0x20 && cp != 9 && cp != 10) || (cp >= 0xD800 && cp <= 0xDFFF) ||
+                    cp == 0xFFFE || cp == 0xFFFF {
+                    fail InvalidXmlCharacter { codepoint: cp }
+                }
+                std.text.from_scalar(cp)
+            },
+        })
+    }
+}
+
+priv fn write_xml_attribute(mut out: str, name: str, value: str) fails { InvalidXmlCharacter } {
+    out.push(" $name=\"")
+    write_xml_text(mut out, value, true)?
+    out.push("\"")
+}
+
+priv fn write_xml_term(mut out: str, value: semantic.rdf.Object) fails { InvalidXmlCharacter } {
+    match value {
+        .Resource(.Iri(iri)) => {
+            out.push("<uri>")
+            write_xml_text(mut out, iri, false)?
+            out.push("</uri>")
+        },
+        .Resource(.Blank(label)) => {
+            out.push("<bnode>")
+            write_xml_text(mut out, label, false)?
+            out.push("</bnode>")
+        },
+        .Value(literal) => {
+            out.push("<literal")
+            match literal.kind {
+                .Language(tag) => write_xml_attribute(mut out, "xml:lang", tag)?,
+                .Datatype(iri) => if iri != semantic.rdf.STRING { write_xml_attribute(mut out, "datatype", iri)? },
+            }
+            out.push(">")
+            write_xml_text(mut out, literal.lexical, false)?
+            out.push("</literal>")
+        },
+    }
+}
+
+/// Encodes SELECT results as W3C SPARQL Results XML.
+pub fn xml(result: Result) -> str fails { InvalidXmlCharacter } {
+    let out = XML_START.clone()
+    let columns = binding_columns(result)
+    out.push("  <head>\n")
+    for i in columns {
+        out.push("    <variable")
+        write_xml_attribute(mut out, "name", result.columns[i])?
+        out.push("/>\n")
+    }
+    out.push("  </head>\n  <results>\n")
+    for row in result.rows {
+        out.push("    <result>\n")
+        for i in columns {
+            if row[i] is .Some(value) {
+                out.push("      <binding")
+                write_xml_attribute(mut out, "name", result.columns[i])?
+                out.push(">")
+                write_xml_term(mut out, value)?
+                out.push("</binding>\n")
+            }
+        }
+        out.push("    </result>\n")
+    }
+    out.push("  </results>\n</sparql>\n")
+    move out
+}
+
+/// Encodes an ASK result as W3C SPARQL Results XML.
+pub fn ask_xml(answer: bool) -> str {
+    let text = if answer { "true" } else { "false" }
+    "${XML_START}  <head/>\n  <boolean>$text</boolean>\n</sparql>\n"
+}

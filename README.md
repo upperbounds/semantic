@@ -8,7 +8,7 @@ An experimental RDF and Notation3 toolkit written in [Blood](https://github.com/
 - **RDF formats:** N-Triples, N-Quads, Turtle, TriG, and expanded JSON-LD.
 - **Notation3:** parsing and serialization of formulas, collections, quick variables, path expressions, and implications.
 - **Dataset operations:** merge independent blank-node scopes, remove duplicate quads, and compare datasets up to blank-node isomorphism.
-- **SPARQL:** run read-only queries over local RDF datasets and export results as TSV, JSON, CSV, or Turtle, depending on the query form.
+- **SPARQL:** run read-only queries over local RDF datasets and export results as TSV, JSON, CSV, XML, or Turtle, depending on the query form.
 - **Forward inference:** derive facts from range-restricted N3 rules, with optional derivation explanations.
 - **Conformance tooling:** runners for pinned W3C N3 syntax, JSON-LD `toRdf`, and SPARQL suites.
 
@@ -36,7 +36,7 @@ semantic convert --to FORMAT [--base IRI] FILE
 semantic merge --to FORMAT FILE [FILE ...]
 semantic compare LEFT RIGHT
 semantic infer [--explain] [--base IRI] FILE.n3
-semantic query [--format tsv|json|csv] DATASET QUERY.rq
+semantic query [--format tsv|json|csv|xml] DATASET QUERY.rq
 ```
 
 For example:
@@ -57,6 +57,7 @@ For example:
 # Evaluate a local SPARQL SELECT query.
 ./semantic query data.trig query.rq
 ./semantic query --format json data.trig query.rq
+./semantic query --format xml data.trig query.rq > results.srx
 
 # Print only newly derived N3 facts, or explain their derivations.
 ./semantic infer rules.n3
@@ -125,6 +126,8 @@ The query engine supports:
 By default, `SELECT` writes TSV, `ASK` prints `true` or `false`, and `CONSTRUCT` and `DESCRIBE` write Turtle.
 
 Use `--format json` for W3C SPARQL Results JSON from `SELECT` or `ASK`. JSON preserves RDF term kinds, lexical forms, datatypes, and language tags. Unbound variables are omitted from each row; a bound empty string is still present.
+
+Use `--format xml` for W3C SPARQL Results XML (`.srx`) from `SELECT` or `ASK`. It preserves the same RDF term details as JSON. If a result contains a character XML 1.0 cannot represent, the command reports the code point and writes no partial document. Use JSON to preserve those values.
 
 Use `--format csv` for `SELECT` results with an unprefixed header and CRLF record endings. CSV uses bare IRIs and literal text, drops datatype and language information, and represents both unbound variables and empty strings as empty fields. `--format tsv` explicitly selects the default `SELECT` format. For graph queries, omit `--format`.
 
