@@ -32,6 +32,9 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
             <urn:ex:name> rdfs:domain ex:Person .
             """)?
+        std.sys.write_text("named-schema.ttl", """
+            <urn:ex:marker> <http://www.w3.org/2000/01/rdf-schema#domain> <urn:schema:Person> .
+            """)?
         std.sys.write_text("person-shapes.ttl", """
             @prefix sh: <http://www.w3.org/ns/shacl#> .
             <urn:shape> sh:targetClass <urn:schema:Person> ;
@@ -150,6 +153,47 @@ test "SHACL validation distinguishes conformance, violations and failures" {
     let named = semantic_command(["validate", "graphs.trig", "--shapes", "shapes.ttl"], "", false)?
     assert named.status == 2
     assert named.err.contains("named graphs")
+}
+
+test "SHACL selects one named graph before validating or applying its shared RDFS schema" {
+    let datasets: Vec<(str, str)> = [
+        ("trig", """
+            @prefix ex: <urn:ex:> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            ex:a ex:name "Default" .
+            ex:marker rdfs:domain <urn:schema:Person> .
+            <urn:selected> { ex:a ex:marker ex:b . }
+            <urn:sibling> { ex:a ex:name "Sibling" ; ex:age 42 . ex:marker rdfs:domain <urn:schema:Person> . }
+            <urn:empty> {}
+            """),
+        ("nquads", """
+            <urn:ex:a> <urn:ex:name> "Default" .
+            <urn:ex:marker> <http://www.w3.org/2000/01/rdf-schema#domain> <urn:schema:Person> .
+            <urn:ex:a> <urn:ex:marker> <urn:ex:b> <urn:selected> .
+            <urn:ex:a> <urn:ex:name> "Sibling" <urn:sibling> .
+            <urn:ex:a> <urn:ex:age> "42"^^<http://www.w3.org/2001/XMLSchema#integer> <urn:sibling> .
+            <urn:ex:marker> <http://www.w3.org/2000/01/rdf-schema#domain> <urn:schema:Person> <urn:sibling> .
+            """),
+    ]
+    for dataset in datasets {
+        let direct = semantic_command(["validate", "-", "--from", dataset.0.clone(), "--graph", "urn:selected",
+            "--shapes", "shapes.ttl"], dataset.1, false)?
+        assert direct.status == 1 && direct.out.contains("<urn:ex:name>")
+        let private_graph = semantic_command(["validate", "-", "--from", dataset.0.clone(), "--graph", "urn:selected",
+            "--shapes", "person-shapes.ttl", "--rdfs"], dataset.1, false)?
+        assert private_graph.status == 0 && private_graph.out == "Conforms\n"
+        let shared_schema = semantic_command(["validate", "-", "--from", dataset.0.clone(), "--graph", "urn:selected",
+            "--shapes", "person-shapes.ttl", "--rdfs", "--schema", "named-schema.ttl"], dataset.1, false)?
+        assert shared_schema.status == 1 && shared_schema.out.contains("<urn:ex:a> <urn:ex:age>")
+        let absent = semantic_command(["validate", "-", "--from", dataset.0.clone(), "--graph", "urn:missing",
+            "--shapes", "shapes.ttl"], dataset.1, false)?
+        assert absent.status == 2 && absent.err.contains("named graph <urn:missing> is not present")
+    }
+    let empty = semantic_command(["validate", "-", "--from", "trig", "--graph", "urn:empty",
+        "--shapes", "shapes.ttl"], "<urn:empty> {}", false)?
+    assert empty.status == 1 && empty.out.contains("<urn:ex:name>")
+    let syntax = semantic_command(["validate", "graphs.trig", "--graph", "urn:g"], "", false)?
+    assert syntax.status == 2 && syntax.err.contains("--graph requires --shapes")
 }
 
 test "query and SHACL opt into the same RDFS graph as infer" {

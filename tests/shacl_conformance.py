@@ -13,27 +13,43 @@ SUITE_REVISION = "81ce3541fe862689146945a6b65abb50f60f2b00"
 SUITE_DIRECTORY = "data-shapes-test-suite/tests"
 PROJECT = Path(__file__).resolve().parent.parent
 CASES = (
+    "core/misc/deactivated-001.ttl",
+    "core/misc/deactivated-002.ttl",
+    "core/misc/message-001.ttl",
+    "core/misc/severity-001.ttl",
+    "core/misc/severity-002.ttl",
     "core/node/and-001.ttl",
     "core/node/and-002.ttl",
     "core/node/datatype-001.ttl",
     "core/node/datatype-002.ttl",
+    "core/node/hasValue-001.ttl",
+    "core/node/in-001.ttl",
     "core/node/node-001.ttl",
     "core/node/not-001.ttl",
     "core/node/not-002.ttl",
     "core/node/or-001.ttl",
     "core/node/xone-001.ttl",
+    "core/path/path-alternative-001.ttl",
     "core/path/path-inverse-001.ttl",
+    "core/path/path-oneOrMore-001.ttl",
     "core/path/path-sequence-001.ttl",
     "core/path/path-sequence-002.ttl",
     "core/path/path-sequence-duplicate-001.ttl",
+    "core/path/path-zeroOrMore-001.ttl",
+    "core/path/path-zeroOrOne-001.ttl",
     "core/property/and-001.ttl",
     "core/property/datatype-001.ttl",
     "core/property/datatype-002.ttl",
     "core/property/datatype-003.ttl",
+    "core/property/hasValue-001.ttl",
+    "core/property/in-001.ttl",
     "core/property/node-001.ttl",
     "core/property/node-002.ttl",
     "core/property/not-001.ttl",
     "core/property/or-001.ttl",
+    "core/targets/targetObjectsOf-001.ttl",
+    "core/targets/targetSubjectsOf-001.ttl",
+    "core/targets/targetSubjectsOf-002.ttl",
 )
 
 PREFIX = """
@@ -49,9 +65,11 @@ CONSTRUCT { ?item ?p ?o } WHERE {
         FILTER (?p != sh:resultMessage)
     } UNION {
         ?report sh:result* / sh:resultPath ?path .
-        ?path (sh:inversePath | rdf:first | rdf:rest)* ?item .
+        ?path (sh:inversePath | sh:alternativePath | sh:oneOrMorePath | sh:zeroOrMorePath | sh:zeroOrOnePath |
+            rdf:first | rdf:rest)* ?item .
         ?item ?p ?o .
-        FILTER (?p IN (sh:inversePath, rdf:first, rdf:rest))
+        FILTER (?p IN (sh:inversePath, sh:alternativePath, sh:oneOrMorePath, sh:zeroOrMorePath, sh:zeroOrOnePath,
+            rdf:first, rdf:rest))
     }
 }
 """
@@ -76,7 +94,12 @@ def check_case(binary, fixture, workspace):
     expected = workspace / "expected.ttl"
     actual = workspace / "actual.ttl"
     source.write_text(query(binary, fixture, INPUT), encoding="utf-8")
-    expected.write_text(query(binary, fixture, REPORT), encoding="utf-8")
+    # Generated messages are implementation-specific, but the custom message
+    # case requires exact preservation, including its language tag.
+    report_query = REPORT
+    if fixture.name == "message-001.ttl":
+        report_query = REPORT.replace("FILTER (?p != sh:resultMessage)", "")
+    expected.write_text(query(binary, fixture, report_query), encoding="utf-8")
     conforms = query(binary, expected, "ASK { [] a sh:ValidationReport ; sh:conforms true }") == "true\n"
     status = 0 if conforms else 1
 
@@ -84,8 +107,7 @@ def check_case(binary, fixture, workspace):
     if result.returncode != status or result.stderr:
         raise ValueError(f"expected exit {status}, got {result.returncode}: {result.stderr.strip()}")
     actual.write_text(result.stdout, encoding="utf-8")
-    # SHACL does not prescribe the wording of generated messages.
-    actual.write_text(query(binary, actual, REPORT), encoding="utf-8")
+    actual.write_text(query(binary, actual, report_query), encoding="utf-8")
     comparison = command(binary, "compare", expected, actual)
     if comparison.returncode != 0:
         raise ValueError(f"unexpected validation report: {comparison.stdout.strip()} {comparison.stderr.strip()}")

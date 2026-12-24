@@ -10,21 +10,55 @@ Run these commands from the repository root. They use the files in [`examples/`]
 The default report is readable text. `--format turtle` writes an RDF SHACL
 validation report, including when the data does not conform. With `--shapes`,
 exit status `0` means conforms, `1` means violations were found, and `2` means
-validation could not complete. Multiple data files are merged into one graph.
-The shapes file is loaded separately using its own extension and base IRI.
+validation could not complete. The shapes file is loaded separately using its
+own extension and base IRI.
+
+To validate one named data graph, pass its absolute IRI:
+
+```sh
+./semantic validate dataset.trig --graph https://example.org/people \
+  --shapes examples/people-shapes.ttl
+```
+
+`--graph` works with datasets such as TriG and N-Quads. Multiple data files
+are merged before graph selection; the default graph and other named graphs
+are excluded. Without `--graph`, the data must contain only a default graph.
 
 Add [`--rdfs`](inference.md#rdfs) to apply inference to the data graph before
-checking the shapes. An optional `--schema FILE` supplies the RDF schema.
+checking the shapes. An optional `--schema FILE` supplies a separate RDF
+schema. With `--graph`, only the selected data graph and that schema
+participate in inference.
 
 This preview supports node and class targets (including implicit class targets),
-property shapes with predicate, inverse, and sequence paths, and `sh:minCount`, `sh:maxCount`, `sh:nodeKind`,
-`sh:class`, `sh:datatype`, `sh:node`, and the SHACL Core logical constraints.
+`sh:targetSubjectsOf` and `sh:targetObjectsOf`, all SHACL Core path forms,
+and the `sh:minCount`, `sh:maxCount`, `sh:nodeKind`, `sh:class`, `sh:datatype`,
+`sh:node`, `sh:in`, `sh:hasValue`, and logical constraints.
 Class checks follow `rdfs:subClassOf` in the data graph. Datatype checks
 require an exact datatype IRI match, including
 `rdf:langString` for language-tagged literals. They also check lexical forms
 for integers (including bounded integer types), decimals, floats, doubles,
 booleans, and the date, time, and dateTime types supported by the SPARQL
 engine. Other datatype IRIs are matched without lexical interpretation.
+
+Use `sh:in` for a list of allowed terms and `sh:hasValue` to require one
+specific term. Both compare RDF terms exactly, so typed literals are not
+coerced. For example:
+
+```turtle
+ex:StatusShape sh:targetSubjectsOf ex:status ;
+    sh:property [
+        sh:path ex:status ;
+        sh:in ( "draft" "published" ) ;
+        sh:message "Use draft or published."@en ;
+        sh:severity sh:Warning
+    ] .
+```
+
+Reports carry the shape's severity and copy its custom messages, including
+language tags, into Turtle. A warning or info result still counts as
+nonconforming. `sh:deactivated true` disables validation by that shape,
+including when it is referenced from another shape.
+
 For each value, `sh:and` requires all listed shapes, `sh:or` requires at
 least one, and `sh:xone` requires exactly one. `sh:not` rejects values that
 conform to its referenced shape. Reports identify the outer logical
@@ -48,10 +82,11 @@ outer shape. A nested `sh:property` instead reports the child shape's
 violations against each value node.
 
 Use `sh:path [ sh:inversePath ex:knows ]` to follow incoming edges or
-`sh:path ( ex:address ex:postalCode )` to follow a chain. Paths can be
+`sh:path ( ex:address ex:postalCode )` to follow a chain. Use
+`sh:alternativePath` for a list of alternatives, or `sh:zeroOrOnePath`,
+`sh:zeroOrMorePath`, and `sh:oneOrMorePath` for repetition. Paths can be
 nested. Multiple routes to the same value count once, and Turtle reports
-include the path expression as RDF. Alternative and repetition paths
-and named graphs are unsupported.
+include the path expression as RDF.
 
 Malformed lists, recursive shape or path references, nesting beyond 128
 levels, and paths that expand to more than 4,096 steps are reported as errors.

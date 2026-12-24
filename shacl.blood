@@ -7,7 +7,6 @@ priv const SUBCLASS: str = "http://www.w3.org/2000/01/rdf-schema#subClassOf"
 priv const RDFS_CLASS: str = "http://www.w3.org/2000/01/rdf-schema#Class"
 priv const INTEGER: str = "http://www.w3.org/2001/XMLSchema#integer"
 priv const BOOLEAN: str = "http://www.w3.org/2001/XMLSchema#boolean"
-priv const INVERSE: str = "http://www.w3.org/ns/shacl#inversePath"
 priv const MAX_SHAPE_DEPTH: u64 = 128
 priv const MAX_PATH_STEPS: u64 = 4096
 
@@ -26,6 +25,8 @@ pub struct Violation {
     pub value: Option<semantic.rdf.Object>,
     pub component: str,
     pub message: str,
+    pub severity: str,
+    pub messages: Vec<semantic.rdf.Literal>,
 }
 
 /// The result of a validation. The data conforms when there are no violations.
@@ -105,18 +106,29 @@ priv enum Constraint {
     Datatype(str),
     Logical { operator: Logical, branches: Vec<semantic.rdf.Node> },
     Node(semantic.rdf.Node),
+    In(Set<semantic.rdf.Object>),
+    HasValue(semantic.rdf.Object),
 }
 
-priv struct Step {
-    predicate: str,
-    inverse: bool,
+@derive(Copy)
+priv enum Repetition {
+    ZeroOrOne,
+    ZeroOrMore,
+    OneOrMore,
+}
+
+priv enum PathExpression {
+    Edge { predicate: str, inverse: bool },
+    Sequence(Vec<PathExpression>),
+    Alternative(Vec<PathExpression>),
+    Repeat { inner: PathExpression, mode: Repetition },
 }
 
 /// A SHACL path expression as it appeared in the shapes graph.
 pub struct ComplexPath {
     pub root: semantic.rdf.Node,
     pub triples: Vec<semantic.rdf.Triple>,
-    steps: Vec<Step>,
+    expression: PathExpression,
 }
 
 priv enum Path {
@@ -129,8 +141,13 @@ priv struct Shape {
     path: Option<Path>,
     targets: Set<semantic.rdf.Object>,
     classes: Set<semantic.rdf.Node>,
+    subjects_of: Set<str>,
+    objects_of: Set<str>,
     properties: Set<semantic.rdf.Node>,
     constraints: Vec<Constraint>,
+    severity: str,
+    messages: Vec<semantic.rdf.Literal>,
+    deactivated: bool,
 }
 
 priv fn object_text(value: semantic.rdf.Object) -> str {
@@ -220,42 +237,71 @@ priv fn logical_members(shapes: Graph, id: semantic.rdf.Node, head: semantic.rdf
     move members
 }
 
-priv fn compile_steps(shapes: Graph, id: semantic.rdf.Node, term: semantic.rdf.Object,
- mut path: ComplexPath, mut visiting: Set<semantic.rdf.Node>, inverse: bool, depth: u64) fails { Error } {
+priv struct PathBuilder {
+    triples: Vec<semantic.rdf.Triple>,
+    visiting: Set<semantic.rdf.Node>,
+    steps: u64,
+}
+
+priv fn compile_expression(shapes: Graph, id: semantic.rdf.Node, term: semantic.rdf.Object,
+ mut builder: PathBuilder, inverse: bool, depth: u64) -> PathExpression fails { Error } {
     if depth == MAX_SHAPE_DEPTH { fail shape_error(id, "path nesting exceeds $MAX_SHAPE_DEPTH levels") }
     let .Resource(node) = term else { fail shape_error(id, "a path must be an IRI or blank node") }
     if node is .Iri(iri) {
-        if path.steps.len() == MAX_PATH_STEPS { fail shape_error(id, "path exceeds $MAX_PATH_STEPS steps") }
-        path.steps.push(Step { predicate: iri.clone(), inverse })
-        return
+        if builder.steps == MAX_PATH_STEPS { fail shape_error(id, "path exceeds $MAX_PATH_STEPS steps") }
+        builder.steps += 1
+        return .Edge { predicate: iri.clone(), inverse }
     }
-    if !visiting.insert(node.clone()) { fail shape_error(id, "recursive SHACL path") }
-    let reversed = values(shapes, term, INVERSE)
-    if !reversed.is_empty() {
+    if !builder.visiting.insert(node.clone()) { fail shape_error(id, "recursive SHACL path") }
+    for name in ["inversePath", "alternativePath", "zeroOrOnePath", "zeroOrMorePath", "oneOrMorePath"] {
+        let predicate = "${SH}$name"
+        let operands = values(shapes, term, predicate)
+        if operands.is_empty() { continue }
+        if operands.len() != 1 { fail shape_error(id, "sh:$name requires exactly one operand") }
         let indices = shapes.subjects.get_view(node) ?? fail shape_error(id, "missing path definition")
-        if reversed.len() != 1 { fail shape_error(id, "sh:inversePath requires exactly one operand") }
         for i in indices.view_of() {
-            if shapes.triples[i].predicate != INVERSE {
-                fail shape_error(id, "sh:inversePath must be the only triple on the path node")
+            if shapes.triples[i].predicate != predicate {
+                fail shape_error(id, "sh:$name must be the only triple on the path node")
             }
         }
-        let inner = reversed.items_view()[0]
-        field(mut path.triples, node, INVERSE, inner.clone())
-        compile_steps(shapes, id, inner, mut path, mut visiting, !inverse, depth + 1)?
-    } else {
-        if values(shapes, term, "${semantic.rdf.RDF}first").is_empty() &&
-            values(shapes, term, "${semantic.rdf.RDF}rest").is_empty() {
-            fail shape_error(id, "unsupported path; expected a predicate, inverse path, or sequence path")
+        let inner = operands.items_view()[0]
+        field(mut builder.triples, node, predicate, inner.clone())
+        let expression: PathExpression = match name {
+            "inversePath" => compile_expression(shapes, id, inner, mut builder, !inverse, depth + 1)?,
+            "alternativePath" => .Alternative(compile_members(shapes, id, inner, mut builder, inverse, depth, true)?),
+            _ => {
+                let mode: Repetition = match name {
+                    "zeroOrOnePath" => .ZeroOrOne,
+                    "zeroOrMorePath" => .ZeroOrMore,
+                    _ => .OneOrMore,
+                }
+                .Repeat { inner: compile_expression(shapes, id, inner, mut builder, inverse, depth + 1)?, mode }
+            },
         }
-        let list = read_list(shapes, id, term, "sequence path")?
-        if list.members.len() < 2 { fail shape_error(id, "a sequence path requires at least two members") }
-        for triple in list.triples { path.triples.push(triple.clone()) }
-        for i in 0..list.members.len() {
-            let member = if inverse { list.members.len() - 1 - i } else { i }
-            compile_steps(shapes, id, list.members[member], mut path, mut visiting, inverse, depth + 1)?
-        }
+        let _ = builder.visiting.remove(node)
+        return move expression
     }
-    let _ = visiting.remove(node)
+    if values(shapes, term, "${semantic.rdf.RDF}first").is_empty() &&
+        values(shapes, term, "${semantic.rdf.RDF}rest").is_empty() {
+        fail shape_error(id, "unsupported path; expected a SHACL property path")
+    }
+    let members = compile_members(shapes, id, term, mut builder, inverse, depth, false)?
+    let _ = builder.visiting.remove(node)
+    .Sequence(move members)
+}
+
+priv fn compile_members(shapes: Graph, id: semantic.rdf.Node, term: semantic.rdf.Object,
+ mut builder: PathBuilder, inverse: bool, depth: u64, alternative: bool) -> Vec<PathExpression> fails { Error } {
+    let label = if alternative { "alternative path" } else { "sequence path" }
+    let list = read_list(shapes, id, term, label)?
+    if list.members.len() < 2 { fail shape_error(id, "$label requires at least two members") }
+    for triple in list.triples { builder.triples.push(triple.clone()) }
+    let expressions: Vec<PathExpression> = []
+    for i in 0..list.members.len() {
+        let member = if inverse && !alternative { list.members.len() - 1 - i } else { i }
+        expressions.push(compile_expression(shapes, id, list.members[member], mut builder, inverse, depth + 1)?)
+    }
+    move expressions
 }
 
 priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
@@ -276,14 +322,15 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
         if node is .Iri(iri) {
             .Some(.Predicate(iri.clone()))
         } else {
-            let path = ComplexPath { root: node.clone(), triples: [], steps: [] }
-            let visiting: Set<semantic.rdf.Node> = Set.new()
-            compile_steps(graph, id, term, mut path, mut visiting, false, 0)?
-            .Some(.Complex(move path))
+            let builder = PathBuilder { triples: [], visiting: Set.new(), steps: 0 }
+            let expression = compile_expression(graph, id, term, mut builder, false, 0)?
+            .Some(.Complex(ComplexPath { root: node.clone(), triples: move builder.triples, expression: move expression }))
         }
     } else { .None }
     let shape = Shape {
-        id: id.clone(), path: move path, targets: Set.new(), classes: Set.new(), properties: Set.new(), constraints: [],
+        id: id.clone(), path: move path, targets: Set.new(), classes: Set.new(),
+        subjects_of: Set.new(), objects_of: Set.new(), properties: Set.new(), constraints: [],
+        severity: "${SH}Violation", messages: [], deactivated: false,
     }
     let class_type: semantic.rdf.Node = .Iri(RDFS_CLASS)
     if (declared_property || declared_node) && instance(graph, node, class_type) {
@@ -297,7 +344,8 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
         let triple = graph.triples[i]
         if !triple.predicate.starts_with(SH) || !seen.insert(triple.clone()) { continue }
         let name = triple.predicate[SH.len()..triple.predicate.len()]
-        if name == "minCount" || name == "maxCount" || name == "nodeKind" || name == "datatype" {
+        if name == "minCount" || name == "maxCount" || name == "nodeKind" || name == "datatype" ||
+            name == "in" || name == "severity" || name == "deactivated" {
             if !single.insert(name.clone()) { fail shape_error(id, "expected at most one sh:$name") }
         }
         let value = triple.object
@@ -306,6 +354,30 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
             "targetNode" => {
                 if value is .Resource(.Blank(_)) { fail shape_error(id, "sh:targetNode requires an IRI or literal") }
                 shape.targets.insert(value.clone())
+            },
+            "targetSubjectsOf" | "targetObjectsOf" | "severity" => {
+                let .Resource(.Iri(iri)) = value else { fail shape_error(id, "sh:$name requires an IRI") }
+                match name {
+                    "targetSubjectsOf" => { shape.subjects_of.insert(iri.clone()) },
+                    "targetObjectsOf" => { shape.objects_of.insert(iri.clone()) },
+                    _ => { shape.severity = iri.clone() },
+                }
+            },
+            "message" => {
+                let .Value(literal) = value else { fail shape_error(id, "sh:message requires a string or language-tagged literal") }
+                if literal.kind != .Datatype(semantic.rdf.STRING) && !(literal.kind is .Language(_)) {
+                    fail shape_error(id, "sh:message requires a string or language-tagged literal")
+                }
+                shape.messages.push(literal.clone())
+            },
+            "deactivated" => {
+                let .Value(literal) = value else { fail shape_error(id, "sh:deactivated requires an xsd:boolean") }
+                if literal.kind != .Datatype(BOOLEAN) { fail shape_error(id, "sh:deactivated requires an xsd:boolean") }
+                shape.deactivated = match literal.lexical.trim() {
+                    "true" | "1" => true,
+                    "false" | "0" => false,
+                    _ => fail shape_error(id, "sh:deactivated requires an xsd:boolean"),
+                }
             },
             "targetClass" | "class" | "property" | "node" => {
                 let .Resource(resource) = value else { fail shape_error(id, "sh:$name requires an RDF resource") }
@@ -345,10 +417,23 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 let .Resource(child) = value else { fail shape_error(id, "sh:not requires an RDF resource") }
                 shape.constraints.push(.Logical { operator: .Not, branches: [child.clone()] })
             },
+            "in" => {
+                let list = read_list(graph, id, value, "sh:in")?
+                let allowed: Set<semantic.rdf.Object> = Set.new()
+                for item in list.members { allowed.insert(item.clone()) }
+                shape.constraints.push(.In(move allowed))
+            },
+            "hasValue" => shape.constraints.push(.HasValue(value.clone())),
             _ => fail shape_error(id, "unsupported SHACL feature sh:$name"),
         }
     }
     move shape
+}
+
+// The data and shapes are supplied as separate RDF graphs. A blank node label
+// in one input does not identify a blank node in the other.
+priv fn contains_shape_value(terms: Set<semantic.rdf.Object>, value: semantic.rdf.Object) -> bool {
+    !(value is .Resource(.Blank(_))) && terms.contains(value)
 }
 
 priv fn matches_kind(kind: Kind, value: semantic.rdf.Object) -> bool {
@@ -377,7 +462,9 @@ priv fn violation(mut report: Report, shape: Shape, focus: semantic.rdf.Object, 
     let complex_path: Option<ComplexPath> = if shape.path is .Some(.Complex(path)) { .Some(path.clone()) } else { .None }
     report.violations.push(Violation {
         focus: focus.clone(), shape: shape.id.clone(), path: move path, complex_path: move complex_path, value: move value,
-        component: "${SH}${component}ConstraintComponent", message: message.clone(),
+        component: "${SH}${component}ConstraintComponent", severity: shape.severity.clone(),
+        message: if shape.messages.is_empty() { message.clone() } else { shape.messages[0].lexical.clone() },
+        messages: shape.messages.clone(),
     })
 }
 
@@ -387,13 +474,23 @@ priv struct Validation {
     incoming: Map<semantic.rdf.Object, Vec<u64>>,
 }
 
+priv fn inverse_predicates(mut predicates: Set<str>, path: PathExpression) {
+    match path {
+        .Edge { predicate, inverse } => {
+            if inverse { let _ = predicates.insert(predicate.clone()) }
+        },
+        .Sequence(parts) | .Alternative(parts) => {
+            for part in parts { inverse_predicates(mut predicates, part) }
+        },
+        .Repeat { inner, .. } => inverse_predicates(mut predicates, inner),
+    }
+}
+
 priv fn incoming_edges(data: Graph, shapes: Map<semantic.rdf.Node, Shape>) -> Map<semantic.rdf.Object, Vec<u64>> {
     let predicates: Set<str> = Set.new()
     for shape in shapes.values_view() {
         if shape.path is .Some(.Complex(path)) {
-            for step in path.steps {
-                if step.inverse { predicates.insert(step.predicate.clone()) }
-            }
+            inverse_predicates(mut predicates, path.expression)
         }
     }
     let incoming: Map<semantic.rdf.Object, Vec<u64>> = Map.new()
@@ -408,32 +505,76 @@ priv fn incoming_edges(data: Graph, shapes: Map<semantic.rdf.Node, Shape>) -> Ma
     move incoming
 }
 
-priv fn path_values(validation: Validation, focus: semantic.rdf.Object, path: Option<Path>)
- -> Set<semantic.rdf.Object> {
-    if path is .Some(.Predicate(iri)) { return values(validation.data, focus, iri) }
+priv fn singleton(focus: semantic.rdf.Object) -> Set<semantic.rdf.Object> {
     let found: Set<semantic.rdf.Object> = Set.new()
     found.insert(focus.clone())
-    if path is .Some(.Complex(complex_path)) {
-        for step in complex_path.steps {
-            let next: Set<semantic.rdf.Object> = Set.new()
-            for item in found.items_view() {
-                if step.inverse {
-                    if validation.incoming.get_view(item) is .Some(indices) {
-                        for i in indices.view_of() {
-                            let triple = validation.data.triples[i]
-                            if triple.predicate == step.predicate { next.insert(.Resource(triple.subject.clone())) }
-                        }
-                    }
-                } else {
-                    let objects = values(validation.data, item, step.predicate)
-                    for object in objects.items_view() { next.insert(object.clone()) }
+    move found
+}
+
+priv fn walk_path(validation: Validation, focus: semantic.rdf.Object, path: PathExpression)
+ -> Set<semantic.rdf.Object> {
+    match path {
+        .Edge { predicate, inverse } => {
+            if !inverse { return values(validation.data, focus, predicate) }
+            let found: Set<semantic.rdf.Object> = Set.new()
+            if validation.incoming.get_view(focus) is .Some(indices) {
+                for i in indices.view_of() {
+                    let triple = validation.data.triples[i]
+                    if triple.predicate == predicate { found.insert(.Resource(triple.subject.clone())) }
                 }
             }
-            found = move next
-            if found.is_empty() { break }
-        }
+            move found
+        },
+        .Sequence(parts) => {
+            let found = singleton(focus)
+            for part in parts {
+                let next: Set<semantic.rdf.Object> = Set.new()
+                for item in found.items_view() {
+                    let ends = walk_path(validation, item, part)
+                    for end in ends.items_view() { next.insert(end.clone()) }
+                }
+                found = move next
+                if found.is_empty() { break }
+            }
+            move found
+        },
+        .Alternative(parts) => {
+            let found: Set<semantic.rdf.Object> = Set.new()
+            for part in parts {
+                let ends = walk_path(validation, focus, part)
+                for end in ends.items_view() { found.insert(end.clone()) }
+            }
+            move found
+        },
+        .Repeat { inner, mode } => walk_repetition(validation, focus, inner, mode),
+    }
+}
+
+priv fn walk_repetition(validation: Validation, focus: semantic.rdf.Object, inner: PathExpression, mode: Repetition)
+ -> Set<semantic.rdf.Object> {
+    let found = walk_path(validation, focus, inner)
+    if !(mode is .OneOrMore) { found.insert(focus.clone()) }
+    if mode is .ZeroOrOne { return move found }
+    // The initial walk already expanded the start. Expand every other
+    // discovered endpoint once, even when the data contains cycles.
+    let next: u64 = 0
+    while next < found.len() {
+        let item = found.items_view()[next].clone()
+        next += 1
+        if item == focus { continue }
+        let ends = walk_path(validation, item, inner)
+        for end in ends.items_view() { found.insert(end.clone()) }
     }
     move found
+}
+
+priv fn path_values(validation: Validation, focus: semantic.rdf.Object, path: Option<Path>)
+ -> Set<semantic.rdf.Object> {
+    match path {
+        .Some(.Predicate(iri)) => values(validation.data, focus, iri),
+        .Some(.Complex(complex_path)) => walk_path(validation, focus, complex_path.expression),
+        .None => singleton(focus),
+    }
 }
 
 @derive(Eq, Hash)
@@ -488,6 +629,7 @@ priv fn logical_diagnostic(operator: Logical) -> (str, str) {
 
 priv fn check(mut report: Report, validation: Validation, mut checked: Map<CheckKey, bool>,
  shape: Shape, focus: semantic.rdf.Object, emit_results: bool) -> bool {
+    if shape.deactivated { return true }
     let found = path_values(validation, focus, shape.path)
     let before = report.violations.len()
     for constraint in shape.constraints {
@@ -548,6 +690,20 @@ priv fn check(mut report: Report, validation: Validation, mut checked: Map<Check
                         violation(mut report, shape, focus, .Some(item.clone()), "Node",
                             "value does not conform to shape ${object_text(expected)}")
                     }
+                }
+            },
+            .In(allowed) => {
+                for item in found.items_view() {
+                    if !contains_shape_value(allowed, item) {
+                        if !emit_results { return false }
+                        violation(mut report, shape, focus, .Some(item.clone()), "In", "value is not in the allowed list")
+                    }
+                }
+            },
+            .HasValue(required) => {
+                if !contains_shape_value(found, required) {
+                    if !emit_results { return false }
+                    violation(mut report, shape, focus, .None, "HasValue", "missing required value ${object_text(required)}")
                 }
             },
         }
@@ -656,11 +812,18 @@ pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>
     let checked: Map<CheckKey, bool> = Map.new()
     let report = Report { violations: [] }
     for shape in validation.shapes.values_view() {
+        if shape.deactivated { continue }
         let targets = shape.targets.clone()
         for class in shape.classes.items_view() {
             for subject in validation.data.typed.items_view() {
                 let focus: semantic.rdf.Object = .Resource(subject.clone())
                 if instance(validation.data, focus, class) { targets.insert(move focus) }
+            }
+        }
+        if !shape.subjects_of.is_empty() || !shape.objects_of.is_empty() {
+            for triple in validation.data.triples {
+                if shape.subjects_of.contains(triple.predicate) { targets.insert(.Resource(triple.subject.clone())) }
+                if shape.objects_of.contains(triple.predicate) { targets.insert(triple.object.clone()) }
             }
         }
         for focus in targets.items_view() {
@@ -670,22 +833,52 @@ pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>
     move report
 }
 
+priv fn write_path(mut out: str, path: PathExpression) {
+    match path {
+        .Edge { predicate, inverse } => {
+            if inverse { out.push("^") }
+            out.push("<$predicate>")
+        },
+        .Sequence(parts) => {
+            for i in 0..parts.len() {
+                if i != 0 { out.push("/") }
+                write_path(mut out, parts[i])
+            }
+        },
+        .Alternative(parts) => {
+            out.push("(")
+            for i in 0..parts.len() {
+                if i != 0 { out.push("|") }
+                write_path(mut out, parts[i])
+            }
+            out.push(")")
+        },
+        .Repeat { inner, mode } => {
+            out.push("(")
+            write_path(mut out, inner)
+            out.push(match mode { .ZeroOrOne => ")?", .ZeroOrMore => ")*", .OneOrMore => ")+" })
+        },
+    }
+}
+
 /// Formats a report for reading in a terminal.
 pub fn text(report: Report) -> str {
     if report.violations.is_empty() { return "Conforms\n" }
     let out = "Does not conform (${report.violations.len()} validation results)\n"
     for result in report.violations {
         let shape: semantic.rdf.Object = .Resource(result.shape.clone())
-        out.push("  ${object_text(result.focus)}")
+        out.push("  ")
+        match result.severity {
+            "http://www.w3.org/ns/shacl#Violation" => {},
+            "http://www.w3.org/ns/shacl#Warning" => out.push("[Warning] "),
+            "http://www.w3.org/ns/shacl#Info" => out.push("[Info] "),
+            _ => out.push("[<${result.severity}>] "),
+        }
+        out.push(object_text(result.focus))
         if result.path is .Some(path) { out.push(" <$path>") }
         if result.complex_path is .Some(path) {
             out.push(" ")
-            for i in 0..path.steps.len() {
-                let step = path.steps[i]
-                if i != 0 { out.push("/") }
-                if step.inverse { out.push("^") }
-                out.push("<${step.predicate}>")
-            }
+            write_path(mut out, path.expression)
         }
         if result.value is .Some(value) { out.push(" = ${object_text(value)}") }
         out.push(": ${result.message} (shape ${object_text(shape)})\n")
@@ -723,7 +916,7 @@ pub fn graph(report: Report) -> Vec<semantic.rdf.Triple> {
         field(mut triples, node, "${SH}focusNode", scoped(result.focus, "data"))
         field(mut triples, node, "${SH}sourceShape", scoped(.Resource(result.shape.clone()), "shape"))
         field(mut triples, node, "${SH}sourceConstraintComponent", .Resource(.Iri(result.component.clone())))
-        field(mut triples, node, "${SH}resultSeverity", .Resource(.Iri("${SH}Violation")))
+        field(mut triples, node, "${SH}resultSeverity", .Resource(.Iri(result.severity.clone())))
         if result.path is .Some(path) { field(mut triples, node, "${SH}resultPath", .Resource(.Iri(path.clone()))) }
         if result.complex_path is .Some(path) {
             field(mut triples, node, "${SH}resultPath", .Resource(path_node(path.root, i)))
@@ -738,8 +931,12 @@ pub fn graph(report: Report) -> Vec<semantic.rdf.Triple> {
             }
         }
         if result.value is .Some(value) { field(mut triples, node, "${SH}value", scoped(value, "data")) }
-        field(mut triples, node, "${SH}resultMessage",
-            .Value(semantic.rdf.Literal { lexical: result.message.clone(), kind: .Datatype(semantic.rdf.STRING) }))
+        if result.messages.is_empty() {
+            field(mut triples, node, "${SH}resultMessage",
+                .Value(semantic.rdf.Literal { lexical: result.message.clone(), kind: .Datatype(semantic.rdf.STRING) }))
+        } else {
+            for message in result.messages { field(mut triples, node, "${SH}resultMessage", .Value(message.clone())) }
+        }
     }
     move triples
 }

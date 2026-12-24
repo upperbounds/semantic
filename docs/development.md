@@ -41,7 +41,7 @@ blood build semantic_server.main -o semantic-serve
 python3 tests/server_protocol.py --binary ./semantic-serve
 ```
 
-Run the pinned W3C suites against a built executable:
+Run the pinned W3C suites against a built executable. CI also runs the SHACL suite:
 
 ```sh
 python3 tests/n3_conformance.py --binary ./semantic

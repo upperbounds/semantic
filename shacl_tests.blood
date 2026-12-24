@@ -1,5 +1,37 @@
 namespace semantic.shacl
 
+test "SHACL alternative and repetition paths handle shared endpoints, cycles, and empty walks" {
+    let data = semantic.turtle.parse("""
+        <urn:start> <urn:p> <urn:next> ; <urn:q> <urn:next> .
+        <urn:next> <urn:p> <urn:start>, <urn:tail> .
+        """, "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:alt> sh:targetNode <urn:start> ; sh:path [ sh:alternativePath ( <urn:p> <urn:q> ) ] ; sh:maxCount 1 .
+        <urn:plus> sh:targetNode <urn:start> ; sh:path [ sh:oneOrMorePath <urn:p> ] ; sh:minCount 3 ; sh:maxCount 3 .
+        <urn:optional> sh:targetNode <urn:start> ; sh:path [ sh:zeroOrOnePath <urn:p> ] ; sh:minCount 2 ; sh:maxCount 2 .
+        <urn:zero> sh:targetNode <urn:absent> ; sh:path [ sh:zeroOrMorePath <urn:p> ] ; sh:hasValue <urn:absent> .
+        """, "")?
+    assert validate(data, shapes)?.violations.is_empty()
+}
+
+test "SHACL custom messages preserve language tags, and inactive shapes conform when referenced" {
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:active> sh:targetNode <urn:focus> ; sh:node <urn:inactive> ; sh:hasValue <urn:expected> ;
+            sh:severity sh:Warning ; sh:message "Check the value"@en, "Vérifier la valeur"@fr .
+        <urn:inactive> sh:deactivated true ; sh:targetNode <urn:focus> ; sh:nodeKind sh:Literal .
+        """, "")?
+    let report = validate([], shapes)?
+    assert report.violations.len() == 1
+    assert report.violations[0].severity == "${SH}Warning"
+    assert report.violations[0].component == "${SH}HasValueConstraintComponent"
+    let output = semantic.ntriples.serialize(graph(report))
+    assert output.contains("\"Check the value\"@en")
+    assert output.contains("\"Vérifier la valeur\"@fr")
+    assert text(report).contains("[Warning]")
+}
+
 test "SHACL logical constraints distinguish all, exactly one, and negation" {
     let data = semantic.turtle.parse("<urn:focus> <urn:value> 42, \"text\", <urn:iri> .", "")?
     let prefix = """
@@ -107,7 +139,8 @@ test "SHACL rejects malformed and recursive inverse or sequence paths" {
         ("<urn:s> sh:path _:x . _:x sh:inversePath _:x .", "recursive SHACL path"),
         ("<urn:s> sh:path [ sh:inversePath <urn:p>, <urn:q> ] .", "exactly one operand"),
         ("<urn:s> sh:path [ sh:inversePath <urn:p> ; <urn:other> 1 ] .", "only triple"),
-        ("<urn:s> sh:path [ sh:zeroOrMorePath <urn:p> ] .", "unsupported path"),
+        ("<urn:s> sh:path [ sh:zeroOrMorePath 42 ] .", "IRI or blank node"),
+        ("<urn:s> sh:path [ sh:alternativePath ( <urn:p> ) ] .", "at least two members"),
     ]
     for item in cases {
         let shapes = semantic.turtle.parse("$prefix\n${item.0}", "")?
