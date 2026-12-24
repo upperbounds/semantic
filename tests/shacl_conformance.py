@@ -22,6 +22,8 @@ CASES = (
     "core/misc/severity-002.ttl",
     "core/node/and-001.ttl",
     "core/node/and-002.ttl",
+    "core/node/closed-001.ttl",
+    "core/node/closed-002.ttl",
     "core/node/datatype-001.ttl",
     "core/node/datatype-002.ttl",
     "core/node/disjoint-001.ttl",

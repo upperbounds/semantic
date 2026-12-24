@@ -1,5 +1,25 @@
 namespace semantic.shacl
 
+test "SHACL closed property shapes report unexpected edges on value nodes, once per RDF triple" {
+    let data = semantic.turtle.parse("""
+        <urn:person> <urn:address> <urn:a> .
+        <urn:a> a <urn:Address> ; <urn:city> "Paris" ; <urn:typo> 1, 1 .
+        """, "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        <urn:s> sh:targetNode <urn:person> ; sh:path ( <urn:address> [ sh:zeroOrOnePath <urn:next> ] ) ;
+            sh:closed true ; sh:ignoredProperties ( rdf:type ) ; sh:property [ sh:path <urn:city> ] .
+        """, "")?
+    let report = validate(data, shapes)?
+    assert report.violations.len() == 1
+    let result = report.violations[0]
+    assert result.focus == .Resource(.Iri("urn:person"))
+    assert result.component == "${SH}ClosedConstraintComponent"
+    assert result.path == .Some("urn:typo")
+    assert result.complex_path.is_none()
+}
+
 test "SHACL range comparisons use numeric ordering while property equality uses RDF terms" {
     let data = semantic.turtle.parse("<urn:s> <urn:left> 2, 3 ; <urn:right> 2.0 .", "")?
     let shapes = semantic.turtle.parse("""

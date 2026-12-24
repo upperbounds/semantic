@@ -162,6 +162,8 @@ priv struct Shape {
     severity: str,
     messages: Vec<semantic.rdf.Literal>,
     deactivated: bool,
+    closed: bool,
+    allowed_properties: Set<str>,
 }
 
 priv fn object_text(value: semantic.rdf.Object) -> str {
@@ -359,7 +361,7 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
     let shape = Shape {
         id: id.clone(), path: move path, targets: Set.new(), classes: Set.new(),
         subjects_of: Set.new(), objects_of: Set.new(), properties: Set.new(), constraints: [],
-        severity: "${SH}Violation", messages: [], deactivated: false,
+        severity: "${SH}Violation", messages: [], deactivated: false, closed: false, allowed_properties: Set.new(),
     }
     let class_type: semantic.rdf.Node = .Iri(RDFS_CLASS)
     if (declared_property || declared_node) && instance(graph, node, class_type) {
@@ -377,7 +379,8 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
             name == "in" || name == "severity" || name == "deactivated" ||
             name == "minLength" || name == "maxLength" || name == "pattern" || name == "flags" ||
             name == "languageIn" || name == "uniqueLang" || name == "minInclusive" ||
-            name == "maxInclusive" || name == "minExclusive" || name == "maxExclusive" {
+            name == "maxInclusive" || name == "minExclusive" || name == "maxExclusive" ||
+            name == "closed" || name == "ignoredProperties" {
             if !single.insert(name.clone()) { fail shape_error(id, "expected at most one sh:$name") }
         }
         let value = triple.object
@@ -403,6 +406,16 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 shape.messages.push(literal.clone())
             },
             "deactivated" => { shape.deactivated = boolean_parameter(value, id, name)? },
+            "closed" => { shape.closed = boolean_parameter(value, id, name)? },
+            "ignoredProperties" => {
+                let list = read_list(graph, id, value, "sh:ignoredProperties")?
+                for item in list.members {
+                    let .Resource(.Iri(predicate)) = item else {
+                        fail shape_error(id, "sh:ignoredProperties list members must be IRIs")
+                    }
+                    shape.allowed_properties.insert(predicate.clone())
+                }
+            },
             "targetClass" | "class" | "property" | "node" => {
                 let .Resource(resource) = value else { fail shape_error(id, "sh:$name requires an RDF resource") }
                 if (name == "class" || name == "targetClass") && !(resource is .Iri(_)) {
@@ -494,6 +507,15 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
             _ => fail shape_error(id, "unsupported SHACL feature sh:$name"),
         }
     }
+    if shape.closed {
+        for child in shape.properties.items_view() {
+            let property: semantic.rdf.Object = .Resource(child.clone())
+            let child_paths = values(graph, property, "${SH}path")
+            if child_paths.len() == 1 && child_paths.items_view()[0] is .Resource(.Iri(predicate)) {
+                shape.allowed_properties.insert(predicate.clone())
+            }
+        }
+    }
     move shape
 }
 
@@ -548,9 +570,13 @@ priv fn matches_datatype(expected: str, value: semantic.rdf.Object) -> bool {
 }
 
 priv fn violation(mut report: Report, shape: Shape, focus: semantic.rdf.Object, move value: Option<semantic.rdf.Object>,
- component: str, message: str) {
-    let path: Option<str> = if shape.path is .Some(.Predicate(iri)) { .Some(iri.clone()) } else { .None }
-    let complex_path: Option<ComplexPath> = if shape.path is .Some(.Complex(path)) { .Some(path.clone()) } else { .None }
+ component: str, message: str, result_predicate: Option<str> = .None) {
+    let path: Option<str> = if result_predicate.is_some() { result_predicate.clone() } else if shape.path is .Some(.Predicate(iri)) {
+        .Some(iri.clone())
+    } else { .None }
+    let complex_path: Option<ComplexPath> = if result_predicate.is_none() && shape.path is .Some(.Complex(path)) {
+        .Some(path.clone())
+    } else { .None }
     report.violations.push(Violation {
         focus: focus.clone(), shape: shape.id.clone(), path: move path, complex_path: move complex_path, value: move value,
         component: "${SH}${component}ConstraintComponent", severity: shape.severity.clone(),
@@ -723,6 +749,20 @@ priv fn check(mut report: Report, validation: Validation, mut checked: Map<Check
     if shape.deactivated { return true }
     let found = path_values(validation, focus, shape.path)
     let before = report.violations.len()
+    if shape.closed {
+        for item in found.items_view() {
+            let .Resource(subject) = item else { continue }
+            let indices = validation.data.subjects.get_view(subject) ?? continue
+            let seen: Set<semantic.rdf.Triple> = Set.new()
+            for index in indices.view_of() {
+                let edge = validation.data.triples[index]
+                if shape.allowed_properties.contains(edge.predicate) || !seen.insert(edge.clone()) { continue }
+                if !emit_results { return false }
+                violation(mut report, shape, focus, .Some(edge.object.clone()), "Closed",
+                    "property is not allowed by the closed shape", .Some(edge.predicate.clone()))
+            }
+        }
+    }
     for constraint in shape.constraints {
         match constraint {
             .MinCount(limit) => {
