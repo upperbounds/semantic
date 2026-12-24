@@ -1,0 +1,73 @@
+namespace semantic_server.protocol
+
+priv const DATA: str = "@prefix ex: <urn:ex:> . ex:a ex:name \"Ann\" . ex:b ex:name \"Bob\" . ex:g { ex:a ex:p ex:b }"
+
+priv fn ask(request: Request) -> Reply fails { semantic.load.Error } {
+    let store = semantic.store.Store.open(semantic.load.parse(DATA, .Trig, "")?)
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { respond(store, semantic.sparql.Limits {}, request) }
+}
+
+priv fn get(query: str, accept: str) -> Reply fails { semantic.load.Error } {
+    let parameters = "query="
+    std.url.encode_form(mut parameters, query)
+    ask(Request { parameters: move parameters, accept: accept.clone() })?
+}
+
+priv const NAMES: str = "SELECT ?name { ?s ex:name ?name } ORDER BY ?name"
+
+test "a query arrives by GET, by form, or as a request body" {
+    let expected = get(NAMES, "text/csv")?
+    assert expected.status == 200
+    assert expected.content_type == "text/csv; charset=utf-8"
+    assert expected.body == "name\r\nAnn\r\nBob\r\n"
+    let form = "query="
+    std.url.encode_form(mut form, NAMES)
+    let posted = ask(Request {
+        post: true, content_type: "application/x-www-form-urlencoded; charset=UTF-8", accept: "text/csv", body: move form,
+    })?
+    assert posted.body == expected.body
+    let direct = ask(Request { post: true, content_type: "application/sparql-query", accept: "text/csv", body: NAMES })?
+    assert direct.body == expected.body
+}
+
+test "the Accept header selects a format for each kind of answer" {
+    assert get(NAMES, "")?.content_type == "application/sparql-results+json"
+    assert get(NAMES, "text/html, */*;q=0.1")?.content_type == "application/sparql-results+json"
+    assert get(NAMES, "application/json")?.content_type == "application/json"
+    assert get(NAMES, "text/csv;q=0.5, application/sparql-results+xml")?.content_type == "application/sparql-results+xml"
+    assert get("ASK {}", "text/csv;q=0.9, application/sparql-results+xml;q=0.2")?.content_type == "application/sparql-results+xml"
+    let graph = get("CONSTRUCT { ?s ex:label ?o } { ?s ex:name ?o }", "")?
+    assert graph.content_type == "text/turtle; charset=utf-8" && graph.body.contains("ex:label \"Ann\"")
+    assert get("DESCRIBE ex:a", "application/n-triples")?.body == "<urn:ex:a> <urn:ex:name> \"Ann\" .\n"
+    let refused = get(NAMES, "text/html")?
+    assert refused.status == 406 && refused.body.contains("text/csv")
+}
+
+test "problems have a status and a readable message" {
+    let syntax = get("SELECT ?x { ?x no:p ?y }", "")?
+    assert syntax.status == 400 && syntax.body == "query:1:19: undefined prefix 'no'\n"
+    assert get("ASK FROM ex:none {}", "")?.body == "graph <urn:ex:none> is not present in the dataset\n"
+    assert ask(Request {})?.status == 400
+    assert ask(Request { parameters: "query=ASK%7B%7D&query=ASK%7B%7D" })?.status == 400
+    assert ask(Request { parameters: "query=ASK%7B%7D&default-graph-uri=urn:x" })?.status == 400
+    assert ask(Request { post: true, content_type: "text/plain", body: "ASK {}" })?.status == 415
+    assert ask(Request { post: true, content_type: "application/sparql-update", body: "CLEAR ALL" })?.status == 403
+    assert ask(Request { post: true, content_type: "application/x-www-form-urlencoded", body: "update=CLEAR+ALL" })?.status == 403
+}
+
+test "an exhausted limit answers 503" {
+    let store = semantic.store.Store.open(semantic.load.parse(DATA, .Trig, "")?)
+    let request = Request { parameters: "query=SELECT*%7B%3Fa+%3Fb+%3Fc%7D" }
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        assert respond(store, semantic.sparql.Limits { time_ms: .Some(0) }, request).status == 503
+        assert respond(store, semantic.sparql.Limits { memory: .Some(10) }, request).status == 503
+    }
+}
+
+test "the most specific Accept range decides" {
+    let offers: Vec<str> = ["text/csv", "text/turtle"]
+    assert semantic_server.accept.choose("text/csv;q=0, */*", offers) == .Some(1)
+    assert semantic_server.accept.choose("text/*", offers) == .Some(0)
+    assert semantic_server.accept.choose("TEXT/TURTLE ; Q=0.3", offers) == .Some(1)
+    assert semantic_server.accept.choose("text/csv;q=nonsense", offers) == .None
+}

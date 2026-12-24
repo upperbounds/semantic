@@ -1,0 +1,117 @@
+namespace semantic_server.protocol
+
+/// The parts of an HTTP request that the SPARQL 1.1 Protocol uses.
+pub struct Request {
+    pub post: bool = false,
+    /// The query string, still percent-encoded.
+    pub parameters: str = "",
+    pub content_type: str = "",
+    pub accept: str = "",
+    pub body: str = "",
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub content_type: str,
+    pub body: str,
+}
+
+priv const TEXT: str = "text/plain; charset=utf-8"
+
+priv fn problem(status: u16, message: str) -> Reply {
+    Reply { status, content_type: TEXT, body: "$message\n" }
+}
+
+priv fn media_type(content_type: str) -> str {
+    content_type[0..content_type.find(";") ?? content_type.len()].trim().lower()
+}
+
+// Finds the query text, or explains why the request is not a query.
+priv fn query_text(request: Request) -> str fails { Reply } {
+    let fields = http.Form.parse(request.parameters)
+    let queries: Vec<str> = []
+    if request.post {
+        match media_type(request.content_type) {
+            "application/sparql-query" => queries.push(request.body.clone()),
+            "application/x-www-form-urlencoded" => fields.append_move(http.Form.parse(request.body)),
+            "application/sparql-update" => fail problem(403, "this endpoint is read-only"),
+            _ => fail problem(415, "send a query as application/sparql-query or application/x-www-form-urlencoded"),
+        }
+    }
+    for (name, value) in fields {
+        match name {
+            "query" => queries.push(value.clone()),
+            "update" => fail problem(403, "this endpoint is read-only"),
+            // Ignoring these would answer from the wrong dataset.
+            "default-graph-uri" | "named-graph-uri" => fail problem(400, "$name is not supported; use FROM or FROM NAMED in the query"),
+            _ => {},
+        }
+    }
+    if queries.len() != 1 { fail problem(400, "expected exactly one 'query', found ${queries.len()}") }
+    queries[0].clone()
+}
+
+priv fn choose(request: Request, offers: Vec<str>) -> u64 fails { Reply } {
+    let .Some(index) = semantic_server.accept.choose(request.accept, offers) else {
+        fail problem(406, "available formats: ${std.text.join(offers, ", ")}")
+    }
+    index
+}
+
+priv fn encode(request: Request, query: semantic.sparql.Query, answer: semantic.sparql.Answer) -> Reply fails { Reply } {
+    let json = "application/sparql-results+json"
+    let xml = "application/sparql-results+xml"
+    match answer {
+        .Rows(result) => {
+            let offers: Vec<str> = [json, xml, "text/csv", "text/tab-separated-values", "application/json"]
+            let index = choose(request, offers)?
+            let body = match index {
+                1 => semantic.sparql.xml(result) catch {
+                    semantic.sparql.InvalidXmlCharacter { .. } =>
+                        fail problem(406, "XML cannot represent a character in these results; ask for JSON"),
+                },
+                2 => semantic.sparql.csv(result),
+                3 => semantic.sparql.tsv(result),
+                _ => semantic.sparql.json(result),
+            }
+            let charset = if index == 2 || index == 3 { "; charset=utf-8" } else { "" }
+            Reply { status: 200, content_type: "${offers[index]}$charset", body: move body }
+        },
+        .Boolean(value) => {
+            let offers: Vec<str> = [json, xml, "application/json"]
+            let index = choose(request, offers)?
+            let body = if index == 1 { semantic.sparql.ask_xml(value) } else { semantic.sparql.ask_json(value) }
+            Reply { status: 200, content_type: offers[index].clone(), body: move body }
+        },
+        .Graph(triples) => {
+            let offers: Vec<str> = ["text/turtle", "application/n-triples", "application/ld+json"]
+            let index = choose(request, offers)?
+            let body = match index {
+                1 => semantic.ntriples.serialize(triples),
+                2 => semantic.jsonld.serialize(semantic.rdf.Dataset { default_graph: triples.clone(), named_graphs: Map.new() }),
+                _ => semantic.turtle.write(triples, query.prefixes),
+            }
+            let charset = if index == 0 { "; charset=utf-8" } else { "" }
+            Reply { status: 200, content_type: "${offers[index]}$charset", body: move body }
+        },
+    }
+}
+
+/// Answers one SPARQL Protocol query. Problems are plain-text replies.
+pub fn respond(store: semantic.store.Store, limits: semantic.sparql.Limits, request: Request) -> Reply
+needs { std.sys.Clock, std.sys.Random } {
+    try {
+        let query = store.prepare(query_text(request)?)?
+        let answer = store.run_within(query, limits)?
+        encode(request, query, answer)?
+    } catch {
+        Reply { status, content_type, body } => Reply { status, content_type: move content_type, body: move body },
+        semantic.load.Error { position, message } =>
+            problem(400, semantic.load.Error { position, message: move message }.describe("query")),
+        semantic.sparql.MissingGraph { iri } => problem(400, "graph <$iri> is not present in the dataset"),
+        semantic.sparql.LimitExceeded { limit } => match limit {
+            .Time => problem(503, "the query passed the server's time limit; make it more selective"),
+            .Memory => problem(503, "the query passed the server's memory limit; make it more selective or add LIMIT"),
+        },
+    }
+}

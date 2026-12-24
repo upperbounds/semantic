@@ -218,6 +218,15 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     Combined { document: move document, conflicts: move conflicts }
 }
 
+/// Loads files into one document. A prefix that the files define differently is left out,
+/// because either meaning could silently match nothing.
+pub fn load_files(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>) -> semantic.load.Document
+needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let Combined { document, conflicts } = load_all(files, from, base)?
+    for name in conflicts { let _ = document.prefixes.remove(name) }
+    move document
+}
+
 priv fn read_n3(path: str, base: Option<str>) -> semantic.n3.Source needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let text = read_text(path)?
     let document_base = if base is .Some(iri) { iri.clone() } else { file_base(path)? }

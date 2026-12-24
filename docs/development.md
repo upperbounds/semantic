@@ -6,7 +6,11 @@ Run these commands from the repository root.
 
 Start changes on a short-lived branch from the latest `main`. Push that branch and open a pull request targeting `main`. Merge through the pull request after **Build and test (Linux)** passes.
 
-GitHub Actions checks, tests, and builds with Blood 0.0.21 on Linux x86-64 on pull requests and pushes to `main`. The workflow run includes a downloadable `semantic-linux-x86_64` artifact. Extract its `semantic-linux-x86_64.tar.gz` to get the executable.
+GitHub Actions checks, tests, and builds with Blood 0.0.21 on Linux x86-64 on pull requests and pushes to `main`. The workflow run includes a downloadable `semantic-linux-x86_64` artifact. Extract its `semantic-linux-x86_64.tar.gz` to get the `semantic` and `semantic-serve` executables.
+
+## Packages
+
+The repository is a workspace with two packages. The root package is the library and the `semantic` command, and `server/` is `semantic-serve`. Keep networking dependencies out of the root package: every project that uses the library would have to approve their access.
 
 ## Tests
 
@@ -14,6 +18,13 @@ GitHub Actions checks, tests, and builds with Blood 0.0.21 on Linux x86-64 on pu
 blood test
 blood check
 blood lint
+```
+
+Check the HTTP server over real connections:
+
+```sh
+blood build semantic_server.main -o semantic-serve
+python3 tests/server_protocol.py --binary ./semantic-serve
 ```
 
 Run the pinned W3C suites against a built executable:
