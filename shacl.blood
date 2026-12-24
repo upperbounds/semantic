@@ -122,6 +122,20 @@ priv enum Constraint {
     UniqueLang,
     Bound { value: semantic.rdf.Object, minimum: bool, inclusive: bool },
     Pair { predicate: str, operator: Pair },
+    Qualified(QualifiedCount),
+}
+
+@derive(Copy)
+priv struct CountLimit {
+    negative: bool,
+    magnitude: u64,
+}
+
+priv struct QualifiedCount {
+    qualifier: semantic.rdf.Node,
+    siblings: Set<semantic.rdf.Node>,
+    minimum: Option<CountLimit>,
+    maximum: Option<CountLimit>,
 }
 
 @derive(Copy)
@@ -192,8 +206,9 @@ priv fn string_parameter(value: semantic.rdf.Object, id: semantic.rdf.Node, name
     fail shape_error(id, "sh:$name requires an xsd:string")
 }
 
-priv fn count(value: semantic.rdf.Object, id: semantic.rdf.Node, name: str) -> u64 fails { Error } {
-    let error = shape_error(id, "sh:$name must be a nonnegative xsd:integer")
+priv fn count_limit(value: semantic.rdf.Object, id: semantic.rdf.Node, name: str, signed: bool) -> CountLimit fails { Error } {
+    let expected = if signed { "an xsd:integer" } else { "a nonnegative xsd:integer" }
+    let error = shape_error(id, "sh:$name must be $expected")
     let .Value(literal) = value else { fail move error }
     if literal.kind != .Datatype(INTEGER) { fail move error }
     let text = literal.lexical.trim()
@@ -203,7 +218,7 @@ priv fn count(value: semantic.rdf.Object, id: semantic.rdf.Node, name: str) -> u
     let number: u64 = 0
     for i in start..text.len() {
         let digit = text.byte(i)
-        if digit < '0' || digit > '9' || (negative && digit != '0') { fail move error }
+        if digit < '0' || digit > '9' || (negative && !signed && digit != '0') { fail move error }
         // A graph resident in memory cannot contain u64.MAX distinct values.
         if number > (std.u64.MAX - (digit - '0').to_u64()) / 10 {
             number = std.u64.MAX
@@ -211,7 +226,11 @@ priv fn count(value: semantic.rdf.Object, id: semantic.rdf.Node, name: str) -> u
             number = number * 10 + (digit - '0').to_u64()
         }
     }
-    number
+    CountLimit { negative: negative && number != 0, magnitude: number }
+}
+
+priv fn count(value: semantic.rdf.Object, id: semantic.rdf.Node, name: str) -> u64 fails { Error } {
+    count_limit(value, id, name, false)?.magnitude
 }
 
 priv fn kind(value: semantic.rdf.Object, id: semantic.rdf.Node) -> Kind fails { Error } {
@@ -284,6 +303,14 @@ priv fn compile_expression(shapes: Graph, id: semantic.rdf.Node, term: semantic.
         return .Edge { predicate: iri.clone(), inverse }
     }
     if !builder.visiting.insert(node.clone()) { fail shape_error(id, "recursive SHACL path") }
+    // A sequence's list cells may have other properties. A unary path,
+    // by contrast, must have exactly its one operator triple.
+    if !values(shapes, term, "${semantic.rdf.RDF}first").is_empty() ||
+        !values(shapes, term, "${semantic.rdf.RDF}rest").is_empty() {
+        let members = compile_members(shapes, id, term, mut builder, inverse, depth, false)?
+        let _ = builder.visiting.remove(node)
+        return .Sequence(move members)
+    }
     for name in ["inversePath", "alternativePath", "zeroOrOnePath", "zeroOrMorePath", "oneOrMorePath"] {
         let predicate = "${SH}$name"
         let operands = values(shapes, term, predicate)
@@ -312,13 +339,7 @@ priv fn compile_expression(shapes: Graph, id: semantic.rdf.Node, term: semantic.
         let _ = builder.visiting.remove(node)
         return move expression
     }
-    if values(shapes, term, "${semantic.rdf.RDF}first").is_empty() &&
-        values(shapes, term, "${semantic.rdf.RDF}rest").is_empty() {
-        fail shape_error(id, "unsupported path; expected a SHACL property path")
-    }
-    let members = compile_members(shapes, id, term, mut builder, inverse, depth, false)?
-    let _ = builder.visiting.remove(node)
-    .Sequence(move members)
+    fail shape_error(id, "unsupported path; expected a SHACL property path")
 }
 
 priv fn compile_members(shapes: Graph, id: semantic.rdf.Node, term: semantic.rdf.Object,
@@ -333,6 +354,23 @@ priv fn compile_members(shapes: Graph, id: semantic.rdf.Node, term: semantic.rdf
         expressions.push(compile_expression(shapes, id, list.members[member], mut builder, inverse, depth + 1)?)
     }
     move expressions
+}
+
+priv fn qualified_siblings(graph: Graph, property: semantic.rdf.Object, qualifier: semantic.rdf.Node)
+ -> Set<semantic.rdf.Node> {
+    let siblings: Set<semantic.rdf.Node> = Set.new()
+    for triple in graph.triples {
+        if triple.predicate != "${SH}property" || triple.object != property { continue }
+        let parent: semantic.rdf.Object = .Resource(triple.subject.clone())
+        let properties = values(graph, parent, "${SH}property")
+        for sibling in properties.items_view() {
+            let qualifiers = values(graph, sibling, "${SH}qualifiedValueShape")
+            for candidate in qualifiers.items_view() {
+                if candidate is .Resource(node) && node != qualifier { siblings.insert(node.clone()) }
+            }
+        }
+    }
+    move siblings
 }
 
 priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
@@ -371,6 +409,10 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
     let indices = graph.subjects.get_view(id) ?? return move shape
     let seen: Set<semantic.rdf.Triple> = Set.new()
     let single: Set<str> = Set.new()
+    let qualifier: Option<semantic.rdf.Node> = .None
+    let qualified_min: Option<CountLimit> = .None
+    let qualified_max: Option<CountLimit> = .None
+    let qualified_disjoint = false
     for i in indices.view_of() {
         let triple = graph.triples[i]
         if !triple.predicate.starts_with(SH) || !seen.insert(triple.clone()) { continue }
@@ -380,12 +422,13 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
             name == "minLength" || name == "maxLength" || name == "pattern" || name == "flags" ||
             name == "languageIn" || name == "uniqueLang" || name == "minInclusive" ||
             name == "maxInclusive" || name == "minExclusive" || name == "maxExclusive" ||
-            name == "closed" || name == "ignoredProperties" {
+            name == "closed" || name == "ignoredProperties" || name == "qualifiedValueShape" ||
+            name == "qualifiedMinCount" || name == "qualifiedMaxCount" || name == "qualifiedValueShapesDisjoint" {
             if !single.insert(name.clone()) { fail shape_error(id, "expected at most one sh:$name") }
         }
         let value = triple.object
         match name {
-            "path" | "name" | "description" | "order" | "group" | "defaultValue" => {},
+            "path" | "name" | "description" | "order" | "group" | "defaultValue" | "nodeShape" => {},
             "targetNode" => {
                 if value is .Resource(.Blank(_)) { fail shape_error(id, "sh:targetNode requires an IRI or literal") }
                 shape.targets.insert(value.clone())
@@ -504,8 +547,24 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 }
                 shape.constraints.push(.Pair { predicate: iri.clone(), operator })
             },
+            "qualifiedValueShape" => {
+                if !is_property { fail shape_error(id, "sh:qualifiedValueShape requires a property shape") }
+                let .Resource(child) = value else { fail shape_error(id, "sh:qualifiedValueShape requires a shape resource") }
+                qualifier = .Some(child.clone())
+            },
+            "qualifiedMinCount" => { qualified_min = .Some(count_limit(value, id, name, true)?) },
+            "qualifiedMaxCount" => { qualified_max = .Some(count_limit(value, id, name, true)?) },
+            "qualifiedValueShapesDisjoint" => { qualified_disjoint = boolean_parameter(value, id, name)? },
             _ => fail shape_error(id, "unsupported SHACL feature sh:$name"),
         }
+    }
+    if qualifier is .Some(child) {
+        let siblings = if qualified_disjoint && (qualified_min.is_some() || qualified_max.is_some()) {
+            qualified_siblings(graph, node, child)
+        } else { Set.new() }
+        shape.constraints.push(.Qualified(QualifiedCount {
+            qualifier: child.clone(), siblings: move siblings, minimum: qualified_min, maximum: qualified_max,
+        }))
     }
     if shape.closed {
         for child in shape.properties.items_view() {
@@ -744,6 +803,19 @@ priv fn logical_diagnostic(operator: Logical) -> (str, str) {
     }
 }
 
+priv fn qualified_size(validation: Validation, mut checked: Map<CheckKey, bool>,
+ values: Set<semantic.rdf.Object>, rule: QualifiedCount) -> u64 {
+    let matched: u64 = 0
+    for item in values.items_view() {
+        if !conforms(validation, mut checked, rule.qualifier, item) { continue }
+        let overlaps = for sibling in rule.siblings.items_view() {
+            if conforms(validation, mut checked, sibling, item) { break true }
+        } else { false }
+        if !overlaps { matched += 1 }
+    }
+    matched
+}
+
 priv fn check(mut report: Report, validation: Validation, mut checked: Map<CheckKey, bool>,
  shape: Shape, focus: semantic.rdf.Object, emit_results: bool) -> bool {
     if shape.deactivated { return true }
@@ -939,6 +1011,21 @@ priv fn check(mut report: Report, validation: Validation, mut checked: Map<Check
                     },
                 }
             },
+            .Qualified(rule) => {
+                if rule.minimum.is_none() && rule.maximum.is_none() { continue }
+                let matched = qualified_size(validation, mut checked, found, rule)
+                if rule.minimum is .Some(limit) && !limit.negative && matched < limit.magnitude {
+                    if !emit_results { return false }
+                    violation(mut report, shape, focus, .None, "QualifiedMinCount",
+                        "expected at least ${limit.magnitude} values conforming to the qualified shape; found $matched")
+                }
+                if rule.maximum is .Some(limit) && (limit.negative || matched > limit.magnitude) {
+                    if !emit_results { return false }
+                    let sign = if limit.negative { "-" } else { "" }
+                    violation(mut report, shape, focus, .None, "QualifiedMaxCount",
+                        "expected at most $sign${limit.magnitude} values conforming to the qualified shape; found $matched")
+                }
+            },
         }
     }
     for property in shape.properties.items_view() {
@@ -963,6 +1050,9 @@ priv fn dependencies(shape: Shape) -> Vec<semantic.rdf.Node> {
             for branch in branches { ids.push(branch.clone()) }
         } else if constraint is .Node(child) {
             ids.push(child.clone())
+        } else if constraint is .Qualified(rule) {
+            ids.push(rule.qualifier.clone())
+            for sibling in rule.siblings.items_view() { ids.push(sibling.clone()) }
         }
     }
     move ids
@@ -989,11 +1079,12 @@ priv fn dependency_depth(shapes: Map<semantic.rdf.Node, Shape>, id: semantic.rdf
     depth
 }
 
-// Path operators describe path nodes, not shapes on their own.
+// Path operators describe path nodes, and the legacy sh:nodeShape
+// annotation is not a SHACL 1.0 target.
 priv fn shape_predicate(predicate: str) -> bool {
     if !predicate.starts_with(SH) { return false }
     match predicate[SH.len()..predicate.len()] {
-        "inversePath" | "alternativePath" | "zeroOrMorePath" | "oneOrMorePath" | "zeroOrOnePath" => false,
+        "inversePath" | "alternativePath" | "zeroOrMorePath" | "oneOrMorePath" | "zeroOrOnePath" | "nodeShape" => false,
         _ => true,
     }
 }

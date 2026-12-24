@@ -70,6 +70,12 @@ IRI paths on the shape's `sh:property` shapes. Add `sh:ignoredProperties`
 for exceptions such as `( rdf:type )`. The validation result identifies
 the unexpected predicate as its path.
 
+Use `sh:qualifiedValueShape` with `sh:qualifiedMinCount` and/or
+`sh:qualifiedMaxCount` to count only values that conform to a particular
+shape. For example, require at least one billing address without putting
+a minimum on shipping addresses. With `sh:qualifiedValueShapesDisjoint true`,
+values that also conform to a sibling qualifier do not count.
+
 Reports carry the shape's severity and copy its custom messages, including
 language tags, into Turtle. A warning or info result still counts as
 nonconforming. `sh:deactivated true` disables validation by that shape,
@@ -106,3 +112,17 @@ include the path expression as RDF.
 
 Malformed lists, recursive shape or path references, nesting beyond 128
 levels, and paths that expand to more than 4,096 steps are reported as errors.
+
+## SHACL 1.0 conformance
+
+The [pinned W3C Core audit](development.md#tests) passes 95 of 98 cases.
+The remaining cases are:
+
+| Fixture | Gap |
+| --- | --- |
+| `complex/shacl-shacl.ttl` | The meta-validation shapes use vocabulary declarations starting with `sh:prefix` that the validator does not support. |
+| `path/path-complex-002.ttl` | Validation finds all four expected violations. The report preserves shared path blank nodes where the fixture uses separate copies of the equivalent path, so strict graph comparison differs. |
+| `property/nodeKind-001.ttl` | Validation completes, but blank-node graph comparison of the reports exceeds the runner's timeout. |
+
+The selected CI suite covers 74 cases. Full SHACL Core conformance is
+not claimed.
