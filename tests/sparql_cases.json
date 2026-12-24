@@ -1,20 +1,21 @@
 {
   "basic": [
     "bgp-no-match", "prefix-name-1", "spoo-1", "base-prefix-1", "base-prefix-2",
-    "base-prefix-3", "base-prefix-4", "base-prefix-5", "list-1", "list-2",
+    "base-prefix-3", "base-prefix-4", "base-prefix-5", "base-prefix-6", "list-1", "list-2",
     "list-3", "list-4", {"id": "quotes-1", "format": "xml"}, "quotes-2", "quotes-3", "quotes-4",
     "term-1", "term-2", "term-3", "term-4", "term-5", "term-6", "term-7",
     "term-8", "term-9", "var-1", "var-2"
   ],
   "distinct": [
     "no-distinct-1", "distinct-1", "no-distinct-2", "distinct-2",
-    "no-distinct-3", "distinct-3", "no-distinct-9", "distinct-9", "distinct-star-1"
+    "no-distinct-3", "distinct-3", "no-distinct-9", "distinct-9", "distinct-star-1", "distinct-4", "no-distinct-4"
   ],
   "graph": [
     "dawg-graph-01", "dawg-graph-02", "dawg-graph-03", "dawg-graph-04",
     "dawg-graph-05", "dawg-graph-06", "dawg-graph-07", "dawg-graph-08", "dawg-graph-09",
     "dawg-graph-10b", "dawg-graph-11", "graph-empty", "graph-exist", "graph-not-exist",
-    "graph-variable-join", "graph-nested-1", "graph-nested-2", "graph-nested-3", "graph-nested-4"
+    "graph-variable-join", "graph-nested-1", "graph-nested-2", "graph-nested-3", "graph-nested-4",
+    "graph-optional", "graph-variable-scope"
   ],
   "triple-match": ["dawg-triple-pattern-001", "dawg-triple-pattern-002", "dawg-triple-pattern-003", "dawg-triple-pattern-004"],
   "bnode-coreference": ["dawg-bnode-coref-001"],
@@ -22,7 +23,28 @@
     "dawg-optional-001", "dawg-optional-002", "dawg-optional-complex-1", "dawg-optional-complex-2",
     "dawg-optional-complex-3", "dawg-optional-complex-4", "dawg-union-001"
   ],
-  "algebra": ["join-combo-1", "join-combo-2"],
+  "algebra": [
+    "join-combo-1", "join-combo-2", "filter-nested-1", "filter-nested-2", "filter-place-1",
+    "filter-place-2", "filter-place-3", "filter-scope-1", "join-scope-1", "nested-opt-1",
+    "nested-opt-2", "opt-filter-1", "opt-filter-2", "opt-filter-3"
+  ],
+  "boolean-effective-value": [
+    "dawg-bev-1", "dawg-bev-2", "dawg-bev-3", "dawg-bev-4", "dawg-bev-5", "dawg-bev-6", "dawg-boolean-literal"
+  ],
+  "open-world": [
+    "date-4", "open-cmp-01", "open-cmp-02", "open-eq-01", "open-eq-02", "open-eq-03",
+    "open-eq-04", "open-eq-05", "open-eq-06", "open-eq-07", "open-eq-08", "open-eq-09",
+    "open-eq-10", "open-eq-11", "open-eq-12"
+  ],
+  "type-promotion": [
+    "type-promotion-01", "type-promotion-02", "type-promotion-03", "type-promotion-04", "type-promotion-05",
+    "type-promotion-06", "type-promotion-07", "type-promotion-08", "type-promotion-09", "type-promotion-10",
+    "type-promotion-11", "type-promotion-12", "type-promotion-13", "type-promotion-14", "type-promotion-15",
+    "type-promotion-16", "type-promotion-17", "type-promotion-18", "type-promotion-19", "type-promotion-20",
+    "type-promotion-21", "type-promotion-22", "type-promotion-23", "type-promotion-24", "type-promotion-25",
+    "type-promotion-26", "type-promotion-27", "type-promotion-28", "type-promotion-29", "type-promotion-30"
+  ],
+  "i18n": ["kanji-1", "kanji-2", "normalization-1", "normalization-2", "normalization-3"],
   "optional-filter": [
     "dawg-optional-filter-001", "dawg-optional-filter-002", "dawg-optional-filter-003",
     "dawg-optional-filter-004", "dawg-optional-filter-005-not-simplified"
@@ -33,7 +55,7 @@
     "eq-graph-2", "eq-graph-3", "eq-graph-4", "eq-graph-5", "eq-float", "eq-bool", "eq-dateTime"
   ],
   "expr-ops": [
-    "unplus-1", "unminus-1", "plus-1", "minus-1", "mul-1", "unplus-2",
+    "unplus-1", "unminus-1", "plus-1", "minus-1", "mul-1", "unplus-2", "add-literals", "ge-1", "le-1",
     {"id": "unminus-2", "numeric_values": ["result"]},
     {"id": "add-numbers-cast", "numeric_values": ["result"]},
     {"id": "subtract-numbers-cast", "numeric_values": ["result"]},
@@ -42,6 +64,7 @@
     "dateTime-le-2", "dateTime-ge-2", "dateTime-lt-2", "dateTime-gt-2"
   ],
   "expr-builtin": [
+    "case-insensitive-booleans", "dawg-datatype-2", "lang-case-insensitive-eq", "lang-case-insensitive-ne",
     "dawg-isBlank-1", "dawg-isLiteral-1", "dawg-isURI-1", "dawg-isIRI-1", "sameTerm-simple",
     "sameTerm-eq", "sameTerm-not-eq",
     "dawg-datatype-1", "dawg-datatype-3", "dawg-str-1", "dawg-str-2", "dawg-str-3", "dawg-str-4",
@@ -57,7 +80,9 @@
     "dawg-dataset-09b", "dawg-dataset-10b", "dawg-dataset-11", "dawg-dataset-12b"
   ],
   "syntax-sparql2": ["syntax-form-describe01", "syntax-form-describe02"],
+  "syntax-sparql3": ["syn-bad-26", "blabel-cross-filter", "blabel-cross-graph-bad", "blabel-cross-optional-bad", "blabel-cross-union-bad"],
   "regex": [
+    "dawg-regex-003", "dawg-regex-004", "regex-ignore-whitespaces", "regex-ignore-whitespaces-class-expression",
     "dawg-regex-001", "dawg-regex-002", "regex-quantifier-optional", "regex-quantifier-zero-or-more",
     "regex-quantifier-one-or-more", "regex-quantifier-counted-exact", "regex-quantifier-counted-lower-bound",
     "regex-quantifier-counted-lower-upper-bounds", "regex-dot", "regex-dot-all", "regex-case-insensitive",
@@ -68,14 +93,15 @@
   "sort": [
     "dawg-sort-1", "dawg-sort-2", "dawg-sort-3", "dawg-sort-4", "dawg-sort-5",
     "dawg-sort-6", "dawg-sort-7", "dawg-sort-8", "dawg-sort-9", "dawg-sort-10",
-    "sort-not-projected", "dawg-sort-numbers"
+    "sort-not-projected", "dawg-sort-numbers", "dawg-sort-builtin", "dawg-sort-function"
   ],
   "solution-seq": [
     "limit-1", "limit-2", "limit-3", "limit-4", "offset-1", "offset-2", "offset-3",
     "offset-4", "slice-1", "slice-2", "slice-3", "slice-4", "slice-5"
   ],
   "sparql11/bindings": [
-    "inline1", "graph", "graph-no-var",
+    "inline1", "inline2", "graph", "graph-no-var", "graph-from-named-1", "graph-from-named-2", "graph-from-named-3",
+    "values-ask", "values-group-by-select-expression", "values-group-order-by", "values-subquery-offset-limit",
     "values1", "values2", "values3", "values4", "values5", "values6", "values7", "values8",
     {"id": "values-order-by", "ordered": true}, "values-offset-limit", "values-distinct",
     "values-select-star", "values-no-vars-no-rows", "values-no-vars-two-rows",
@@ -97,6 +123,7 @@
   ],
   "sparql11/bind": ["bind01", "bind02", "bind03", "bind04", "bind05", "bind06", "bind07", "bind08", "bind10", "bind11"],
   "sparql11/aggregates": [
+    "agg-empty-group-count-graph", "agg-err-01", {"id": "agg-err-02", "numeric_values": ["avg"]}, "agg-group-fn",
     "agg01", "agg02", "agg03", "agg04", "agg05", "agg06", "agg07",
     "agg08", {"id": "agg08b", "ordered": true}, "agg09", "agg10", "agg11", "agg12",
     "agg-group-builtin",
@@ -111,7 +138,12 @@
     "agg-groupconcat-01", "agg-groupconcat-02", "agg-groupconcat-03", "agg-groupconcat-04", "agg-groupconcat-05",
     "agg-groupconcat-06", "agg-groupconcat-distinct", "agg-sample-01", "agg-sample-distinct"
   ],
-  "sparql11/grouping": ["group01", "group03", "group04", "group05", "group06"],
+  "sparql11/grouping": ["group01", "group03", "group04", "group05", "group06", "group07"],
+  "sparql11/cast": [
+    "cast-bool", "cast-int", "cast-string",
+    {"id": "cast-double", "numeric_values": ["double"]}, {"id": "cast-float", "numeric_values": ["float"]},
+    {"id": "cast-decimal", "numeric_values": ["v", "decimal"]}
+  ],
   "sparql11/json-res": [
     {"id": "jsonres01", "format": "json", "ordered": true},
     {"id": "jsonres02", "format": "json", "ordered": true},
@@ -122,9 +154,13 @@
     {"id": "csv01", "format": "csv", "ordered": true},
     {"id": "csv02", "format": "csv", "ordered": true},
     {"id": "csv03", "format": "csv", "ordered": true},
-    {"id": "csv04", "format": "csv", "ordered": true}
+    {"id": "csv04", "format": "csv", "ordered": true},
+    {"id": "tsv01", "format": "tsv", "ordered": true},
+    {"id": "tsv02", "format": "tsv", "ordered": true},
+    {"id": "tsv03", "format": "tsv", "ordered": true, "numeric_values": ["o"]}
   ],
   "sparql11/functions": [
+    "plus-1-corrected", "plus-2-corrected",
     "in01", "in02", "notin01", "notin02", "isnumeric01",
     "if01", "if02", {"id": "coalesce01", "numeric_values": ["div"]}, "coalesce-empty",
     "concat01", "concat02", "concat-empty", "concat-single", "contains01", "starts01", "ends01",

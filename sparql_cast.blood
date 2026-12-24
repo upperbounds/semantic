@@ -117,7 +117,7 @@ priv fn float_text(value: f64, kind: u8) -> str {
 
 priv fn cast_numeric(literal: semantic.rdf.Literal, source: u8, target: CastKind) -> Option<semantic.rdf.Object> {
     if source <= 2 {
-        let .Some(number) = decimal(literal.lexical, source == 1) else { return .None }
+        let .Some(number) = numeric_decimal(literal, source) else { return .None }
         return match target {
             .Boolean => .Some(bool_term(!number.digits.is_empty())),
             .String => .Some(string_term(decimal_text(number, false))),
@@ -161,8 +161,7 @@ priv fn cast_term(value: semantic.rdf.Object, target: CastKind) -> Option<semant
         }
         return .None
     }
-    let kind = number_kind(datatype)
+    let kind = numeric_kind(literal)
     if kind != 0 { return cast_numeric(literal, kind, target) }
-    if is_numeric_term(value) { return cast_numeric(literal, 1, target) }
     .None
 }

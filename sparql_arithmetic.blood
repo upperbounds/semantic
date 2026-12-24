@@ -30,7 +30,9 @@ priv struct ArithmeticOperand {
 }
 
 priv fn numeric_kind(literal: semantic.rdf.Literal) -> u8 {
-    if literal.kind is .Datatype(datatype) { number_kind(datatype) } else { 0 }
+    let .Datatype(datatype) = literal.kind else { return 0 }
+    let kind = number_kind(datatype)
+    if kind == 0 && integer_range(datatype).is_some() { 1 } else { kind }
 }
 
 priv fn numeric_literal(move lexical: str, kind: u8) -> semantic.rdf.Literal {
@@ -134,16 +136,16 @@ priv fn arithmetic(op: ArithmeticOperator, left: semantic.rdf.Literal, right: se
     if a_kind == 0 || b_kind == 0 { return .None }
     let kind = std.num.max(a_kind, b_kind)
     if kind <= 2 {
-        let .Some(a) = decimal(left.lexical, a_kind == 1) else { return .None }
-        let .Some(b) = decimal(right.lexical, b_kind == 1) else { return .None }
+        let .Some(a) = numeric_decimal(left, a_kind) else { return .None }
+        let .Some(b) = numeric_decimal(right, b_kind) else { return .None }
         let result = exact_arithmetic(op, a, b, kind) catch {
             std.Malformed { .. } => return .None,
             std.DivByZero { .. } => return .None,
         }
         return .Some(move result)
     }
-    let .Some(a) = promoted_float(left.lexical, a_kind, kind) else { return .None }
-    let .Some(b) = promoted_float(right.lexical, b_kind, kind) else { return .None }
+    let .Some(a) = promote_numeric(left, a_kind, kind) else { return .None }
+    let .Some(b) = promote_numeric(right, b_kind, kind) else { return .None }
     .Some(float_literal(float_arithmetic(op, a, b, kind), kind))
 }
 
@@ -151,7 +153,7 @@ priv fn numeric_sign(literal: semantic.rdf.Literal, negate: bool) -> Option<sema
     let kind = numeric_kind(literal)
     if kind == 0 { return .None }
     if kind <= 2 {
-        let .Some(number) = decimal(literal.lexical, kind == 1) else { return .None }
+        let .Some(number) = numeric_decimal(literal, kind) else { return .None }
         if !negate { return .Some(.Value(literal.clone())) }
         let exponent = decimal_exponent(number)
         let value = coefficient(number, exponent) catch { std.Malformed { .. } => return .None }
@@ -208,12 +210,9 @@ priv fn round_decimal(number: Decimal, op: NumericFunction, kind: u8) -> Option<
 priv fn apply_numeric_function(op: NumericFunction, value: semantic.rdf.Object) -> Option<semantic.rdf.Object> {
     let .Value(literal) = value else { return .None }
     let kind = numeric_kind(literal)
-    if kind == 0 {
-        if !is_numeric_term(value) { return .None }
-        kind = 1
-    }
+    if kind == 0 { return .None }
     if kind <= 2 {
-        let .Some(number) = decimal(literal.lexical, kind == 1) else { return .None }
+        let .Some(number) = numeric_decimal(literal, kind) else { return .None }
         let .Some(result) = round_decimal(number, op, kind) else { return .None }
         return .Some(.Value(move result))
     }

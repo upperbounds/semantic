@@ -59,8 +59,8 @@ priv fn string_around(source: semantic.rdf.Literal, needle: str, before: bool) -
 
 priv fn substring_integer(value: Option<semantic.rdf.Object>) -> Option<std.bigint.BigInt> {
     let .Some(.Value(literal)) = value else { return .None }
-    if numeric_kind(literal) > 1 || !is_numeric_term(.Value(literal.clone())) { return .None }
-    let .Some(number) = decimal(literal.lexical, true) else { return .None }
+    if numeric_kind(literal) != 1 { return .None }
+    let .Some(number) = numeric_decimal(literal, 1) else { return .None }
     let integer = coefficient(number, 0) catch { std.Malformed { .. } => return .None }
     .Some(move integer)
 }

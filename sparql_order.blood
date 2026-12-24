@@ -19,9 +19,9 @@ priv fn order_literal(literal: semantic.rdf.Literal) -> OrderValue {
         if temporal_kind(datatype) is .Some(kind) && temporal_value(literal.lexical, kind) is .Some(value) {
             return .Temporal { kind, value: move value }
         }
-        let kind = number_kind(datatype)
+        let kind = numeric_kind(literal)
         if kind == 1 || kind == 2 {
-            if decimal(literal.lexical, kind == 1) is .Some(number) {
+            if numeric_decimal(literal, kind) is .Some(number) {
                 let approximate = std.num.parse_f64(literal.lexical.trim()) catch {
                     std.Malformed { .. } => return .OtherLiteral,
                 }

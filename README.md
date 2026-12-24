@@ -238,7 +238,9 @@ Use `GROUP BY (DATATYPE(?value) AS ?type)` to group by datatype. A key alias is 
 
 `HAVING` can use aggregates and the same expression operators as `FILTER`. All conditions must pass. `HAVING` runs before trailing `VALUES` and before `SELECT` aliases are bound, so write `HAVING (COUNT(*) > 1)` rather than `HAVING (?total > 1)` when `?total` is a `SELECT` alias. Grouped queries use explicit projections, and their sort keys can use grouping variables, aggregates, aggregate aliases, and trailing `VALUES` variables.
 
-Value comparisons support strings, booleans, temporal literals as described above, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules. `SERVICE` is unsupported. Supply the dataset as a local file.
+Value comparisons support strings, booleans, temporal literals as described above, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Derived integer types such as `xsd:short` and `xsd:unsignedLong` participate in numeric operations after their ranges are checked. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules.
+
+The conformance runner covers local query evaluation and selected syntax cases. `SERVICE`, updates, arbitrary IRI-named extension functions, and the SPARQL hash functions are unsupported. Supply the dataset as a local file. Positive syntax fixtures with `FROM` may require graphs absent from the fixture's dataset; the CLI checks that those graphs exist as part of evaluation.
 
 ## N3 inference
 

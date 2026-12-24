@@ -50,8 +50,15 @@ def expected_result(path, url):
     if path.suffix in (".srx", ".srj"):
         with path.open("rb") as source:
             return from_result(Result.parse(source, format="xml" if path.suffix == ".srx" else "json")), False
+    if path.suffix == ".tsv":
+        return parse_tsv(path.read_text(encoding="utf-8")), False
     graph = rdf.Graph().parse(path, publicID=url)
     result = next(graph.subjects(rdf.RDF.type, RS.ResultSet))
+    answer = graph.value(result, RS.boolean)
+    if answer is not None:
+        if type(answer.value) is not bool:
+            raise ValueError(f"invalid ASK result in {path}")
+        return answer.value, False
     columns = list(map(str, graph.objects(result, RS.resultVariable)))
     nodes = list(graph.objects(result, RS.solution))
     indices = [graph.value(row, RS["index"]) for row in nodes]

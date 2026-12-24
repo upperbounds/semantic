@@ -191,6 +191,15 @@ priv fn read_iri_ref(mut p: Reader, text: str) -> str fails { ParseError } {
     semantic.iri.resolve(p.base, reference)
 }
 
+/// Checks the IRIREF token without requiring a base IRI or consuming input.
+pub fn iri_ref_ahead(p: Reader, text: str) -> bool {
+    if peek(p, text) != '<' || p.at + 1 == text.len() || text.byte(p.at + 1) <= ' ' { return false }
+    let reader = Reader.nested(p)
+    reader.at += 1
+    let _ = read_delimited(mut reader, text, ">", true) catch { ParseError { .. } => return false }
+    true
+}
+
 // Turtle's PN_CHARS_BASE is defined by ranges rather than Unicode letter categories.
 priv fn name_base(c: u32) -> bool {
     alpha(c) || (c >= 0xC0 && c <= 0xD6) || (c >= 0xD8 && c <= 0xF6) ||

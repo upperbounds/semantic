@@ -340,6 +340,8 @@ priv fn expression_sum(mut p: Parser, text: str, depth: u64) -> Expression fails
 
 priv fn relation(mut p: Parser, text: str) -> Option<Relation> {
     if symbol(mut p, text, "!=") { return .Some(.NotEqual) }
+    // An IRIREF is a longer token than either '<' or '<='.
+    if semantic.turtle.iri_ref_ahead(p.reader, text) { return .None }
     if symbol(mut p, text, "<=") { return .Some(.LessEqual) }
     if symbol(mut p, text, ">=") { return .Some(.GreaterEqual) }
     if symbol(mut p, text, "=") { return .Some(.Equal) }
@@ -490,29 +492,51 @@ priv fn integer_within(value: Decimal, limit: str) -> bool {
     value.magnitude < width || (value.magnitude == width && std.text.cmp(value.digits, limit) != .Greater)
 }
 
+// Bounds for negative magnitude and positive value respectively. An empty
+// bound disallows that sign, and "*" is unbounded.
+priv fn integer_range(datatype: str) -> Option<(str, bool, str)> {
+    if !datatype.starts_with(XSD) { return .None }
+    match datatype[XSD.len()..datatype.len()] {
+        "nonPositiveInteger" => .Some(("*", true, "")),
+        "negativeInteger" => .Some(("*", false, "")),
+        "nonNegativeInteger" => .Some(("", true, "*")),
+        "positiveInteger" => .Some(("", false, "*")),
+        "long" => .Some(("9223372036854775808", true, "9223372036854775807")),
+        "int" => .Some(("2147483648", true, "2147483647")),
+        "short" => .Some(("32768", true, "32767")),
+        "byte" => .Some(("128", true, "127")),
+        "unsignedLong" => .Some(("", true, "18446744073709551615")),
+        "unsignedInt" => .Some(("", true, "4294967295")),
+        "unsignedShort" => .Some(("", true, "65535")),
+        "unsignedByte" => .Some(("", true, "255")),
+        _ => .None,
+    }
+}
+
+priv fn numeric_decimal(literal: semantic.rdf.Literal, kind: u8) -> Option<Decimal> {
+    let .Some(number) = decimal(literal.lexical, kind == 1) else { return .None }
+    if kind == 1 && literal.kind is .Datatype(datatype) && integer_range(datatype) is .Some((negative, zero, positive)) {
+        if number.digits.is_empty() {
+            if !zero { return .None }
+        } else {
+            let limit = if number.negative { negative.clone() } else { positive.clone() }
+            if limit.is_empty() || (limit != "*" && !integer_within(number, limit)) { return .None }
+        }
+    }
+    .Some(move number)
+}
+
 priv fn is_numeric_term(value: semantic.rdf.Object) -> bool {
     let .Value(literal) = value else { return false }
-    let .Datatype(datatype) = literal.kind else { return false }
-    let kind = number_kind(datatype)
-    if kind == 1 || kind == 2 { return decimal(literal.lexical, kind == 1).is_some() }
-    if kind != 0 { return float_number(literal.lexical, kind).is_some() }
-    if !datatype.starts_with(XSD) { return false }
-    let .Some(number) = decimal(literal.lexical, true) else { return false }
-    match datatype[XSD.len()..datatype.len()] {
-        "nonPositiveInteger" => number.negative || number.digits.is_empty(),
-        "negativeInteger" => number.negative,
-        "nonNegativeInteger" => !number.negative,
-        "positiveInteger" => !number.negative && !number.digits.is_empty(),
-        "long" => integer_within(number, if number.negative { "9223372036854775808" } else { "9223372036854775807" }),
-        "int" => integer_within(number, if number.negative { "2147483648" } else { "2147483647" }),
-        "short" => integer_within(number, if number.negative { "32768" } else { "32767" }),
-        "byte" => integer_within(number, if number.negative { "128" } else { "127" }),
-        "unsignedLong" => !number.negative && integer_within(number, "18446744073709551615"),
-        "unsignedInt" => !number.negative && integer_within(number, "4294967295"),
-        "unsignedShort" => !number.negative && integer_within(number, "65535"),
-        "unsignedByte" => !number.negative && integer_within(number, "255"),
-        _ => false,
-    }
+    let kind = numeric_kind(literal)
+    if kind == 0 { return false }
+    if kind <= 2 { return numeric_decimal(literal, kind).is_some() }
+    float_number(literal.lexical, kind).is_some()
+}
+
+priv fn promote_numeric(literal: semantic.rdf.Literal, kind: u8, promoted: u8) -> Option<f64> {
+    if kind == 1 && numeric_decimal(literal, kind).is_none() { return .None }
+    promoted_float(literal.lexical, kind, promoted)
 }
 
 priv fn float_number(text: str, kind: u8) -> Option<f64> {
@@ -561,16 +585,17 @@ priv fn applies(op: Relation, order: Ordering) -> bool {
     }
 }
 
-priv fn compare_numbers(op: Relation, left: str, left_kind: u8, right: str, right_kind: u8) -> Option<bool> {
+priv fn compare_numbers(op: Relation, left: semantic.rdf.Literal, left_kind: u8,
+right: semantic.rdf.Literal, right_kind: u8) -> Option<bool> {
     if left_kind == 0 || right_kind == 0 { return .None }
     let kind = std.num.max(left_kind, right_kind)
     if kind <= 2 {
-        let .Some(a) = decimal(left, left_kind == 1) else { return .None }
-        let .Some(b) = decimal(right, right_kind == 1) else { return .None }
+        let .Some(a) = numeric_decimal(left, left_kind) else { return .None }
+        let .Some(b) = numeric_decimal(right, right_kind) else { return .None }
         return .Some(applies(op, compare_decimal(a, b)))
     }
-    let .Some(x) = promoted_float(left, left_kind, kind) else { return .None }
-    let .Some(y) = promoted_float(right, right_kind, kind) else { return .None }
+    let .Some(x) = promote_numeric(left, left_kind, kind) else { return .None }
+    let .Some(y) = promote_numeric(right, right_kind, kind) else { return .None }
     if std.f64.is_nan(x) || std.f64.is_nan(y) { return .Some(op == .NotEqual) }
     .Some(applies(op, compare_float(x, y)))
 }
@@ -596,10 +621,14 @@ priv fn compare_literals(op: Relation, left: semantic.rdf.Literal, right: semant
             let .Some(y) = temporal_value(right.lexical, kind) else { return .None }
             return .Some(applies(op, compare_temporal(x, y)))
         }
-        let left_kind = number_kind(a)
-        let right_kind = number_kind(b)
+        let left_kind = numeric_kind(left)
+        let right_kind = numeric_kind(right)
         if left_kind != 0 || right_kind != 0 {
-            return compare_numbers(op, left.lexical, left_kind, right.lexical, right_kind)
+            let compared = compare_numbers(op, left, left_kind, right, right_kind)
+            // Ill-typed literals have no numeric value, but identical RDF terms
+            // can still be compared for term equality.
+            if compared.is_none() && left == right { return equality(op, true) }
+            return compared
         }
         if a == semantic.rdf.STRING && b == semantic.rdf.STRING {
             return .Some(applies(op, std.text.cmp(left.lexical, right.lexical)))
@@ -644,9 +673,9 @@ priv fn truth(value: Option<semantic.rdf.Object>) -> Option<bool> {
     if value is .Some(.Value(literal)) && literal.kind is .Datatype(datatype) {
         if datatype == "${XSD}boolean" { return .Some(boolean(literal.lexical) == .Some(true)) }
         if datatype == semantic.rdf.STRING { return .Some(!literal.lexical.is_empty()) }
-        let kind = number_kind(datatype)
+        let kind = numeric_kind(literal)
         if kind == 1 || kind == 2 {
-            if decimal(literal.lexical, kind == 1) is .Some(number) { return .Some(!number.digits.is_empty()) }
+            if numeric_decimal(literal, kind) is .Some(number) { return .Some(!number.digits.is_empty()) }
             return .Some(false)
         }
         if kind != 0 {
