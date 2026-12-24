@@ -26,18 +26,29 @@ Query, convert, validate, and reason over RDF from the command line. `semantic` 
 
 ## Install
 
-On x86-64 Linux with glibc 2.34 or newer (such as Ubuntu 22.04 or Debian 12), download the [latest release](https://github.com/upperbounds/semantic/releases/latest):
+Download the [latest release](https://github.com/upperbounds/semantic/releases/latest) for your platform.
+
+**Linux** on x86-64, with glibc 2.34 or newer (such as Ubuntu 22.04 or Debian 12):
 
 ```sh
-curl -LO https://github.com/upperbounds/semantic/releases/download/v0.2.0/semantic-0.2.0-linux-x86_64.tar.gz
-tar -xzf semantic-0.2.0-linux-x86_64.tar.gz
-cd semantic-0.2.0-linux-x86_64
+curl -LO https://github.com/upperbounds/semantic/releases/download/v0.3.0/semantic-0.3.0-linux-x86_64.tar.gz
+tar -xzf semantic-0.3.0-linux-x86_64.tar.gz
+cd semantic-0.3.0-linux-x86_64
 ./semantic --help
 ```
 
-The archive also contains `semantic-serve`, the [SPARQL endpoint](docs/server.md).
+**macOS** 15 or newer, on Apple silicon:
 
-Releases after 0.2.0 will also include executables for macOS 15 or newer on Apple silicon. Until then, build from source on a Mac.
+```sh
+curl -LO https://github.com/upperbounds/semantic/releases/download/v0.3.0/semantic-0.3.0-macos-arm64.tar.gz
+tar -xzf semantic-0.3.0-macos-arm64.tar.gz
+cd semantic-0.3.0-macos-arm64
+./semantic --help
+```
+
+The macOS executables are not notarized, so use `curl` as shown. macOS may block a copy downloaded with a browser.
+
+Both archives also contain `semantic-serve`, the [SPARQL endpoint](docs/server.md).
 
 ### Build from source
 

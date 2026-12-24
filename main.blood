@@ -601,7 +601,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
 }
 
 priv fn run_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
-    cli.run_as<Args>("semantic", "0.2.0") { args =>
+    cli.run_as<Args>("semantic", "0.3.0") { args =>
         dispatch(args) catch {
             Failed { message, status } => {
                 std.sys.Stdio.eprintln(message)
