@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 200" role="img" aria-label="semantic: RDF tools for the command line">
+  <rect x="1" y="1" width="718" height="198" rx="12" fill="#151b23" stroke="#3d444d"/>
+  <text x="44" y="98" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="46" font-weight="700" fill="#f0f6fc">semantic</text>
+  <text x="46" y="136" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#9198a1">RDF tools for the command line</text>
+  <g stroke="#9198a1" stroke-width="2" stroke-linecap="round">
+    <path d="M492 68 L632 52 M492 68 L556 146 M632 52 L556 146"/>
+  </g>
+  <circle cx="492" cy="68" r="17" fill="#4493f8"/>
+  <circle cx="632" cy="52" r="17" fill="#ab7df8"/>
+  <circle cx="556" cy="146" r="17" fill="#3fb950"/>
+</svg>
