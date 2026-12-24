@@ -15,7 +15,7 @@
 Query, convert, validate, and reason over RDF from the command line. `semantic` works directly on local files, with no database to set up. It is written in [Blood](https://github.com/anomalyco/blood), and its modules can also be used as a library.
 
 - **Query** files with SPARQL, including property paths, aggregates, and subqueries.
-- **Convert** between Turtle, TriG, JSON-LD, N-Quads, N-Triples, and Notation3.
+- **Convert** between Turtle, TriG, JSON-LD, N-Quads, N-Triples, and Notation3, and from RDF/XML.
 - **Compare and merge** datasets without tripping over blank node labels.
 - **Infer** new facts from N3 rules or an RDFS schema, and see why each fact was derived.
 - **Validate** graphs against a subset of SHACL.
@@ -151,8 +151,9 @@ A separate program, `semantic-serve`, answers queries over HTTP. See [SPARQL end
 | Notation3 | `n3` | `.n3` |
 | N-Quads | `nquads`, `nq`, `n-quads` | `.nq`, `.nquads` |
 | N-Triples | `ntriples`, `nt`, `n-triples` | `.nt`, `.ntriples` |
+| RDF/XML (input only) | `rdfxml`, `rdf-xml`, `rdf/xml`, `rdf` | `.rdf`, `.owl` |
 
-The input format comes from the file extension. Use `--from FORMAT` for other names and for standard input. RDF/XML is not supported. [Formats and scripting](docs/cli.md) covers named graphs, relative IRIs, machine-readable output, and exit statuses.
+The input format comes from the file extension. Use `--from FORMAT` for other names and for standard input. RDF/XML can be read but not written. [Formats and scripting](docs/cli.md) covers named graphs, relative IRIs, machine-readable output, and exit statuses.
 
 ## Documentation
 
@@ -169,7 +170,7 @@ The input format comes from the file extension. Use `--from FORMAT` for other na
 
 ## Current scope
 
-JSON-LD support is limited to expanded documents and a subset of JSON-LD 1.1 with inline contexts. Remote contexts and features including `@reverse`, `@nest`, `@direction`, protected contexts, and several container modes are not implemented. N3-to-RDF conversion rejects variables, quoted formulas, literal subjects, non-IRI predicates, and other constructs that have no RDF dataset representation.
+JSON-LD support is limited to expanded documents and a subset of JSON-LD 1.1 with inline contexts. Remote contexts and features including `@reverse`, `@nest`, `@direction`, protected contexts, and several container modes are not implemented. N3-to-RDF conversion rejects variables, quoted formulas, literal subjects, non-IRI predicates, and other constructs that have no RDF dataset representation. RDF/XML input accepts entities declared inside the document, but never loads external ones, and rejects entities that contain markup.
 
 SHACL and RDFS support are also partial; [Validation](docs/validation.md) and [Inference](docs/inference.md) list what each covers. SPARQL updates and `SERVICE` are not supported.
 

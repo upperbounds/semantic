@@ -40,7 +40,7 @@ They reject relative or malformed IRIs, blank node labels, and language tags. `L
 
 Everything under `semantic.internal` can change without notice, so do not call it from another project. Blood has no visibility level for this, so the compiler does not stop you.
 
-Turtle, TriG, N3, N-Quads, N-Triples, and SPARQL report syntax errors as `semantic.syntax.ParseError`, with a line and column.
+Turtle, TriG, N3, N-Quads, N-Triples, RDF/XML, and SPARQL report syntax errors as `semantic.syntax.ParseError`, with a line and column.
 
 | File | Purpose |
 | --- | --- |
@@ -51,6 +51,7 @@ Turtle, TriG, N3, N-Quads, N-Triples, and SPARQL report syntax errors as `semant
 | `ntriples.blood`, `nquads.blood` | Line-oriented parsing and serialization |
 | `turtle.blood`, `turtle_write.blood`, `trig.blood` | Turtle and TriG parsing and readable output |
 | `jsonld.blood` | JSON-LD expansion and expanded output |
+| `rdfxml.blood` | RDF/XML parsing |
 | `n3.blood`, `reasoner.blood` | N3 documents, forward inference, and explanations |
 | `rdfs.blood` | RDFS materialization |
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |

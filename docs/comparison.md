@@ -5,7 +5,7 @@ How `semantic` compares with two established open source RDF tools in speed, mem
 - **`semantic` is the fastest of the three for one-off commands on files**, on every query here.
 - **As a server it is as fast or faster on lookups, joins, and paths.** Oxigraph is faster at grouping.
 - **Memory is its weak point.** On the largest data here, its server uses about 4 times as much as Oxigraph's, which keeps data on disk.
-- **The others have more features**, including RDF/XML, updates, and storage on disk.
+- **The others have more features**, including updates and storage on disk.
 
 ## One-off commands
 
@@ -82,7 +82,7 @@ What the other two offer that `semantic` does not, from their documentation:
 
 | Feature | Oxigraph | Jena |
 | --- | --- | --- |
-| [RDF/XML](https://www.w3.org/TR/rdf-syntax-grammar/) input | Yes | Yes |
+| [RDF/XML](https://www.w3.org/TR/rdf-syntax-grammar/) output (`semantic` only reads it) | Yes | Yes |
 | Full JSON-LD 1.1 | Nearly | Not checked |
 | Reading `.gz` files | Not checked | Yes |
 | Explaining how a query runs | Yes | Yes |
@@ -92,7 +92,7 @@ What the other two offer that `semantic` does not, from their documentation:
 | SHACL constraints written in SPARQL | SHACL not listed | Yes |
 | OWL reasoning | Not listed | Partial |
 
-In return, `semantic` can explain each inferred fact from the command line (Jena can trace inferences through its Java API), reads N3 rules, and is a 2.3 MB executable. Oxigraph's is 16.7 MB, and Jena needs a Java runtime.
+In return, `semantic` can explain each inferred fact from the command line (Jena can trace inferences through its Java API), reads N3 rules, and is a 2.4 MB executable. Oxigraph's is 16.7 MB, and Jena needs a Java runtime.
 
 Sources: [Oxigraph](https://github.com/oxigraph/oxigraph), Jena's [input and output](https://jena.apache.org/documentation/io/), [commands](https://jena.apache.org/documentation/query/cmds.html), [SHACL](https://jena.apache.org/documentation/shacl/), [inference](https://jena.apache.org/documentation/inference/), and [Fuseki](https://jena.apache.org/documentation/fuseki2/) pages, and each tool's `--help`.
 

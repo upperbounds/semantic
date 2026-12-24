@@ -70,10 +70,10 @@ jobs:
             --only-binary :all: --require-hashes -r tests/requirements.txt
 
       # Linux only: both platforms build the same engine source.
-      - name: Run the N3, JSON-LD, and SPARQL suites
+      - name: Run the N3, JSON-LD, RDF/XML, and SPARQL suites
         if: matrix.platform == 'linux-x86_64'
         run: |
-          suites=(n3 jsonld sparql)
+          suites=(n3 jsonld rdfxml sparql)
           pids=()
           for suite in "${suites[@]}"; do
             "$RUNNER_TEMP/venv/bin/python" "tests/${suite}_conformance.py" --binary ./semantic \
