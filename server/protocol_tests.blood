@@ -43,13 +43,39 @@ test "the Accept header selects a format for each kind of answer" {
     assert refused.status == 406 && refused.body.contains("text/csv")
 }
 
+test "a request can name its own dataset, which replaces FROM" {
+    let count = "SELECT (COUNT(*) AS ?n) FROM ex:none { ?s ?p ?o }"
+    let body = Request {
+        post: true, content_type: "application/sparql-query", accept: "text/csv", body: count,
+        parameters: "default-graph-uri=urn%3Aex%3Ag",
+    }
+    assert ask(body)?.body == "n\r\n1\r\n"
+    let named = Request {
+        parameters: "query=SELECT+%3Fg+%7B+GRAPH+%3Fg+%7B%7D+%7D&named-graph-uri=urn:ex:g", accept: "text/csv",
+    }
+    assert ask(named)?.body == "g\r\nurn:ex:g\r\n"
+}
+
+test "graphs fall back to Turtle for clients that accept only RDF/XML" {
+    let graph = get("DESCRIBE ex:a", "application/rdf+xml")?
+    assert graph.status == 200 && graph.content_type == "text/turtle; charset=utf-8"
+}
+
+test "a request without parameters describes the service" {
+    let reply = ask(Request {})?
+    assert reply.status == 200
+    let described = semantic.load.parse(reply.body, .Turtle, "http://127.0.0.1/sparql")?
+    assert described.dataset.default_graph.len() == 10
+}
+
 test "problems have a status and a readable message" {
     let syntax = get("SELECT ?x { ?x no:p ?y }", "")?
     assert syntax.status == 400 && syntax.body == "query:1:19: undefined prefix 'no'\n"
     assert get("ASK FROM ex:none {}", "")?.body == "graph <urn:ex:none> is not present in the dataset\n"
-    assert ask(Request {})?.status == 400
+    assert ask(Request { parameters: "format=json" })?.status == 400
+    assert ask(Request { post: true, content_type: "application/sparql-query" })?.status == 400
     assert ask(Request { parameters: "query=ASK%7B%7D&query=ASK%7B%7D" })?.status == 400
-    assert ask(Request { parameters: "query=ASK%7B%7D&default-graph-uri=urn:x" })?.status == 400
+    assert ask(Request { parameters: "query=ASK%7B%7D&default-graph-uri=urn:x" })?.body == "graph <urn:x> is not present in the dataset\n"
     assert ask(Request { post: true, content_type: "text/plain", body: "ASK {}" })?.status == 415
     assert ask(Request { post: true, content_type: "application/sparql-update", body: "CLEAR ALL" })?.status == 403
     assert ask(Request { post: true, content_type: "application/x-www-form-urlencoded", body: "update=CLEAR+ALL" })?.status == 403

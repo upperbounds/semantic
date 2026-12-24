@@ -28,7 +28,8 @@ def main():
             out.write("@prefix ex: <urn:ex:> .\n")
             out.writelines(f'ex:s{i} ex:p {i} ; ex:name "n{i}" .\n' for i in range(10000))
         server = subprocess.Popen(
-            [os.path.abspath(args.binary), "--port", "0", "--timeout", "1", "--memory", "100", data],
+            [os.path.abspath(args.binary), "--port", "0", "--timeout", "1", "--memory", "100",
+             "--allow-origin", "https://client.example", data],
             stderr=subprocess.PIPE, text=True,
         )
         try:
@@ -70,6 +71,19 @@ def check(port):
     assert ask(one, "DELETE")[0] == 405
     rows = ask("SELECT * { ?s ?p ?o }", accept="text/csv")[2]
     assert rows.count("\r\n") == 20001
+
+    # Only the allowed website may read replies in a browser.
+    for origin, allowed in (("https://client.example", "https://client.example"), ("https://other.example", None)):
+        for method in ("GET", "OPTIONS"):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            headers = {"Origin": origin}
+            if method == "OPTIONS":
+                headers["Access-Control-Request-Method"] = "POST"
+            connection.request(method, "/sparql", headers=headers)
+            reply = connection.getresponse()
+            reply.read()
+            connection.close()
+            assert reply.getheader("Access-Control-Allow-Origin") == allowed, (method, origin, reply.getheaders())
 
     # One connection can carry several queries.
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
