@@ -164,6 +164,7 @@ The input format comes from the file extension. Use `--from FORMAT` for other na
 | [Validation](docs/validation.md) | The supported SHACL subset and reports |
 | [Inference](docs/inference.md) | N3 rules, explanations, and RDFS |
 | [Library](docs/library.md) | Calling the modules from Blood |
+| [Comparison](docs/comparison.md) | Speed, memory, and features next to Oxigraph and Apache Jena |
 | [Development](docs/development.md) | Tests, W3C conformance suites, and benchmarks |
 
 ## Current scope
