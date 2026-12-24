@@ -1,5 +1,48 @@
 namespace semantic.shacl
 
+test "SHACL inverts a sequence in reverse order, including from a literal" {
+    let data = semantic.turtle.parse("""
+        <urn:owner> <urn:address> <urn:one>, <urn:two> .
+        <urn:one> <urn:code> "123" .
+        <urn:two> <urn:code> "123" .
+        """, "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:shape> sh:targetNode "123" ; sh:minCount 1 ; sh:maxCount 1 ;
+            sh:path [ sh:inversePath ( <urn:address> <urn:code> ) ] ;
+            sh:nodeKind sh:Literal .
+        """, "")?
+    let report = validate(data, shapes)?
+    assert report.violations.len() == 1
+    let result = report.violations[0]
+    assert result.value == .Some(.Resource(.Iri("urn:owner")))
+    assert result.component == "${SH}NodeKindConstraintComponent"
+    assert result.complex_path.is_some()
+    assert text(report).contains("^<urn:code>/^<urn:address>")
+}
+
+test "SHACL rejects malformed and recursive inverse or sequence paths" {
+    let prefix = """
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        """
+    let cases: Vec<(str, str)> = [
+        ("<urn:s> sh:path ( <urn:p> ) .", "at least two members"),
+        ("<urn:s> sh:path ( <urn:p> 42 ) .", "IRI or blank node"),
+        ("<urn:s> sh:path _:x . _:x rdf:first <urn:p> ; rdf:rest _:x .", "acyclic RDF list"),
+        ("<urn:s> sh:path _:x . _:x sh:inversePath _:x .", "recursive SHACL path"),
+        ("<urn:s> sh:path [ sh:inversePath <urn:p>, <urn:q> ] .", "exactly one operand"),
+        ("<urn:s> sh:path [ sh:inversePath <urn:p> ; <urn:other> 1 ] .", "only triple"),
+        ("<urn:s> sh:path [ sh:zeroOrMorePath <urn:p> ] .", "unsupported path"),
+    ]
+    for item in cases {
+        let shapes = semantic.turtle.parse("$prefix\n${item.0}", "")?
+        let result = try validate([], shapes)
+        let .Err(problem) = result else { assert false; continue }
+        assert problem.message.contains(item.1)
+    }
+}
+
 test "SHACL or checks each value against each list and reports only the outer constraint" {
     let data = semantic.turtle.parse("""
         <urn:focus> <urn:value> "plain", "tagged"@en, 42 .

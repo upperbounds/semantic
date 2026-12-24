@@ -17,7 +17,7 @@ Add [`--rdfs`](inference.md#rdfs) to apply inference to the data graph before
 checking the shapes. An optional `--schema FILE` supplies the RDF schema.
 
 This preview supports node and class targets (including implicit class targets),
-property shapes with IRI paths, and `sh:minCount`, `sh:maxCount`, `sh:nodeKind`,
+property shapes with predicate, inverse, and sequence paths, and `sh:minCount`, `sh:maxCount`, `sh:nodeKind`,
 `sh:class`, `sh:datatype`, and `sh:or`. Class checks follow `rdfs:subClassOf` in the
 data graph. Datatype checks require an exact datatype IRI match, including
 `rdf:langString` for language-tagged literals. They also check lexical forms
@@ -32,5 +32,11 @@ a property can accept either a plain string or a language-tagged string:
 sh:or ( [ sh:datatype xsd:string ] [ sh:datatype rdf:langString ] )
 ```
 
-Malformed lists, recursive shape references, and shape nesting beyond 128
-levels are reported as errors. Complex paths and named graphs are unsupported.
+Use `sh:path [ sh:inversePath ex:knows ]` to follow incoming edges or
+`sh:path ( ex:address ex:postalCode )` to follow a chain. Paths can be
+nested. Multiple routes to the same value count once, and Turtle reports
+include the path expression as RDF. Alternative and repetition paths
+and named graphs are unsupported.
+
+Malformed lists, recursive shape or path references, nesting beyond 128
+levels, and paths that expand to more than 4,096 steps are reported as errors.
