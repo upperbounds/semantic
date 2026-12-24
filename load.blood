@@ -1,0 +1,83 @@
+namespace semantic.load
+
+@derive(Copy, Eq)
+pub struct Position {
+    pub line: u64,
+    pub column: u64,
+}
+
+/// Why a document could not be read, whatever its syntax.
+pub struct Error {
+    pub position: Option<Position>,
+    pub message: str,
+}
+
+/// Formats the error as `source:line:column: message`, or without a position when it has none.
+pub fn Error.describe(error: Error, source: str) -> str {
+    if error.position is .Some(at) {
+        "$source:${at.line}:${at.column}: ${error.message}"
+    } else {
+        "$source: ${error.message}"
+    }
+}
+
+/// A dataset with the declarations that made its source readable.
+pub struct Document {
+    pub dataset: semantic.rdf.Dataset,
+    pub prefixes: Map<str, str>,
+    /// The base IRI in effect at the end of the document, or empty.
+    pub base: str,
+}
+
+/// Parses a document in any supported syntax. An empty base makes relative IRIs an error.
+pub fn parse(text: str, format: semantic.format.Format, base: str) -> Document fails { Error } {
+    try {
+        match format {
+            .Turtle | .Trig => {
+                let source = semantic.turtle.parse_document(text, base, format == .Trig)?
+                Document { dataset: move source.dataset, prefixes: move source.prefixes, base: move source.base }
+            },
+            .JsonLd => {
+                let source = semantic.jsonld.parse_document(text, base)?
+                Document { dataset: move source.dataset, prefixes: move source.prefixes, base: base.clone() }
+            },
+            .N3 => {
+                let source = semantic.n3.parse_source(text, base)?
+                Document {
+                    dataset: semantic.n3.to_rdf(source.document)?,
+                    prefixes: move source.prefixes, base: move source.base,
+                }
+            },
+            .NQuads => Document { dataset: semantic.nquads.parse(text)?, prefixes: Map.new(), base: "" },
+            .NTriples => {
+                let dataset = semantic.rdf.Dataset {
+                    default_graph: semantic.ntriples.parse(text)?, named_graphs: Map.new(),
+                }
+                Document { dataset: move dataset, prefixes: Map.new(), base: "" }
+            },
+        }
+    } catch {
+        semantic.ntriples.ParseError { line, column, message } |
+        semantic.turtle.ParseError { line, column, message } =>
+            fail Error { position: .Some(Position { line, column }), message: move message },
+        semantic.jsonld.Error { message } | semantic.n3.NotRdf { message } =>
+            fail Error { position: .None, message: move message },
+        std.json.Bad { at, expected, .. } =>
+            fail Error { position: .None, message: "invalid JSON at byte $at: expected $expected" },
+    }
+}
+
+/// Adds prefixes that `into` lacks. Returns the names that the two sides define differently.
+pub fn merge_prefixes(mut into: Map<str, str>, from: Map<str, str>) -> Vec<str> {
+    let conflicts: Vec<str> = []
+    let names = from.keys_view()
+    let iris = from.values_view()
+    for i in 0..names.len() {
+        if into.lookup(names[i]) is .Some(existing) {
+            if existing != iris[i] { conflicts.push(names[i].clone()) }
+        } else {
+            into.insert(names[i].clone(), iris[i].clone())
+        }
+    }
+    move conflicts
+}

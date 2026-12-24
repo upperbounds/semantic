@@ -22,3 +22,8 @@ pub fn serialize(dataset: semantic.rdf.Dataset) -> str {
     }
     move out
 }
+
+/// Writes readable TriG with IRIs shortened by `prefixes`.
+pub fn write(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>) -> str {
+    semantic.turtle.write_dataset(dataset, prefixes)
+}

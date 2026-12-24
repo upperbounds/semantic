@@ -1,0 +1,55 @@
+namespace semantic.sparql
+
+priv fn display_width(text: str) -> u64 {
+    let width: u64 = 0
+    for c in text.chars() { width += std.text.char_width(std.text.Char(c)) }
+    width
+}
+
+priv fn table_row(mut out: str, cells: Vec<str>, widths: Vec<u64>) {
+    let line = ""
+    for i in 0..cells.len() {
+        if i > 0 { line.push("  ") }
+        line.push(cells[i])
+        for _ in display_width(cells[i])..widths[i] { line.push(" ") }
+    }
+    let end = line.len()
+    while end > 0 && line.byte(end - 1) == ' ' { end -= 1 }
+    out.push(line[0..end])
+    out.push("\n")
+}
+
+/// Lays out SELECT results for reading in a terminal, with IRIs shortened by `prefixes`.
+pub fn table(result: Result, prefixes: Map<str, str>) -> str {
+    let names = semantic.turtle.Names.new(prefixes)
+    let header: Vec<str> = []
+    for column in result.columns { header.push("?$column") }
+    let rows: Vec<Vec<str>> = [move header]
+    for row in result.rows {
+        let cells: Vec<str> = []
+        for value in row {
+            let text = ""
+            if value is .Some(term) { names.write_object(mut text, term) }
+            cells.push(move text)
+        }
+        rows.push(move cells)
+    }
+    let widths: Vec<u64> = []
+    for i in 0..result.columns.len() {
+        let width: u64 = 0
+        for row in rows { width = std.num.max(width, display_width(row[i])) }
+        widths.push(width)
+    }
+    let rule: Vec<str> = []
+    for width in widths {
+        let dashes = ""
+        for _ in 0..width { dashes.push("-") }
+        rule.push(move dashes)
+    }
+    let out = ""
+    table_row(mut out, rows[0], widths)
+    table_row(mut out, rule, widths)
+    for i in 1..rows.len() { table_row(mut out, rows[i], widths) }
+    out.push(if result.rows.len() == 1 { "(1 row)\n" } else { "(${result.rows.len()} rows)\n" })
+    move out
+}

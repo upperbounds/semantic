@@ -1,0 +1,52 @@
+namespace semantic.format
+
+/// The RDF syntaxes the toolkit reads and writes.
+@derive(cli.Value, Copy, Eq)
+pub enum Format {
+    @cli.Value(alias: "ttl") Turtle,
+    Trig,
+    @cli.Value(name: "jsonld", alias: "json-ld") JsonLd,
+    N3,
+    @cli.Value(name: "nquads", alias: "nq n-quads") NQuads,
+    @cli.Value(name: "ntriples", alias: "nt n-triples") NTriples,
+}
+
+pub fn Format.name(format: Format) -> str {
+    match format {
+        .Turtle => "turtle",
+        .Trig => "trig",
+        .JsonLd => "jsonld",
+        .N3 => "n3",
+        .NQuads => "nquads",
+        .NTriples => "ntriples",
+    }
+}
+
+/// Whether documents in this syntax can contain relative IRIs.
+pub fn Format.has_base(format: Format) -> bool {
+    format != .NQuads && format != .NTriples
+}
+
+pub fn Format.has_named_graphs(format: Format) -> bool {
+    format == .Trig || format == .JsonLd || format == .NQuads
+}
+
+/// The part of the file name after its last dot, in lower case.
+pub fn extension(path: str) -> str {
+    let parts = path.split("/")
+    let pieces = parts[parts.len() - 1].split(".")
+    if pieces.len() < 2 { "" } else { pieces[pieces.len() - 1].lower() }
+}
+
+/// Recognizes a syntax from a file extension, ignoring case.
+pub fn from_path(path: str) -> Option<Format> {
+    match extension(path) {
+        "ttl" | "turtle" => .Some(.Turtle),
+        "trig" => .Some(.Trig),
+        "jsonld" => .Some(.JsonLd),
+        "n3" => .Some(.N3),
+        "nq" | "nquads" => .Some(.NQuads),
+        "nt" | "ntriples" => .Some(.NTriples),
+        _ => .None,
+    }
+}

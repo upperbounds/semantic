@@ -36,6 +36,14 @@ priv struct Modifiers {
 
 pub struct Query {
     pub is_ask: bool,
+    /// The prefixes in effect, including any supplied by the caller.
+    pub prefixes: Map<str, str>,
+    /// Likely mistakes that still leave the query valid.
+    pub warnings: Vec<str>,
+    /// A relative IRI was resolved against the caller's base rather than a BASE declaration.
+    pub used_default_base: bool,
+    /// The query reads the default graph and never selects a named one.
+    pub default_graph_only: bool,
     template: Option<Template>,
     description: Option<Vec<semantic.rdf.Node>>,
     sources: Vec<DatasetSource>,
@@ -74,6 +82,10 @@ priv struct Parser {
     has_paths: bool,
     has_bnode: bool,
     in_template: bool,
+    // Unlike `visible`, never shrinks when a nested scope closes.
+    bindable: Set<u64>,
+    warnings: Vec<str>,
+    has_graph: bool,
 }
 
 priv const TYPE: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
@@ -110,6 +122,7 @@ priv fn variable(mut p: Parser, text: str) -> Column fails { semantic.turtle.Par
 priv fn mark_visible(mut p: Parser, index: u64) {
     p.visibility_position += 1
     p.visible.insert(index, p.visibility_position)
+    let _ = p.bindable.insert(index)
 }
 
 priv fn visible_slot(mut p: Parser, text: str) -> u64 fails { semantic.turtle.ParseError } {
@@ -315,6 +328,7 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
             let name = iri_or_variable(mut p, text)?
             semantic.turtle.skip(mut p.reader, text)
             let nested = graph_group(mut p, text, depth + 1)?
+            p.has_graph = true
             steps.push(.Named { name: move name, group: move nested })
             p.steps += 1
             group = next_group(mut p)
@@ -420,7 +434,7 @@ priv fn Parser.new(move reader: semantic.turtle.Reader) -> Parser {
         reader: move reader, variables: Map.new(), blanks: Map.new(),
         visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
         aggregates: [], allow_aggregate: false, exists_depth: 0, subquery_depth: 0, has_paths: false,
-        has_bnode: false, in_template: false,
+        has_bnode: false, in_template: false, bindable: Set.new(), warnings: [], has_graph: false,
     }
 }
 
@@ -441,6 +455,8 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     p.steps = nested.steps
     p.has_paths = p.has_paths || query.has_paths
     p.has_bnode = p.has_bnode || query.has_bnode
+    p.has_graph = p.has_graph || nested.has_graph
+    for warning in query.warnings { p.warnings.push(warning.clone()) }
     let targets: Vec<u64> = []
     for column in query.columns {
         let target = slot(mut p, column.name)
@@ -460,7 +476,12 @@ priv enum QueryForm {
 
 /// Reads SPARQL queries over the local dataset.
 pub fn parse(text: str, base: str) -> Query fails { semantic.turtle.ParseError } {
-    let p = Parser.new(semantic.turtle.Reader.new(base, text)?)
+    parse_with_prefixes(text, base, Map.new())?
+}
+
+/// Reads a query that can use `prefixes` without declaring them. Its own PREFIX declarations win.
+pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Query fails { semantic.turtle.ParseError } {
+    let p = Parser.new(semantic.turtle.Reader.new(base, text)?.with_prefixes(prefixes))
     semantic.turtle.skip(mut p.reader, text)
     while semantic.turtle.query_keyword(p.reader, text, "PREFIX") ||
         semantic.turtle.query_keyword(p.reader, text, "BASE") {
@@ -578,7 +599,10 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
             if p.visible.contains(slots[i]) { columns.push(Column { name: names[i].clone(), slot: slots[i] }) }
         }
     }
+    let warnings = unbound_warnings(p, projections)
     Query {
+        prefixes: p.reader.prefixes(), warnings: move warnings, used_default_base: p.reader.used_default_base(),
+        default_graph_only: !p.has_graph && sources.is_empty() && (p.steps > 0 || is_describe),
         is_ask: form == .Ask, template: move template, description: move description, sources: move sources,
         has_paths: p.has_paths, has_bnode: p.has_bnode, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,

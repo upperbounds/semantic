@@ -1,0 +1,147 @@
+namespace semantic.inspect
+
+pub struct Count {
+    pub node: semantic.rdf.Node,
+    pub count: u64,
+}
+
+/// What a dataset contains, with the most frequent terms first. Repeated triples count once.
+pub struct Summary {
+    pub triples: u64,
+    pub default_triples: u64,
+    pub subjects: u64,
+    pub graphs: Vec<Count>,
+    pub classes: Vec<Count>,
+    pub predicates: Vec<Count>,
+}
+
+priv const TYPE: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+
+priv struct Tally {
+    subjects: Set<semantic.rdf.Node>,
+    classes: Map<semantic.rdf.Node, u64>,
+    predicates: Map<semantic.rdf.Node, u64>,
+}
+
+priv fn increment(mut counts: Map<semantic.rdf.Node, u64>, node: semantic.rdf.Node) {
+    let count = counts.lookup(node) ?? 0
+    counts.insert(node.clone(), count + 1)
+}
+
+// Returns the number of distinct triples in the graph.
+priv fn tally(mut totals: Tally, triples: Vec<semantic.rdf.Triple>) -> u64 {
+    let seen: Set<semantic.rdf.Triple> = Set.new()
+    for triple in triples {
+        if !seen.insert(triple.clone()) { continue }
+        let _ = totals.subjects.insert(triple.subject.clone())
+        increment(mut totals.predicates, .Iri(triple.predicate.clone()))
+        if triple.predicate == TYPE && triple.object is .Resource(class) {
+            increment(mut totals.classes, class)
+        }
+    }
+    seen.len()
+}
+
+priv fn node_text(node: semantic.rdf.Node) -> str {
+    match node {
+        .Iri(iri) => iri.clone(),
+        .Blank(label) => "_:$label",
+    }
+}
+
+priv fn ranked(counts: Map<semantic.rdf.Node, u64>) -> Vec<Count> {
+    let nodes = counts.keys_view()
+    let totals = counts.values_view()
+    let result: Vec<Count> = []
+    for i in 0..nodes.len() { result.push(Count { node: nodes[i].clone(), count: totals[i] }) }
+    result.sort_by { (a: Count, b: Count) -> Ordering =>
+        if a.count != b.count { b.count.cmp(a.count) } else { node_text(a.node).cmp(node_text(b.node)) }
+    }
+    move result
+}
+
+pub fn summarize(dataset: semantic.rdf.Dataset) -> Summary {
+    let totals = Tally { subjects: Set.new(), classes: Map.new(), predicates: Map.new() }
+    let default_triples = tally(mut totals, dataset.default_graph)
+    let triples = default_triples
+    let sizes: Map<semantic.rdf.Node, u64> = Map.new()
+    let names = dataset.named_graphs.keys_view()
+    let graphs = dataset.named_graphs.values_view()
+    for i in 0..names.len() {
+        let size = tally(mut totals, graphs[i])
+        triples += size
+        sizes.insert(names[i].clone(), size)
+    }
+    Summary {
+        triples, default_triples, subjects: totals.subjects.len(), graphs: ranked(sizes),
+        classes: ranked(totals.classes), predicates: ranked(totals.predicates),
+    }
+}
+
+priv fn write_counts(mut out: str, mut names: semantic.turtle.Names, title: str, counts: Vec<Count>, limit: u64) {
+    if counts.is_empty() { return }
+    out.push("\n$title (${counts.len()})\n")
+    let shown = std.num.min(limit, counts.len())
+    for i in 0..shown {
+        out.push("  ")
+        std.text.push_u64_pad_start(mut out, counts[i].count, 8, std.text.Char(32))
+        out.push("  ")
+        names.write_node(mut out, counts[i].node)
+        out.push("\n")
+    }
+    if shown < counts.len() { out.push("            ... and ${counts.len() - shown} more\n") }
+}
+
+/// Describes the summary for a reader, listing at most `limit` graphs, classes and predicates.
+pub fn text(summary: Summary, prefixes: Map<str, str>, limit: u64) -> str {
+    let out = "Triples   ${summary.triples}\n"
+    if !summary.graphs.is_empty() {
+        out.push("          ${summary.default_triples} in the default graph, ${summary.triples - summary.default_triples} in named graphs\n")
+    }
+    out.push("Subjects  ${summary.subjects}\n")
+    let names = semantic.turtle.Names.new(prefixes)
+    write_counts(mut out, mut names, "Named graphs, by triples", summary.graphs, limit)
+    write_counts(mut out, mut names, "Classes, by instances", summary.classes, limit)
+    write_counts(mut out, mut names, "Predicates, by triples", summary.predicates, limit)
+    if !prefixes.is_empty() {
+        out.push("\nPrefixes (${prefixes.len()})\n")
+        let labels = prefixes.keys_view()
+        let iris = prefixes.values_view()
+        for i in 0..labels.len() { out.push("  ${labels[i]}: <${iris[i]}>\n") }
+    }
+    move out
+}
+
+priv fn json_counts(mut writer: std.json.Writer, name: str, counts: Vec<Count>, limit: u64) {
+    writer.field_object(name) { mut section =>
+        section.field_u64("total", counts.len())
+        section.field_array("top") { mut top =>
+            for i in 0..std.num.min(limit, counts.len()) {
+                top.object { mut entry =>
+                    entry.field_str("name", node_text(counts[i].node))
+                    entry.field_u64("count", counts[i].count)
+                }
+            }
+        }
+    }
+}
+
+/// Encodes the summary as one JSON object with full IRIs.
+pub fn json(summary: Summary, prefixes: Map<str, str>, limit: u64) -> str {
+    let writer = std.json.Writer.new()
+    writer.object { mut document =>
+        document.field_u64("triples", summary.triples)
+        document.field_u64("defaultGraphTriples", summary.default_triples)
+        document.field_u64("subjects", summary.subjects)
+        document.field_object("prefixes") { mut section =>
+            let labels = prefixes.keys_view()
+            let iris = prefixes.values_view()
+            for i in 0..labels.len() { section.field_str(labels[i], iris[i]) }
+        }
+        json_counts(mut document, "namedGraphs", summary.graphs, limit)
+        json_counts(mut document, "classes", summary.classes, limit)
+        json_counts(mut document, "predicates", summary.predicates, limit)
+    }
+    writer.newline()
+    std.json.Writer.finish(move writer)
+}
