@@ -1,5 +1,33 @@
 namespace semantic.shacl
 
+test "SHACL logical constraints distinguish all, exactly one, and negation" {
+    let data = semantic.turtle.parse("<urn:focus> <urn:value> 42, \"text\", <urn:iri> .", "")?
+    let prefix = """
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:literal> sh:nodeKind sh:Literal .
+        <urn:integer> sh:node <urn:literal> ; sh:datatype xsd:integer .
+        <urn:shape> sh:targetNode <urn:focus> ; sh:path <urn:value> ;
+        """
+    let cases: Vec<(str, str, Vec<u64>)> = [
+        ("sh:and ( <urn:literal> <urn:integer> )", "And", [1, 2]),
+        ("sh:xone ( <urn:literal> <urn:integer> )", "Xone", [0, 2]),
+        ("sh:not <urn:integer>", "Not", [0]),
+        ("sh:and ()", "And", []),
+        ("sh:xone ()", "Xone", [0, 1, 2]),
+    ]
+    for item in cases {
+        let shapes = semantic.turtle.parse("$prefix ${item.0} .", "")?
+        let report = validate(data, shapes)?
+        assert report.violations.len() == item.2.len()
+        for i in 0..item.2.len() {
+            let violation = report.violations[i]
+            assert violation.component == "${SH}${item.1}ConstraintComponent"
+            assert violation.value == .Some(data[item.2[i]].object.clone())
+        }
+    }
+}
+
 test "SHACL node reports the outer violation while nested property reports the child violation" {
     let data = semantic.turtle.parse("""
         <urn:person> <urn:address> <urn:good>, <urn:bad> .
@@ -132,6 +160,9 @@ test "SHACL or rejects malformed lists and recursive references before validatio
         ("<urn:s> sh:or _:broken . _:broken rdf:first <urn:a> .", "acyclic RDF list"),
         ("<urn:s> sh:or ( <urn:empty> <urn:s> ) .", "recursive shape"),
         ("<urn:s> sh:property [ sh:path <urn:p> ; sh:or ( <urn:s> ) ] .", "recursive shape"),
+        ("<urn:s> sh:xone ( <urn:empty> [ sh:not <urn:s> ] ) .", "recursive shape"),
+        ("<urn:s> sh:and <urn:broken> .", "acyclic RDF list"),
+        ("<urn:s> sh:not 42 .", "requires an RDF resource"),
     ]
     for item in cases {
         let shapes = semantic.turtle.parse("$prefix\n${item.0}", "")?
