@@ -25,7 +25,7 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
             """)?
         std.sys.write_text("unsupported-shapes.ttl", """
             @prefix sh: <http://www.w3.org/ns/shacl#> .
-            <urn:shape> sh:targetNode <urn:ex:a> ; sh:closed true .
+            <urn:shape> sh:targetNode <urn:ex:a> ; sh:sparql <urn:constraint> .
             """)?
         std.sys.write_text("schema.ttl", """
             @prefix ex: <urn:schema:> .
@@ -149,7 +149,7 @@ test "SHACL validation distinguishes conformance, violations and failures" {
     let unsupported = semantic_command(["validate", "people.ttl", "--shapes", "unsupported-shapes.ttl"], "", false)?
     assert unsupported.status == 2
     assert unsupported.out.is_empty()
-    assert unsupported.err.contains("unsupported SHACL feature sh:closed")
+    assert unsupported.err.contains("unsupported SHACL feature sh:sparql")
     let named = semantic_command(["validate", "graphs.trig", "--shapes", "shapes.ttl"], "", false)?
     assert named.status == 2
     assert named.err.contains("named graphs")

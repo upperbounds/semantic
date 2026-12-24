@@ -65,6 +65,11 @@ Use `sh:minInclusive`, `sh:minExclusive`, `sh:maxInclusive`, and
 fails the comparison. `sh:equals` and `sh:disjoint` instead compare sets
 of exact RDF terms.
 
+Use `sh:closed true` to reject predicates that are not listed as direct
+IRI paths on the shape's `sh:property` shapes. Add `sh:ignoredProperties`
+for exceptions such as `( rdf:type )`. The validation result identifies
+the unexpected predicate as its path.
+
 Reports carry the shape's severity and copy its custom messages, including
 language tags, into Turtle. A warning or info result still counts as
 nonconforming. `sh:deactivated true` disables validation by that shape,
