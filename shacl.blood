@@ -89,13 +89,21 @@ priv enum Kind {
     IriOrLiteral,
 }
 
+@derive(Copy)
+priv enum Logical {
+    And,
+    Or,
+    Not,
+    Xone,
+}
+
 priv enum Constraint {
     MinCount(u64),
     MaxCount(u64),
     NodeKind(Kind),
     Class(semantic.rdf.Node),
     Datatype(str),
-    Or(Vec<semantic.rdf.Node>),
+    Logical { operator: Logical, branches: Vec<semantic.rdf.Node> },
     Node(semantic.rdf.Node),
 }
 
@@ -201,12 +209,12 @@ priv fn read_list(shapes: Graph, id: semantic.rdf.Node, head: semantic.rdf.Objec
     fail shape_error(id, "$label requires a well-formed, acyclic RDF list")
 }
 
-priv fn alternatives(shapes: Graph, id: semantic.rdf.Node, head: semantic.rdf.Object)
+priv fn logical_members(shapes: Graph, id: semantic.rdf.Node, head: semantic.rdf.Object, name: str)
  -> Vec<semantic.rdf.Node> fails { Error } {
-    let list = read_list(shapes, id, head, "sh:or")?
+    let list = read_list(shapes, id, head, "sh:$name")?
     let members: Vec<semantic.rdf.Node> = []
     for item in list.members {
-        let .Resource(member) = item else { fail shape_error(id, "sh:or list members must be shape IRIs or blank nodes") }
+        let .Resource(member) = item else { fail shape_error(id, "sh:$name list members must be shape IRIs or blank nodes") }
         members.push(member.clone())
     }
     move members
@@ -324,7 +332,19 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 let .Resource(.Iri(iri)) = value else { fail shape_error(id, "sh:datatype requires an IRI") }
                 shape.constraints.push(.Datatype(iri.clone()))
             },
-            "or" => shape.constraints.push(.Or(alternatives(graph, id, value)?)),
+            "and" | "or" | "xone" => {
+                let operator: Logical = match name {
+                    "and" => .And,
+                    "or" => .Or,
+                    _ => .Xone,
+                }
+                let branches = logical_members(graph, id, value, name)?
+                shape.constraints.push(.Logical { operator, branches: move branches })
+            },
+            "not" => {
+                let .Resource(child) = value else { fail shape_error(id, "sh:not requires an RDF resource") }
+                shape.constraints.push(.Logical { operator: .Not, branches: [child.clone()] })
+            },
             _ => fail shape_error(id, "unsupported SHACL feature sh:$name"),
         }
     }
@@ -434,6 +454,38 @@ priv fn conforms(validation: Validation, mut checked: Map<CheckKey, bool>, id: s
     result
 }
 
+priv fn matches_logic(validation: Validation, mut checked: Map<CheckKey, bool>, operator: Logical,
+ branches: Vec<semantic.rdf.Node>, value: semantic.rdf.Object) -> bool {
+    match operator {
+        .And => for branch in branches {
+            if !conforms(validation, mut checked, branch, value) { break false }
+        } else { true },
+        .Or => for branch in branches {
+            if conforms(validation, mut checked, branch, value) { break true }
+        } else { false },
+        .Not => !conforms(validation, mut checked, branches[0], value),
+        .Xone => {
+            let matched = false
+            for branch in branches {
+                if conforms(validation, mut checked, branch, value) {
+                    if matched { return false }
+                    matched = true
+                }
+            }
+            matched
+        },
+    }
+}
+
+priv fn logical_diagnostic(operator: Logical) -> (str, str) {
+    match operator {
+        .And => ("And", "value does not conform to every shape in sh:and"),
+        .Or => ("Or", "value does not conform to any shape in sh:or"),
+        .Not => ("Not", "value conforms to the shape prohibited by sh:not"),
+        .Xone => ("Xone", "value does not conform to exactly one shape in sh:xone"),
+    }
+}
+
 priv fn check(mut report: Report, validation: Validation, mut checked: Map<CheckKey, bool>,
  shape: Shape, focus: semantic.rdf.Object, emit_results: bool) -> bool {
     let found = path_values(validation, focus, shape.path)
@@ -479,15 +531,12 @@ priv fn check(mut report: Report, validation: Validation, mut checked: Map<Check
                     }
                 }
             },
-            .Or(branches) => {
+            .Logical { operator, branches } => {
                 for item in found.items_view() {
-                    let matched = for branch in branches {
-                        if conforms(validation, mut checked, branch, item) { break true }
-                    } else { false }
-                    if !matched {
+                    if !matches_logic(validation, mut checked, operator, branches, item) {
                         if !emit_results { return false }
-                        violation(mut report, shape, focus, .Some(item.clone()), "Or",
-                            "value does not conform to any shape in sh:or")
+                        let (component, message) = logical_diagnostic(operator)
+                        violation(mut report, shape, focus, .Some(item.clone()), component, message)
                     }
                 }
             },
@@ -521,7 +570,7 @@ priv fn dependencies(shape: Shape) -> Vec<semantic.rdf.Node> {
     let ids: Vec<semantic.rdf.Node> = []
     for property in shape.properties.items_view() { ids.push(property.clone()) }
     for constraint in shape.constraints {
-        if constraint is .Or(branches) {
+        if constraint is .Logical { branches, .. } {
             for branch in branches { ids.push(branch.clone()) }
         } else if constraint is .Node(child) {
             ids.push(child.clone())

@@ -18,15 +18,18 @@ checking the shapes. An optional `--schema FILE` supplies the RDF schema.
 
 This preview supports node and class targets (including implicit class targets),
 property shapes with predicate, inverse, and sequence paths, and `sh:minCount`, `sh:maxCount`, `sh:nodeKind`,
-`sh:class`, `sh:datatype`, `sh:node`, and `sh:or`. Class checks follow `rdfs:subClassOf` in the
-data graph. Datatype checks require an exact datatype IRI match, including
+`sh:class`, `sh:datatype`, `sh:node`, and the SHACL Core logical constraints.
+Class checks follow `rdfs:subClassOf` in the data graph. Datatype checks
+require an exact datatype IRI match, including
 `rdf:langString` for language-tagged literals. They also check lexical forms
 for integers (including bounded integer types), decimals, floats, doubles,
 booleans, and the date, time, and dateTime types supported by the SPARQL
 engine. Other datatype IRIs are matched without lexical interpretation.
-With `sh:or`, each value must conform to at least one alternative shape.
-Only the outer `sh:or` violation is reported when none match. For example,
-a property can accept either a plain string or a language-tagged string:
+For each value, `sh:and` requires all listed shapes, `sh:or` requires at
+least one, and `sh:xone` requires exactly one. `sh:not` rejects values that
+conform to its referenced shape. Reports identify the outer logical
+constraint, not the individual alternatives. For example, a property
+can accept either a plain string or a language-tagged string:
 
 ```turtle
 sh:or ( [ sh:datatype xsd:string ] [ sh:datatype rdf:langString ] )

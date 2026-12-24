@@ -13,19 +13,26 @@ SUITE_REVISION = "81ce3541fe862689146945a6b65abb50f60f2b00"
 SUITE_DIRECTORY = "data-shapes-test-suite/tests"
 PROJECT = Path(__file__).resolve().parent.parent
 CASES = (
+    "core/node/and-001.ttl",
+    "core/node/and-002.ttl",
     "core/node/datatype-001.ttl",
     "core/node/datatype-002.ttl",
     "core/node/node-001.ttl",
+    "core/node/not-001.ttl",
+    "core/node/not-002.ttl",
     "core/node/or-001.ttl",
+    "core/node/xone-001.ttl",
     "core/path/path-inverse-001.ttl",
     "core/path/path-sequence-001.ttl",
     "core/path/path-sequence-002.ttl",
     "core/path/path-sequence-duplicate-001.ttl",
+    "core/property/and-001.ttl",
     "core/property/datatype-001.ttl",
     "core/property/datatype-002.ttl",
     "core/property/datatype-003.ttl",
     "core/property/node-001.ttl",
     "core/property/node-002.ttl",
+    "core/property/not-001.ttl",
     "core/property/or-001.ttl",
 )
 
