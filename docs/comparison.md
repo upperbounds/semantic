@@ -1,10 +1,10 @@
 # Comparison with Oxigraph and Apache Jena
 
-How `semantic` compares with two established open source RDF tools in speed, memory, and features. Measured on 2026-12-24 with `semantic` at commit `02068e2` (after 0.3.0), Oxigraph 0.5.14, and Jena 6.4.0 on Java 21.0.13. The machine was an Apple M4 Pro with 24 GB of memory running macOS 27.3.
+How `semantic` compares with two established open source RDF tools in speed, memory, and features. Measured on 2026-12-24 with `semantic` at commit `417e2b5` (after 0.3.0), Oxigraph 0.5.14, and Jena 6.4.0 on Java 21.0.13. The machine was an Apple M4 Pro with 24 GB of memory running macOS 27.3.
 
 - **`semantic` is the fastest of the three for one-off commands on files**, on every query here.
 - **As a server it is as fast or faster on lookups, joins, and paths.** Oxigraph is faster at grouping.
-- **Memory is its weak point.** On the largest data here, its server uses about six times as much as Oxigraph's, which keeps data on disk.
+- **Memory is its weak point.** On the largest data here, its server uses about 4 times as much as Oxigraph's, which keeps data on disk.
 - **The others have more features**, including RDF/XML, updates, and storage on disk.
 
 ## One-off commands
@@ -13,37 +13,37 @@ Median time in milliseconds for three runs, including startup and loading:
 
 | 431,249 triples | semantic | Oxigraph | Jena |
 | --- | ---: | ---: | ---: |
-| Convert to N-Triples | 139 | 842 | 774 |
-| Look up one subject | 155 | 747 | 1,293 |
-| Selective join | 170 | 799 | 1,463 |
-| Property path | 241 | 1,185 | failed |
-| Grouped sort | 208 | 810 | 1,804 |
+| Convert to N-Triples | 133 | 866 | 809 |
+| Look up one subject | 126 | 744 | 1,292 |
+| Selective join | 133 | 797 | 1,351 |
+| Property path | 149 | 1,201 | failed |
+| Grouped sort | 182 | 807 | 1,788 |
 
 | 43,124 triples | semantic | Oxigraph | Jena |
 | --- | ---: | ---: | ---: |
-| Convert to N-Triples | 16 | 93 | 417 |
-| Look up one subject | 16 | 80 | 510 |
-| Selective join | 18 | 85 | 525 |
-| Property path | 23 | 119 | 561 |
-| Grouped sort | 22 | 86 | 650 |
+| Convert to N-Triples | 15 | 90 | 413 |
+| Look up one subject | 14 | 80 | 507 |
+| Selective join | 14 | 85 | 525 |
+| Property path | 16 | 121 | 574 |
+| Grouped sort | 19 | 86 | 645 |
 
 | Schema.org 30.1 vocabulary | semantic | Oxigraph | Jena |
 | --- | ---: | ---: | ---: |
-| Superclasses of one class | 18 | 53 | 479 |
-| Count properties by domain | 17 | 54 | 532 |
-| Labels of all subclasses | 18 | 54 | 463 |
+| Superclasses of one class | 14 | 50 | 449 |
+| Count properties by domain | 14 | 51 | 494 |
+| Labels of all subclasses | 13 | 51 | 450 |
 
-Oxigraph's command line can only query a database on disk, so its query times include loading one (738 ms at the largest size). Once loaded, its queries took 9 to 447 ms at that size, so it wins most repeated one-off queries over the same large file.
+Oxigraph's command line can only query a database on disk, so its query times include loading one (736 ms at the largest size). Once loaded, its queries took 9 to 465 ms at that size, so it wins most repeated one-off queries over the same large file.
 
 Peak memory in MiB:
 
 | 431,249 triples | semantic | Oxigraph | Jena |
 | --- | ---: | ---: | ---: |
-| Convert to N-Triples | 174 | 11 | 343 |
-| Look up one subject | 261 | 358 | 867 |
-| Selective join | 273 | 358 | 918 |
-| Property path | 382 | 358 | failed |
-| Grouped sort | 318 | 358 | 873 |
+| Convert to N-Triples | 174 | 11 | 342 |
+| Look up one subject | 107 | 356 | 842 |
+| Selective join | 116 | 356 | 876 |
+| Property path | 175 | 356 | failed |
+| Grouped sort | 179 | 356 | 1,137 |
 
 Oxigraph converts as it reads, so it needs almost no memory for that. `semantic` loads the whole file first.
 
@@ -53,21 +53,21 @@ Median time in milliseconds for repeated queries after a warmup, including HTTP:
 
 | 431,249 triples | semantic | Oxigraph | Jena |
 | --- | ---: | ---: | ---: |
-| Load and start | 174 | 773 | 1,761 |
+| Load and start | 133 | 753 | 1,656 |
 | Look up one subject | 0.1 | 0.1 | 0.5 |
-| Selective join | 7.1 | 37 | 33 |
-| Property path | 42 | 321 | failed |
-| Grouped sort | 64 | 50 | 171 |
-| Memory after the queries (MiB) | 398 | 62 | 974 |
+| Selective join | 4.5 | 37 | 33 |
+| Property path | 25 | 303 | failed |
+| Grouped sort | 56 | 49 | 167 |
+| Memory after the queries (MiB) | 264 | 62 | 941 |
 
 | 43,124 triples | semantic | Oxigraph | Jena |
 | --- | ---: | ---: | ---: |
-| Load and start | 28 | 93 | 914 |
-| Look up one subject | 0.2 | 0.2 | 0.6 |
-| Selective join | 0.6 | 3.5 | 3.7 |
-| Property path | 2.6 | 27 | 17 |
-| Grouped sort | 5.8 | 4.5 | 9.2 |
-| Memory after the queries (MiB) | 58 | 25 | 581 |
+| Load and start | 22 | 90 | 871 |
+| Look up one subject | 0.1 | 0.1 | 0.6 |
+| Selective join | 0.5 | 3.5 | 3.6 |
+| Property path | 1.9 | 27 | 16 |
+| Grouped sort | 5.3 | 4.3 | 9.3 |
+| Memory after the queries (MiB) | 30 | 25 | 597 |
 
 ## Reading these results
 

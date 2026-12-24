@@ -88,30 +88,30 @@ blood build semantic_server.main -o semantic-serve
 python3 tests/sparql_benchmark.py --server-binary ./semantic-serve
 ```
 
-### Baseline before the index changes
+### Index memory
 
-Taken before the index memory work in [#33](https://github.com/upperbounds/semantic/issues/33). Engine source `08d649f` (version 0.3.0), built with `blood build` on an Apple M4 Pro with 24 GB of memory running macOS 27.3 (Blood 0.0.22, Python 3.15.3). Each measurement used one warmup and five timed runs:
+The query index stores each distinct term once and refers to it by a 4-byte ID. This table compares version 0.3.0 (engine source `08d649f`) with the first version of that index (`417e2b5`, which also stops early for `LIMIT` and `ASK`). Both were built with `blood build` on an Apple M4 Pro with 24 GB of memory running macOS 27.3 (Blood 0.0.22, Python 3.15.3). Each measurement used one warmup and five timed runs:
 
 ```sh
 python3 tests/sparql_benchmark.py --server-binary ./semantic-serve --sizes 10000 100000 --repeats 5
 ```
 
-| Triples | Workload | Median time (ms) | Max peak RSS (MiB) |
-| ---: | --- | ---: | ---: |
-| 43,124 | Selective join | 17.60 | 32.9 |
-| 43,124 | Property path | 22.17 | 42.6 |
-| 43,124 | Grouped sort | 21.28 | 36.2 |
-| 43,124 | Parse only | 11.54 | 12.5 |
-| 43,124 | Subject lookup | 16.69 | 30.0 |
-| 43,124 | RDFS query | 32.13 | 64.9 |
-| 431,249 | Selective join | 164.74 | 273.2 |
-| 431,249 | Property path | 240.91 | 381.1 |
-| 431,249 | Grouped sort | 208.84 | 320.6 |
-| 431,249 | Parse only | 98.25 | 84.5 |
-| 431,249 | Subject lookup | 152.86 | 260.9 |
-| 431,249 | RDFS query | 352.20 | 615.9 |
+| Triples | Workload | Time before (ms) | Time after (ms) | Peak RSS before (MiB) | Peak RSS after (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 43,124 | Selective join | 17.60 | 14.11 | 32.9 | 16.0 |
+| 43,124 | Property path | 22.17 | 15.18 | 42.6 | 21.2 |
+| 43,124 | Grouped sort | 21.28 | 17.93 | 36.2 | 22.2 |
+| 43,124 | Parse only | 11.54 | 10.56 | 12.5 | 12.6 |
+| 43,124 | Subject lookup | 16.69 | 13.50 | 30.0 | 15.2 |
+| 43,124 | RDFS query | 32.13 | 26.70 | 64.9 | 41.1 |
+| 431,249 | Selective join | 164.74 | 127.40 | 273.2 | 116.0 |
+| 431,249 | Property path | 240.91 | 147.38 | 381.1 | 175.2 |
+| 431,249 | Grouped sort | 208.84 | 176.92 | 320.6 | 178.3 |
+| 431,249 | Parse only | 98.25 | 90.59 | 84.5 | 84.5 |
+| 431,249 | Subject lookup | 152.86 | 121.93 | 260.9 | 107.2 |
+| 431,249 | RDFS query | 352.20 | 282.62 | 615.9 | 437.7 |
 
-The `semantic` executable was 2,273,226 bytes and `semantic-serve` was 2,806,775 bytes.
+The `semantic` executable grew from 2,273,226 to 2,289,785 bytes, and `semantic-serve` from 2,806,775 to 2,806,806.
 
 ### Initial baseline
 
