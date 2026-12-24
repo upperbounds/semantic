@@ -60,12 +60,12 @@ order: Vec<SortKey>, trailing_values: Option<Values>, grouped: bool) fails { sem
 }
 
 priv fn apply_assignments(mut rows: Vec<Solution>, assignments: Vec<Assignment>,
-index: DatasetIndex, active: GraphIndex) needs { std.sys.Random } {
+index: DatasetIndex, active: GraphIndex) needs { std.sys.Clock, std.sys.Random } {
     if assignments.is_empty() { return }
     for row in mut rows {
         for assignment in assignments {
             let value = evaluate_expression(assignment.expression, row, index, active)
-            row.bindings[assignment.target] = move value
+            if reserve_value(index.budget, value) { row.bindings[assignment.target] = move value }
         }
     }
 }

@@ -79,9 +79,13 @@ priv fn instantiate(slots: [semantic.matching.Slot; 3], bindings: Vec<Option<sem
     .Some(semantic.rdf.Triple { subject: subject.clone(), predicate: predicate.clone(), object: object.clone() })
 }
 
+priv fn triple_bytes(triple: semantic.rdf.Triple) -> u64 {
+    row_bytes([.Some(.Resource(triple.subject.clone())), .Some(triple.object.clone())]) + triple.predicate.len()
+}
+
 // Instantiates the CONSTRUCT template over the query solutions.
 priv fn construct(query: Query, index: DatasetIndex, reserved: Set<str>) -> Vec<semantic.rdf.Triple>
-needs { std.sys.Random } {
+needs { std.sys.Clock, std.sys.Random } {
     let .Some(template) = query.template else { return [] }
     if query.modifiers.limit == 0 || template.triples.is_empty() { return [] }
     let rows = query_rows(query, index, index.default_graph)
@@ -95,13 +99,15 @@ needs { std.sys.Random } {
     let seen: Set<semantic.rdf.Triple> = Set.new()
     let triples: Vec<semantic.rdf.Triple> = []
     for i in start..end {
-        let index = if order.is_empty() { i } else { sorted[i] }
-        let bindings = rows[index].bindings.clone()
+        let row = if order.is_empty() { i } else { sorted[i] }
+        let bindings = rows[row].bindings.clone()
         for slot in template.blanks {
             bindings[slot] = .Some(fresh_template_blank(mut next_blank, reserved))
         }
         for pattern in template.triples {
+            if exhausted(index.budget) { return move triples }
             if instantiate(pattern, bindings) is .Some(triple) && seen.insert(triple.clone()) {
+                if !reserve(index.budget, triple_bytes(triple)) { return move triples }
                 triples.push(move triple)
             }
         }

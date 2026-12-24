@@ -36,6 +36,7 @@ priv struct DatasetIndex {
     named_graphs: view Map<semantic.rdf.Node, GraphIndex>,
     now: semantic.rdf.Object,
     blank_nodes: BlankNodes,
+    budget: Budget,
 }
 
 // Scope belongs to an occurrence of a solution, even when bindings are identical.
@@ -47,6 +48,24 @@ priv struct Solution {
 priv fn solution(dataset: DatasetIndex, move bindings: Vec<Option<semantic.rdf.Object>>) -> Solution {
     let scope = if dataset.blank_nodes.prefix.is_empty() { 0 } else { next_blank_id(dataset.blank_nodes) }
     Solution { bindings: move bindings, scope }
+}
+
+// Adds a row unless the memory budget is spent.
+priv fn push_solution(mut rows: Vec<Solution>, dataset: DatasetIndex, bindings: Vec<Option<semantic.rdf.Object>>) {
+    if reserve(dataset.budget, row_bytes(bindings)) { rows.push(solution(dataset, bindings.clone())) }
+}
+
+// Bindings own their text, so long literals count in every row that repeats them.
+priv fn row_bytes(bindings: Vec<Option<semantic.rdf.Object>>) -> u64 {
+    let bytes: u64 = 48
+    for binding in bindings {
+        bytes += 56 + match binding {
+            .Some(.Resource(.Iri(text))) | .Some(.Resource(.Blank(text))) => text.len(),
+            .Some(.Value(literal)) => literal.lexical.len(),
+            .None => 0,
+        }
+    }
+    bytes
 }
 
 priv struct Solutions {
@@ -103,7 +122,7 @@ priv fn index_for(query: Query, dataset: semantic.rdf.Dataset) -> Index {
     build_index(dataset, endpoints, query.has_bnode || template_blanks)
 }
 
-priv fn begin(query: Query, index: Index) -> DatasetIndex from { index } needs { std.sys.Clock } {
+priv fn begin(query: Query, index: Index, limits: Limits) -> DatasetIndex from { index } needs { std.sys.Clock } {
     // Every group and subquery evaluates against this one wall-clock reading.
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     DatasetIndex {
@@ -113,12 +132,14 @@ priv fn begin(query: Query, index: Index) -> DatasetIndex from { index } needs {
             prefix: if query.has_bnode { index.blank_prefix.clone() } else { "" },
             next: std.cell.Cell.new(0u64),
         },
+        budget: start_budget(limits),
     }
 }
 
-priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<semantic.rdf.Object>>) {
+priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<semantic.rdf.Object>>, budget: Budget) {
     let row: Vec<Option<semantic.rdf.Object>> = []
     for column in query.columns { row.push(bindings[column.slot].clone()) }
+    if !reserve(budget, row_bytes(row)) { return }
     if query.distinct && !solutions.seen.insert(row.clone()) { return }
     if solutions.offset > 0 {
         solutions.offset -= 1
@@ -128,9 +149,9 @@ priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<sem
 }
 
 priv fn match_basic(mut rows: Vec<Solution>, dataset: DatasetIndex, index: GraphIndex, steps: Vec<Step>,
-mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) {
+mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.sys.Clock } {
     if at == end {
-        rows.push(solution(dataset, bindings.clone()))
+        push_solution(mut rows, dataset, bindings)
         return
     }
     let .Triple(slots) = steps[at] else { return }
@@ -159,6 +180,7 @@ mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) {
     // Every bucket is in graph order, so probing a narrower bucket preserves row order.
     let added: Vec<u64> = []
     for i in 0..count {
+        if exhausted(dataset.budget) { return }
         let triple = if candidates is .Some(indices) { indices[i] } else { i }
         if semantic.matching.triple(slots, index.triples[triple], mut bindings, mut added) {
             match_basic(mut rows, dataset, index, steps, mut bindings, at + 1, end)
@@ -198,12 +220,14 @@ seed: Vec<Option<semantic.rdf.Object>>) -> bool {
 
 priv fn join(left: Vec<Solution>, right: Vec<Solution>,
  conditions: Vec<Expression>, optional: bool, dataset: DatasetIndex, active: GraphIndex)
- -> Vec<Solution> needs { std.sys.Random } {
+ -> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
     let rows: Vec<Solution> = []
     for a in left {
         let matched = false
         for b in right {
+            if exhausted(dataset.budget) { return move rows }
             if merge(a.bindings, b.bindings) is .Some(bindings) {
+                if !reserve(dataset.budget, row_bytes(bindings)) { return move rows }
                 let joined = solution(dataset, move bindings)
                 if passes(conditions, joined, dataset, active) {
                     rows.push(move joined)
@@ -217,7 +241,7 @@ priv fn join(left: Vec<Solution>, right: Vec<Solution>,
 }
 
 priv fn named_rows(dataset: DatasetIndex, name: semantic.matching.Slot, group: Group, empty: Vec<Option<semantic.rdf.Object>>)
--> Vec<Solution> needs { std.sys.Random } {
+-> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
     if name is .Constant(.Resource(node)) {
         let .Some(index) = dataset.named_graphs.get_view(node) else { return [] }
         return evaluate_group(dataset, index, group, empty, true)
@@ -230,7 +254,7 @@ priv fn named_rows(dataset: DatasetIndex, name: semantic.matching.Slot, group: G
             for row in solutions {
                 let bindings = row.bindings.clone()
                 if semantic.matching.bind(name, .Resource(node.clone()), mut bindings, mut added) {
-                    rows.push(solution(dataset, move bindings))
+                    push_solution(mut rows, dataset, bindings)
                 }
                 added.clear()
             }
@@ -240,7 +264,7 @@ priv fn named_rows(dataset: DatasetIndex, name: semantic.matching.Slot, group: G
 }
 
 priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, empty: Vec<Option<semantic.rdf.Object>>,
- apply_filters: bool) -> Vec<Solution> needs { std.sys.Random } {
+ apply_filters: bool) -> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
     let rows: Vec<Solution> = [solution(dataset, empty.clone())]
     let at: u64 = 0
     while at < group.steps.len() && !rows.is_empty() {
@@ -269,7 +293,7 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
                     let bindings: Vec<Option<semantic.rdf.Object>> = []
                     for i in 0..empty.len() { bindings.push(.None) }
                     for i in 0..targets.len() { bindings[targets[i]] = result[i].clone() }
-                    right.push(solution(dataset, move bindings))
+                    push_solution(mut right, dataset, bindings)
                 }
                 rows = join(rows, right, [], false, dataset, active)
             },
@@ -286,7 +310,7 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
                 for row in mut rows {
                     if row.bindings[target].is_none() {
                         let value = evaluate_expression(expression, row, dataset, active)
-                        row.bindings[target] = move value
+                        if reserve_value(dataset.budget, value) { row.bindings[target] = move value }
                     }
                 }
             },
@@ -300,7 +324,7 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
             },
             .Minus(nested) => {
                 let right = evaluate_group(dataset, active, nested, empty, true)
-                rows.retain { row => !(right.any { other => minus_match(row.bindings, other.bindings, empty) }) }
+                rows.retain { row => !(right.any { other => exhausted(dataset.budget) || minus_match(row.bindings, other.bindings, empty) }) }
             },
         }
         at += 1
@@ -311,7 +335,7 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
     move rows
 }
 
-priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec<Solution> needs { std.sys.Random } {
+priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
     let empty: Vec<Option<semantic.rdf.Object>> = []
     for i in 0..query.slots { empty.push(.None) }
     let rows = evaluate_group(index, active, query.group, empty, true)
@@ -326,13 +350,13 @@ priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec
     move rows
 }
 
-priv fn ask(query: Query, index: DatasetIndex) -> bool needs { std.sys.Random } {
+priv fn ask(query: Query, index: DatasetIndex) -> bool needs { std.sys.Clock, std.sys.Random } {
     if query.modifiers.limit == 0 { return false }
     query_rows(query, index, index.default_graph).len() > query.modifiers.offset
 }
 
 priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex)
--> Vec<Vec<Option<semantic.rdf.Object>>> needs { std.sys.Random } {
+-> Vec<Vec<Option<semantic.rdf.Object>>> needs { std.sys.Clock, std.sys.Random } {
     if query.modifiers.limit == 0 { return [] }
     let solutions = Solutions { rows: [], seen: Set.new(), offset: query.modifiers.offset }
     let rows = query_rows(query, index, active)
@@ -340,13 +364,14 @@ priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex)
     let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index, active) }
     for i in 0..rows.len() {
         let row = if order.is_empty() { i } else { sorted[i] }
-        project(mut solutions, query, rows[row].bindings)
+        if exhausted(index.budget) { break }
+        project(mut solutions, query, rows[row].bindings, index.budget)
         if solutions.rows.len() == query.modifiers.limit { break }
     }
     move solutions.rows
 }
 
-priv fn select(query: Query, index: DatasetIndex) -> Result needs { std.sys.Random } {
+priv fn select(query: Query, index: DatasetIndex) -> Result needs { std.sys.Clock, std.sys.Random } {
     let columns: Vec<str> = []
     for column in query.columns { columns.push(column.name.clone()) }
     Result { columns: move columns, rows: select_rows(query, index, index.default_graph) }
