@@ -1,5 +1,28 @@
 namespace semantic.shacl
 
+test "SHACL qualified counts exclude overlapping siblings but not duplicate qualifiers" {
+    let data = semantic.turtle.parse("""
+        <urn:s> <urn:p> <urn:dual>, <urn:bill> .
+        <urn:dual> a <urn:Bill>, <urn:Ship> .
+        <urn:bill> a <urn:Bill> .
+        """, "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:schema> sh:targetNode <urn:s> ; sh:property <urn:billing-1>, <urn:billing-2>, <urn:shipping> .
+        <urn:billing-1> sh:path <urn:p> ; sh:qualifiedValueShape <urn:Bills> ;
+            sh:qualifiedValueShapesDisjoint true ; sh:qualifiedMinCount 1 .
+        <urn:billing-2> sh:path <urn:p> ; sh:qualifiedValueShape <urn:Bills> ; sh:qualifiedMinCount 2 .
+        <urn:shipping> sh:path <urn:p> ; sh:qualifiedValueShape [ sh:class <urn:Ship> ] ;
+            sh:qualifiedValueShapesDisjoint true ; sh:qualifiedMinCount 1 .
+        <urn:Bills> sh:class <urn:Bill> .
+        """, "")?
+    let report = validate(data, shapes)?
+    assert report.violations.len() == 1
+    assert report.violations[0].shape == .Iri("urn:shipping")
+    assert report.violations[0].component == "${SH}QualifiedMinCountConstraintComponent"
+    assert report.violations[0].value.is_none()
+}
+
 test "SHACL closed property shapes report unexpected edges on value nodes, once per RDF triple" {
     let data = semantic.turtle.parse("""
         <urn:person> <urn:address> <urn:a> .

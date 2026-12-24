@@ -45,6 +45,7 @@ CASES = (
     "core/node/or-001.ttl",
     "core/node/pattern-001.ttl",
     "core/node/pattern-002.ttl",
+    "core/node/qualified-001.ttl",
     "core/node/xone-001.ttl",
     "core/path/path-alternative-001.ttl",
     "core/path/path-inverse-001.ttl",
@@ -52,6 +53,8 @@ CASES = (
     "core/path/path-sequence-001.ttl",
     "core/path/path-sequence-002.ttl",
     "core/path/path-sequence-duplicate-001.ttl",
+    "core/path/path-strange-001.ttl",
+    "core/path/path-strange-002.ttl",
     "core/path/path-zeroOrMore-001.ttl",
     "core/path/path-zeroOrOne-001.ttl",
     "core/property/and-001.ttl",
@@ -78,6 +81,9 @@ CASES = (
     "core/property/or-001.ttl",
     "core/property/pattern-001.ttl",
     "core/property/pattern-002.ttl",
+    "core/property/qualifiedMinCountDisjoint-001.ttl",
+    "core/property/qualifiedValueShape-001.ttl",
+    "core/property/qualifiedValueShapesDisjoint-001.ttl",
     "core/property/uniqueLang-001.ttl",
     "core/property/uniqueLang-002.ttl",
     "core/targets/targetObjectsOf-001.ttl",
@@ -119,6 +125,10 @@ SELECT ?data ?shapes WHERE {
     ?test a sht:Validate ; mf:action [ sht:dataGraph ?data ; sht:shapesGraph ?shapes ] .
 }
 """
+INCLUDES = """
+PREFIX mf: <http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#>
+SELECT ?file WHERE { [] a mf:Manifest ; mf:include ?file }
+"""
 
 
 def query(binary, source, text):
@@ -127,19 +137,43 @@ def query(binary, source, text):
     return result.stdout
 
 
-def check_case(binary, fixture, workspace):
-    inputs = command(binary, "query", fixture, "--format", "json", "-e", GRAPHS)
+def select(binary, source, text):
+    inputs = command(binary, "query", source, "--format", "json", "-e", text)
     inputs.check_returncode()
-    bindings = json.loads(inputs.stdout)["results"]["bindings"]
+    return json.loads(inputs.stdout)["results"]["bindings"]
+
+
+def local_path(binding, directory):
+    uri = urlsplit(binding["value"])
+    path = Path(unquote(uri.path)).resolve()
+    if uri.scheme != "file" or uri.netloc or not path.is_relative_to(directory.resolve()):
+        raise ValueError(f"expected a local fixture path under {directory}")
+    return path
+
+
+def all_core_cases(binary, core):
+    pending = [core / "manifest.ttl"]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        includes = select(binary, current, INCLUDES)
+        if includes:
+            pending.extend(local_path(row["file"], core) for row in includes)
+        else:
+            yield current
+
+
+def check_case(binary, fixture, workspace):
+    bindings = select(binary, fixture, GRAPHS)
     if len(bindings) != 1:
         raise ValueError("expected one validation action")
     source = workspace / "input.ttl"
     graphs = {}
     for name in ("data", "shapes"):
-        uri = urlsplit(bindings[0][name]["value"])
-        path = Path(unquote(uri.path)).resolve()
-        if uri.scheme != "file" or uri.netloc or not path.is_relative_to(fixture.parent.resolve()):
-            raise ValueError(f"expected a local {name} graph next to the fixture")
+        path = local_path(bindings[0][name], fixture.parent)
         graphs[name] = source if path == fixture.resolve() else path
     if source in graphs.values():
         # Some fixtures embed the expected report alongside the input graph.
@@ -169,6 +203,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=PROJECT / "semantic", help="built semantic executable")
     parser.add_argument("--suite", type=Path, help=f"local W3C checkout at {SUITE_REVISION}; otherwise fetch it")
+    parser.add_argument("--all-core", action="store_true", help="run every fixture listed in the SHACL Core manifest")
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file():
@@ -177,17 +212,18 @@ def main():
     try:
         with TemporaryDirectory(prefix="semantic-shacl-") as temp:
             workspace = Path(temp)
-            suite = checkout(args.suite, workspace, SUITE_URL, SUITE_REVISION, SUITE_DIRECTORY)
-            for case in CASES:
+            suite = checkout(args.suite, workspace, SUITE_URL, SUITE_REVISION, SUITE_DIRECTORY).resolve()
+            cases = sorted(all_core_cases(binary, suite / "core")) if args.all_core else [suite / case for case in CASES]
+            for case in cases:
                 try:
-                    check_case(binary, suite / case, workspace)
-                except (ValueError, subprocess.CalledProcessError) as error:
+                    check_case(binary, case, workspace)
+                except (ValueError, subprocess.SubprocessError) as error:
                     failures += 1
                     detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
-                    print(f"{case}: {detail or error}")
+                    print(f"{case.relative_to(suite)}: {detail or error}")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"SHACL conformance: {error}\n")
-    print(f"W3C SHACL {SUITE_REVISION[:12]}: {len(CASES) - failures} passed, {failures} failed")
+    print(f"W3C SHACL {SUITE_REVISION[:12]}: {len(cases) - failures} passed, {failures} failed")
     return int(failures != 0)
 
 

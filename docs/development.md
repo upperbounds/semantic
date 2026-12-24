@@ -50,6 +50,9 @@ python3 tests/sparql_conformance.py --binary ./semantic
 python3 tests/shacl_conformance.py --binary ./semantic
 ```
 
+Add `--all-core` to the SHACL runner to audit every case listed in the
+pinned SHACL 1.0 Core manifest, including cases outside the CI selection.
+
 Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout at the required revision. The N3 and JSON-LD runners accept `--jobs N`. The SPARQL runner requires RDFLib 7.6 or later and accepts `--compare-rdflib` to also compare RDFLib's evaluator against the W3C results. These runners cover selected fixtures; see `tests/jsonld_cases.json` and `tests/sparql_cases.json`.
 
 ## SPARQL benchmark
