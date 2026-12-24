@@ -148,9 +148,10 @@ It follows the query part of the [SPARQL 1.1 Protocol](https://www.w3.org/TR/spa
 
 - **Read-only:** files are loaded once at startup, and updates are refused. Restart the server to load changes.
 - **Access:** only programs on the same machine can connect, unless you pass `--host`. There is no authentication or TLS, so do not expose the server to the internet.
-- **Limits:** a query that runs for 30 seconds or uses about 512 MB is stopped with status `503`. Change these with `--timeout` and `--memory`. Actual memory use can reach about twice the limit, and up to four queries run at once. Building the index for a `FROM` query does not count toward either limit.
+- **Limits:** a query that runs for 30 seconds or uses about 512 MB is stopped with status `503`. Change these with `--timeout` and `--memory`. Actual memory use can reach about twice the limit, and up to four queries run at once. Building the index for a query that uses `FROM`, `default-graph-uri`, or `named-graph-uri` does not count toward either limit.
 - **Long queries:** send these by `POST`. A `GET` request must fit in 8 KB, including its headers.
-- **Not supported:** the `default-graph-uri` and `named-graph-uri` parameters. Use `FROM` in the query.
+- **Browser tools:** websites cannot read replies unless you allow them, for example with `--allow-origin https://yasgui.org`. `--allow-origin '*'` lets every site you visit read the data.
+- **RDF/XML:** graphs are sent as Turtle to clients that ask only for RDF/XML.
 
 ## SHACL validation preview
 

@@ -24,6 +24,15 @@ priv fn dataset_sources(mut p: Parser, text: str) -> Vec<DatasetSource> fails { 
     move sources
 }
 
+/// Replaces the query's FROM clauses, as the SPARQL Protocol requires when a request names its own
+/// dataset. IRIs must be absolute.
+pub fn Query.use_dataset(mut query: Query, default_graphs: Vec<str>, named_graphs: Vec<str>) {
+    let sources: Vec<DatasetSource> = []
+    for iri in default_graphs { sources.push(DatasetSource { iri: iri.clone(), named: false }) }
+    for iri in named_graphs { sources.push(DatasetSource { iri: iri.clone(), named: true }) }
+    query.sources = move sources
+}
+
 priv fn selected_dataset(query: Query, dataset: semantic.rdf.Dataset) -> Option<semantic.rdf.Dataset> fails { MissingGraph } {
     if query.sources.is_empty() { return .None }
 
