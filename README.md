@@ -37,6 +37,8 @@ cd semantic-0.2.0-linux-x86_64
 
 The archive also contains `semantic-serve`, the [SPARQL endpoint](docs/server.md).
 
+Releases after 0.2.0 will also include executables for macOS 15 or newer on Apple silicon. Until then, build from source on a Mac.
+
 ### Build from source
 
 You need a [Blood toolchain](https://github.com/anomalyco/blood) and Clang 16 or newer. The package is tested with Blood 0.0.22. Blood is pre-alpha, so other versions may need source changes.
