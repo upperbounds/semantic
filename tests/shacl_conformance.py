@@ -16,18 +16,33 @@ CASES = (
     "core/node/datatype-001.ttl",
     "core/node/datatype-002.ttl",
     "core/node/or-001.ttl",
+    "core/path/path-inverse-001.ttl",
+    "core/path/path-sequence-001.ttl",
+    "core/path/path-sequence-002.ttl",
+    "core/path/path-sequence-duplicate-001.ttl",
     "core/property/datatype-001.ttl",
     "core/property/datatype-002.ttl",
     "core/property/datatype-003.ttl",
     "core/property/or-001.ttl",
 )
 
-PREFIX = "PREFIX sh: <http://www.w3.org/ns/shacl#>\n"
+PREFIX = """
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+"""
 REPORT = """
 CONSTRUCT { ?item ?p ?o } WHERE {
-    ?report a sh:ValidationReport ; sh:result* ?item .
-    ?item ?p ?o .
-    FILTER (?p != sh:resultMessage)
+    ?report a sh:ValidationReport .
+    {
+        ?report sh:result* ?item .
+        ?item ?p ?o .
+        FILTER (?p != sh:resultMessage)
+    } UNION {
+        ?report sh:result* / sh:resultPath ?path .
+        ?path (sh:inversePath | rdf:first | rdf:rest)* ?item .
+        ?item ?p ?o .
+        FILTER (?p IN (sh:inversePath, rdf:first, rdf:rest))
+    }
 }
 """
 INPUT = """
