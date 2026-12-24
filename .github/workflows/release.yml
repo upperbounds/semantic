@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main"
+            exit 1
+          fi
+
+      - name: Check that every version matches the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          failed=0
+          expect() {
+            if ! grep -qF -- "$2" "$1"; then
+              echo "::error file=$1::Expected $2 to match tag $GITHUB_REF_NAME"
+              failed=1
+            fi
+          }
+          expect package.blood "version: \"$version\""
+          expect server/package.blood "version: \"$version\""
+          expect main.blood "(\"semantic\", \"$version\")"
+          expect server/main.blood "(\"semantic-serve\", \"$version\")"
+          expect README.md "/download/v$version/semantic-$version-linux-x86_64.tar.gz"
+          expect README.md "tar -xzf semantic-$version-linux-x86_64.tar.gz"
+          exit "$failed"
+
+  build:
+    name: CI
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  draft:
+    name: Create draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download the build
+        run: gh run download "$GITHUB_RUN_ID" --name semantic-linux-x86_64
+
+      - name: Package
+        run: |
+          package="semantic-${GITHUB_REF_NAME#v}-linux-x86_64"
+          tar -xzf semantic-linux-x86_64.tar.gz
+          mv semantic-linux-x86_64 "$package"
+          "./$package/semantic" --version
+          tar --owner=0 --group=0 --numeric-owner -czf "$package.tar.gz" "$package"
+          sha256sum "$package.tar.gz" > SHA256SUMS.txt
+
+      - name: Create draft
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
+            --title "semantic $version" \
+            "semantic-$version-linux-x86_64.tar.gz" SHA256SUMS.txt
