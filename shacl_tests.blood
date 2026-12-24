@@ -1,0 +1,42 @@
+namespace semantic.shacl
+
+test "SHACL follows subclass cycles for targets and class constraints and deduplicates RDF values" {
+    let data = semantic.turtle.parse("""
+        @prefix ex: <urn:example:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:Child rdfs:subClassOf ex:Mid .
+        ex:Mid rdfs:subClassOf ex:Child, ex:Person .
+        ex:a a ex:Child ; ex:friend ex:b, ex:b .
+        ex:b a ex:Child ; ex:friend "unknown" .
+        """, "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix ex: <urn:example:> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        ex:Shape sh:targetClass ex:Person ; sh:targetNode ex:b ;
+            sh:property [ sh:path ex:friend ; sh:minCount 1 ; sh:maxCount 1 ; sh:class ex:Person ] .
+        """, "")?
+    let report = validate(data, shapes)?
+    assert report.violations.len() == 1
+    assert report.violations[0].focus == .Resource(.Iri("urn:example:b"))
+    assert report.violations[0].component == "${SH}ClassConstraintComponent"
+}
+
+test "SHACL report keeps separate the blank nodes of the data graph and shapes graph" {
+    let data = semantic.turtle.parse("<urn:a> <urn:p> _:same .", "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        _:same sh:targetNode <urn:a> ; sh:path <urn:p> ; sh:nodeKind sh:IRI .
+        """, "")?
+    let report = validate(data, shapes)?
+    assert report.violations.len() == 1
+    let triples = graph(report)
+    let source: Option<semantic.rdf.Object> = .None
+    let value: Option<semantic.rdf.Object> = .None
+    for triple in triples {
+        if triple.predicate == "${SH}sourceShape" { source = .Some(triple.object.clone()) }
+        if triple.predicate == "${SH}value" { value = .Some(triple.object.clone()) }
+    }
+    assert source is .Some(.Resource(.Blank(_)))
+    assert value is .Some(.Resource(.Blank(_)))
+    assert source != value
+}

@@ -15,6 +15,12 @@ pub enum InspectFormat {
     Json,
 }
 
+@derive(cli.Value, Copy, Eq)
+pub enum ValidationFormat {
+    Text,
+    Turtle,
+}
+
 /// Explore, convert, and query RDF and Notation3 files.
 @derive(cli.Command)
 @cli.Command(name: "semantic", after_help: "The input format comes from the file extension: .ttl, .trig, .jsonld, .n3, .nq, or .nt.\nUse --from for other names, and '-' to read standard input.\n\nExit status: 0 on success, 1 when a file or query fails, 2 for incorrect usage.\n'compare' exits 0 for equal, 1 for different, and 2 on any error.")
@@ -69,12 +75,16 @@ pub enum Args {
         /// Input files
         @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
     },
-    /// Check that files parse
+    /// Check that files parse, or validate an RDF graph against SHACL shapes
     Validate {
         /// Input format, instead of using the file extensions
         @cli.Command(value_name: "FORMAT") from: Option<semantic.format.Format>,
         /// Base IRI for relative IRIs
         @cli.Command(value_name: "IRI") base: Option<str>,
+        /// Local RDF file containing SHACL shapes
+        @cli.Command(value_name: "FILE") shapes: Option<str>,
+        /// SHACL report format [default: text]
+        @cli.Command(value_name: "FORMAT") format: Option<ValidationFormat>,
         /// Input files
         @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
     },
@@ -284,6 +294,33 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     status
 }
 
+priv fn validate_shapes(files: Vec<str>, shapes: str, from: Option<semantic.format.Format>,
+ base: Option<str>, format: ValidationFormat) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    try {
+        if shapes == "-" { fail misused("--shapes requires a local RDF file") }
+        let data = load_all(files, from, base)?.document.dataset
+        let shapes_graph = load(shapes, .None, .None)?.dataset
+        if !data.named_graphs.is_empty() || !shapes_graph.named_graphs.is_empty() {
+            fail misused("SHACL validation requires a single data graph and a single shapes graph; named graphs are not supported")
+        }
+        let report = semantic.shacl.validate(data.default_graph, shapes_graph.default_graph) catch {
+            semantic.shacl.Error { message } => fail misused("$shapes: $message"),
+        }
+        let output = match format {
+            .Text => semantic.shacl.text(report),
+            .Turtle => {
+                let prefixes: Map<str, str> = Map.new()
+                prefixes.insert("sh", semantic.shacl.SH.clone())
+                semantic.turtle.write(semantic.shacl.graph(report), prefixes)
+            },
+        }
+        write_text(output)?
+        if report.violations.is_empty() { 0 } else { 1 }
+    } catch {
+        Failed { message, .. } => fail misused(message),
+    }
+}
+
 priv fn compare(left: str, right: str, from: Option<semantic.format.Format>) -> u8
 needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     try {
@@ -449,7 +486,11 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             write_document(load_all(files, from, base)?.document, to, "merge")?
             0
         },
-        .Validate { from, base, files } => validate(files, from, base)?,
+        .Validate { from, base, shapes, format, files } => {
+            if shapes is .Some(path) { return validate_shapes(files, path, from, base, format ?? .Text)? }
+            if format.is_some() { fail misused("validate --format requires --shapes FILE") }
+            validate(files, from, base)?
+        },
         .Compare { from, left, right } => compare(left, right, from)?,
         .Infer { explain, from, base, file } => {
             infer(file, explain, from, base)?
