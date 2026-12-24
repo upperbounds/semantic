@@ -36,7 +36,7 @@ test "a time limit stops every kind of long evaluation" {
     let cross = "?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n ?o"
     let limits = Limits { time_ms: .Some(5) }
     for text in [
-        "SELECT * { $cross }", "ASK { $cross }", "CONSTRUCT { ?a ex:q ?o } { $cross }", "DESCRIBE ?a { $cross }",
+        "SELECT * { $cross }", "ASK { $cross FILTER(?a = ?b) }", "CONSTRUCT { ?a ex:q ?o } { $cross }", "DESCRIBE ?a { $cross }",
         "SELECT (COUNT(*) AS ?total) { $cross }",
         "SELECT * { { ?a ?b ?c } { ?d ?e ?f } { ?g ?h ?i } { ?j ?k ?l } { ?m ?n ?o } }",
         "SELECT * { ?s ?p ?o FILTER NOT EXISTS { $cross FILTER(?a = ?b) } }",
@@ -63,4 +63,33 @@ test "a memory limit stops growth before allocating it" {
     ] {
         assert stopped_by(text, limits)? == "memory"
     }
+}
+
+test "a page or an ASK stops once it has enough rows" {
+    let limits = Limits { time_ms: .Some(50), memory: .Some(20_000) }
+    let cross = "?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n ?o"
+    for text in [
+        "SELECT * { $cross } LIMIT 3 OFFSET 2", "SELECT * { $cross FILTER(?m = ex:b) } LIMIT 3",
+        "SELECT ?x { $cross BIND(STR(?a) AS ?x) OPTIONAL { ?a ex:none ?z } } LIMIT 3",
+        "ASK { $cross }", "ASK { $cross } OFFSET 3", "ASK { $cross } ORDER BY ?a",
+        "CONSTRUCT { ?a ex:q ?o } { $cross } LIMIT 3", "DESCRIBE ?a { $cross } LIMIT 3",
+        "SELECT * { ?s ?p ?o FILTER EXISTS { $cross } }",
+        "SELECT * { { SELECT * { $cross } LIMIT 3 } }",
+    ] {
+        assert stopped_by(text, limits)? == "none"
+    }
+    for text in [
+        "SELECT * { $cross }", "SELECT * { $cross } ORDER BY ?a LIMIT 3", "SELECT DISTINCT ?a { $cross } LIMIT 3",
+        "SELECT (COUNT(*) AS ?total) { $cross } LIMIT 1", "SELECT * { $cross MINUS { ?a ex:none ?z } } LIMIT 3",
+        "ASK { $cross } OFFSET 1000000", "ASK { $cross } VALUES ?a { ex:a }",
+    ] {
+        assert stopped_by(text, limits)? != "none"
+    }
+    // A path stops between starting nodes, and one with both ends known stops when it connects them.
+    let small = Limits { memory: .Some(2_500) }
+    assert stopped_by("SELECT * { ?s ex:p+ ?o } LIMIT 3", small)? == "none"
+    assert stopped_by("SELECT * { ?s ex:p+ ?o }", small)? == "memory"
+    let tiny = Limits { memory: .Some(500) }
+    assert stopped_by("ASK { ex:a ex:p+ ex:b }", tiny)? == "none"
+    assert stopped_by("ASK { ex:a ex:p+ ex:none }", tiny)? == "memory"
 }

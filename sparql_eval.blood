@@ -55,6 +55,24 @@ priv fn solution(dataset: DatasetIndex, move bindings: Vec<Option<semantic.rdf.O
     Solution { bindings: move bindings, scope }
 }
 
+// Collects the rows of a triple or path step, and stops the search once it has enough.
+priv struct Found {
+    rows: Vec<Solution>,
+    // How many rows to find, or `std.u64.MAX` for all of them.
+    enough: u64,
+    // Rows count only if they pass these conditions.
+    filters: view Vec<Expression>,
+}
+
+priv fn is_full(found: Found) -> bool { found.rows.len() >= found.enough }
+
+priv fn add_match(mut found: Found, dataset: DatasetIndex, active: GraphIndex, bindings: Vec<Option<semantic.rdf.Object>>)
+needs { std.sys.Clock, std.sys.Random } {
+    if !reserve(dataset.budget, row_bytes(bindings)) { return }
+    let row = solution(dataset, bindings.clone())
+    if passes(found.filters, row, dataset, active) { found.rows.push(move row) }
+}
+
 // Adds a row unless the memory budget is spent.
 priv fn push_solution(mut rows: Vec<Solution>, dataset: DatasetIndex, bindings: Vec<Option<semantic.rdf.Object>>) {
     if reserve(dataset.budget, row_bytes(bindings)) { rows.push(solution(dataset, bindings.clone())) }
@@ -161,10 +179,10 @@ priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<sem
     }
 }
 
-priv fn match_basic(mut rows: Vec<Solution>, dataset: DatasetIndex, index: GraphIndex, steps: Vec<Step>,
-mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.sys.Clock } {
+priv fn match_basic(mut found: Found, dataset: DatasetIndex, index: GraphIndex, steps: Vec<Step>,
+mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.sys.Clock, std.sys.Random } {
     if at == end {
-        push_solution(mut rows, dataset, bindings)
+        add_match(mut found, dataset, index, bindings)
         return
     }
     let .Triple(slots) = steps[at] else { return }
@@ -193,10 +211,10 @@ mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.s
     // Every bucket is in graph order, so probing a narrower bucket preserves row order.
     let added: Vec<u64> = []
     for i in 0..count {
-        if exhausted(dataset.budget) { return }
+        if is_full(found) || exhausted(dataset.budget) { return }
         let triple = if candidates is .Some(indices) { indices[i] } else { i }
         if semantic.internal.matching.triple(slots, index.triples[triple], mut bindings, mut added) {
-            match_basic(mut rows, dataset, index, steps, mut bindings, at + 1, end)
+            match_basic(mut found, dataset, index, steps, mut bindings, at + 1, end)
         }
         semantic.internal.matching.undo(mut bindings, mut added)
     }
@@ -262,14 +280,14 @@ priv fn named_rows(dataset: DatasetIndex, name: semantic.internal.matching.Slot,
     if name is .Constant(.Resource(node)) {
         if !is_visible(dataset, node) { return [] }
         let .Some(index) = dataset.named_graphs.get_view(node) else { return [] }
-        return evaluate_group(dataset, index, group, empty, true)
+        return evaluate_group(dataset, index, group, empty, true, std.u64.MAX)
     }
     let rows: Vec<Solution> = []
     let added: Vec<u64> = []
     for node in dataset.named_graphs.keys_view() {
         if !is_visible(dataset, node) { continue }
         if dataset.named_graphs.get_view(node) is .Some(index) {
-            let solutions = evaluate_group(dataset, index, group, empty, true)
+            let solutions = evaluate_group(dataset, index, group, empty, true, std.u64.MAX)
             for row in solutions {
                 let bindings = row.bindings.clone()
                 if semantic.internal.matching.bind(name, .Resource(node.clone()), mut bindings, mut added) {
@@ -282,8 +300,26 @@ priv fn named_rows(dataset: DatasetIndex, name: semantic.internal.matching.Slot,
     move rows
 }
 
+// How many rows the steps before `next` must supply for a group to have its first `enough` rows.
+// BIND keeps every row and OPTIONAL keeps at least one for each, both in order. Any other step can
+// drop rows, as can a filter that runs after those steps.
+priv fn enough_before(group: Group, next: u64, filtered_later: bool, enough: u64) -> u64 {
+    if filtered_later { return std.u64.MAX }
+    for i in next..group.steps.len() {
+        if !(group.steps[i] is .Bind { .. } | .Optional(_)) { return std.u64.MAX }
+    }
+    enough
+}
+
+// Returns the group's rows in order. It may stop early, but not before the first `enough` of them.
 priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, empty: Vec<Option<semantic.rdf.Object>>,
- apply_filters: bool) -> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
+ apply_filters: bool, enough: u64) -> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
+    // Generated blank node labels depend on how many solutions came before, so skip none.
+    let wanted = if dataset.blank_nodes.prefix.is_empty() { enough } else { std.u64.MAX }
+    let none: Vec<Expression> = []
+    let filters: view Vec<Expression> = if apply_filters { group.filters } else { none }
+    // A triple or path step that ends the group tests the filters itself, to count only rows that pass.
+    let filtered = false
     let rows: Vec<Solution> = [solution(dataset, empty.clone())]
     let at: u64 = 0
     while at < group.steps.len() && !rows.is_empty() {
@@ -291,17 +327,22 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
             .Triple(_) => {
                 let end = at + 1
                 while end < group.steps.len() && group.steps[end] is .Triple(_) { end += 1 }
-                let next_rows: Vec<Solution> = []
-                for row in rows {
-                    let bindings = row.bindings.clone()
-                    match_basic(mut next_rows, dataset, active, group.steps, mut bindings, at, end)
+                filtered = end == group.steps.len()
+                let found = Found {
+                    rows: [], enough: enough_before(group, end, !filtered && !filters.is_empty(), wanted),
+                    filters: if filtered { filters } else { none },
                 }
-                rows = move next_rows
+                for row in rows {
+                    if is_full(found) { break }
+                    let bindings = row.bindings.clone()
+                    match_basic(mut found, dataset, active, group.steps, mut bindings, at, end)
+                }
+                rows = move found.rows
                 at = end
                 continue
             },
             .Group(nested) => {
-                let right = evaluate_group(dataset, active, nested, empty, true)
+                let right = evaluate_group(dataset, active, nested, empty, true, std.u64.MAX)
                 rows = join(rows, right, [], false, dataset, active)
             },
             .Subquery { query, targets } => {
@@ -316,11 +357,19 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
                 }
                 rows = join(rows, right, [], false, dataset, active)
             },
-            .Path { subject, path, object } => rows = match_paths(rows, dataset, active, path, subject, object, empty),
+            .Path { subject, path, object } => {
+                filtered = at + 1 == group.steps.len()
+                let found = Found {
+                    rows: [], enough: enough_before(group, at + 1, !filtered && !filters.is_empty(), wanted),
+                    filters: if filtered { filters } else { none },
+                }
+                match_paths(mut found, rows, dataset, active, path, subject, object, empty)
+                rows = move found.rows
+            },
             .Union(branches) => {
                 let right: Vec<Solution> = []
                 for branch in branches {
-                    right.append_move(evaluate_group(dataset, active, branch, empty, true))
+                    right.append_move(evaluate_group(dataset, active, branch, empty, true, std.u64.MAX))
                 }
                 rows = join(rows, right, [], false, dataset, active)
             },
@@ -338,26 +387,30 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
             .Optional(nested) => {
                 // Only filters directly inside OPTIONAL become left-join conditions.
                 // Subgroups on the right still evaluate independently.
-                let right = evaluate_group(dataset, active, nested, empty, false)
+                let right = evaluate_group(dataset, active, nested, empty, false, std.u64.MAX)
                 rows = join(rows, right, nested.filters, true, dataset, active)
             },
             .Minus(nested) => {
-                let right = evaluate_group(dataset, active, nested, empty, true)
+                let right = evaluate_group(dataset, active, nested, empty, true, std.u64.MAX)
                 rows.retain { row => !(right.any { other => exhausted(dataset.budget) || minus_match(row.bindings, other.bindings, empty) }) }
             },
         }
         at += 1
     }
-    if apply_filters && !group.filters.is_empty() {
-        rows.retain { row => passes(group.filters, row, dataset, active) }
+    if !filtered && !filters.is_empty() {
+        rows.retain { row => passes(filters, row, dataset, active) }
     }
     move rows
 }
 
-priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
+// Returns the query's rows before sorting, deduplication, and pagination. It may stop early, but not
+// before the first `enough` of them.
+priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex, enough: u64)
+-> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
     let empty: Vec<Option<semantic.rdf.Object>> = []
     for i in 0..query.slots { empty.push(.None) }
-    let rows = evaluate_group(index, active, query.group, empty, true)
+    let one_to_one = query.grouping.is_none() && query.having.is_empty() && query.trailing_values.is_none()
+    let rows = evaluate_group(index, active, query.group, empty, true, if one_to_one { enough } else { std.u64.MAX })
     if query.grouping is .Some(grouping) {
         apply_assignments(mut rows, grouping.key_assignments, index, active)
         rows = group_rows(rows, grouping, empty, query.having, index, active)
@@ -369,16 +422,25 @@ priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex) -> Vec
     move rows
 }
 
+// The number of unsorted rows that decide the requested page.
+priv fn page_end(modifiers: Modifiers) -> u64 {
+    if !modifiers.order.is_empty() || modifiers.limit > std.u64.MAX - modifiers.offset { return std.u64.MAX }
+    modifiers.offset + modifiers.limit
+}
+
 priv fn ask(query: Query, index: DatasetIndex) -> bool needs { std.sys.Clock, std.sys.Random } {
     if query.modifiers.limit == 0 { return false }
-    query_rows(query, index, index.default_graph).len() > query.modifiers.offset
+    let offset = query.modifiers.offset
+    // One row after the offset decides the answer, in any order.
+    let enough = if offset == std.u64.MAX { offset } else { offset + 1 }
+    query_rows(query, index, index.default_graph, enough).len() > offset
 }
 
 priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex)
 -> Vec<Vec<Option<semantic.rdf.Object>>> needs { std.sys.Clock, std.sys.Random } {
     if query.modifiers.limit == 0 { return [] }
     let solutions = Solutions { rows: [], seen: Set.new(), offset: query.modifiers.offset }
-    let rows = query_rows(query, index, active)
+    let rows = query_rows(query, index, active, if query.distinct { std.u64.MAX } else { page_end(query.modifiers) })
     let order = query.modifiers.order
     let sorted = if order.is_empty() { [] } else { sorted_indices(rows, order, index, active) }
     for i in 0..rows.len() {

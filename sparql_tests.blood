@@ -1002,6 +1002,99 @@ test "SPARQL ASK respects pagination and trailing VALUES" {
     assert !ask_fixed(skipped, dataset)? && !ask_fixed(limited, dataset)?
 }
 
+// Checks that every page of a query, and every ASK over its pattern, agrees with its full result.
+priv fn check_pages(head: str, pattern: str, tail: str) fails { semantic.syntax.ParseError, MissingGraph, Unexpected } {
+    let dataset = semantic.trig.parse(
+        """
+        PREFIX : <urn:ex:>
+        :a :p :b, :c ; :q 3 ; :r :b . :b :p :c, :d ; :q 1 . :c :p :a, :d ; :q 2 ; :r :a . :d :p :d ; :q 1 .
+        :g { :a :p :c . :c :p :d . :b :p :a . }
+        :h { :a :p :b . :d :p :a . }
+        """,
+        "",
+    )?
+    let text = "PREFIX : <urn:ex:> $head { $pattern } $tail"
+    let full = select_fixed(parse(text, "")?, dataset)?
+    if full.rows.len() < 2 { fail Unexpected { message: "too few rows to page: $text" } }
+    let total = full.rows.len()
+    for offset in 0..total + 2 {
+        for limit in 0..total + 2 {
+            let page = select_fixed(parse("$text LIMIT $limit OFFSET $offset", "")?, dataset)?
+            let start = std.num.min(offset, total)
+            let end = std.num.min(start + limit, total)
+            let same = page.rows.len() == end - start && for i in start..end {
+                if page.rows[i - start] != full.rows[i] { break false }
+            } else {
+                true
+            }
+            if !same { fail Unexpected { message: "LIMIT $limit OFFSET $offset differs: $text" } }
+        }
+    }
+    let matches = select_fixed(parse("PREFIX : <urn:ex:> SELECT * { $pattern }", "")?, dataset)?.rows.len()
+    for offset in 0..matches + 2 {
+        if ask_fixed(parse("PREFIX : <urn:ex:> ASK { $pattern } OFFSET $offset", "")?, dataset)? != (matches > offset) {
+            fail Unexpected { message: "ASK OFFSET $offset differs: $pattern" }
+        }
+    }
+}
+
+test "SPARQL pages are slices of the full result for every kind of pattern" {
+    for pattern in [
+        "?s ?p ?o", "?s :p ?x . ?x :p ?o",
+        "?s :p ?x . ?x :q ?n FILTER(?n < 2)", "FILTER(?n < 2) ?s :p ?x . ?x :q ?n",
+        "?s :p ?x FILTER EXISTS { ?x :r ?y }", "?s :p ?x FILTER NOT EXISTS { ?x :r ?y FILTER(?y = ?s) }",
+        "?s :p ?x OPTIONAL { ?x :r ?y }", "?s :p ?x OPTIONAL { ?x :p ?y }",
+        "?s :p ?x OPTIONAL { ?x :r ?y } FILTER(!BOUND(?y))", "?s :p ?x OPTIONAL { ?x :q ?n FILTER(?n > 1) }",
+        "OPTIONAL { ?s :r ?x } ?s :p ?x", "?s :p ?x OPTIONAL { ?x :r ?y } ?y :p ?z",
+        "?s :p ?x BIND(STR(?x) AS ?t)", "?s :p ?x BIND(STR(?x) AS ?t) FILTER(?t != \"urn:ex:d\")",
+        "?s :p ?x MINUS { ?s :r ?y }", "?s :p ?x MINUS { ?s :r ?x } OPTIONAL { ?x :r ?z }",
+        "{ ?s :r ?x } UNION { ?s :p ?x FILTER(?x = :d) }", "?s :p ?x { ?x :r ?y } UNION { ?x :q 1 }",
+        "?s :p ?x VALUES ?x { :c :d }", "VALUES ?x { :c :d } ?s :p ?x", "?s :p ?x { ?x :r ?y }",
+        "GRAPH ?g { ?s :p ?x }", "GRAPH ?g { ?s :p ?x } ?x :q 1", "GRAPH :g { ?s :p ?x FILTER(?x != :c) }",
+        "{ SELECT ?x { ?s :p ?x } LIMIT 5 OFFSET 1 } ?x :p ?y",
+        "?s :p ?x { SELECT DISTINCT ?x { ?x :p ?y } ORDER BY DESC(?x) LIMIT 2 }",
+        "{ SELECT ?s (COUNT(*) AS ?n) { ?s :p ?x } GROUP BY ?s LIMIT 3 } ?s :q ?m",
+    ] {
+        check_pages("SELECT *", pattern, "")?
+    }
+}
+
+test "SPARQL pages are slices of the full result for every kind of path" {
+    for pattern in [
+        "?s :p+ ?o", "?s :p* ?o", "?s :p? ?o", ":a :p+ ?o", "?s :p+ :d", "?s :p+ ?s", ":a :p* ?o",
+        "?s :p/:p ?o", "?s (:p/:p)+ ?o", "?s :p/:p+ ?o", "?s :p|:r|^:p ?o", "?s ^(:p/:r) ?o", "?s !(:p|^:q) ?o",
+        "?s !^:p ?o", ":a (:p|:r)/(:p|^:r) ?o", "?s :p+ ?o FILTER(?o = :d)", "?s :p+ ?o . ?o :q 1",
+        "?s :r ?x . ?s :p+ ?o", "?s :p ?o . ?s :p+ ?o", "?s :p+ ?o OPTIONAL { ?o :r ?y }",
+        "?s :p+ ?o MINUS { ?s :r ?o }", "GRAPH ?g { ?s :p+ ?o }",
+    ] {
+        check_pages("SELECT *", pattern, "")?
+    }
+}
+
+test "SPARQL pages are slices of the full result under every solution modifier" {
+    check_pages("SELECT DISTINCT ?x", "?s :p ?x", "")?
+    check_pages("SELECT DISTINCT (STR(?x) AS ?t)", "?s :p+ ?x", "")?
+    check_pages("SELECT ?s (?n + 1 AS ?m)", "?s :q ?n", "")?
+    check_pages("SELECT ?s ?n", "?s :q ?n", "ORDER BY ?n DESC(?s)")?
+    check_pages("SELECT DISTINCT ?n", "?s :q ?n", "ORDER BY ?n")?
+    check_pages("SELECT ?x (COUNT(*) AS ?total)", "?s :p ?x", "GROUP BY ?x")?
+    check_pages("SELECT ?x (COUNT(*) AS ?total)", "?s :p ?x", "GROUP BY ?x HAVING (COUNT(*) > 1)")?
+    // Generated labels number every solution, including those outside the page.
+    check_pages("SELECT ?s (BNODE() AS ?fresh) (BNODE(\"x\") AS ?labeled)", "?s :p ?x", "")?
+}
+
+test "SPARQL pagination follows a trailing VALUES join and accepts the largest offset" {
+    let dataset = semantic.trig.parse("<urn:a> <urn:p> 1, 2, 3, 4 .", "")?
+    let joined = parse("SELECT ?n { ?s <urn:p> ?n } LIMIT 1 OFFSET 1 VALUES ?n { 4 3 }", "")?
+    assert tsv(select_fixed(joined, dataset)?) == "?n\n4\n"
+    let huge = "18446744073709551615"
+    assert select_fixed(parse("SELECT * { ?s ?p ?o } LIMIT $huge OFFSET 3", "")?, dataset)?.rows.len() == 1
+    assert select_fixed(parse("SELECT * { ?s ?p ?o } LIMIT 5 OFFSET $huge", "")?, dataset)?.rows.is_empty()
+    assert !ask_fixed(parse("ASK { ?s ?p ?o } OFFSET $huge", "")?, dataset)?
+    let slice = parse("CONSTRUCT { ?s <urn:q> ?text } { ?s ?p ?n BIND(STR(?n) AS ?text) } LIMIT 2 OFFSET 1", "")?
+    assert semantic.turtle.serialize(construct_fixed(slice, dataset)?) == "<urn:a> <urn:q> \"2\" .\n<urn:a> <urn:q> \"3\" .\n"
+}
+
 test "SPARQL EXISTS correlates paths inside the active graph without exporting variables" {
     let dataset = semantic.trig.parse(
         """
