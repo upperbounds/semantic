@@ -328,6 +328,23 @@ Engine source `082116b`, built with `blood build` on an AMD Ryzen 7 255 running 
 
 The selective join had the largest increase in elapsed time across these sizes. These measurements are a reference for comparison on the same machine, rather than pass/fail thresholds.
 
+### Real-world datasets
+
+`tests/realworld_conformance.py` checks public datasets whose publishers release the same data in several serializations: Schema.org, Wikidata entities, and W3C namespace documents. It parses every file, then compares each one with the first file in its dataset, so the publisher's other formats serve as the expected output.
+
+```sh
+python3 tests/realworld_conformance.py --binary ./semantic
+python3 tests/realworld_conformance.py --binary ./semantic --offline --only wikidata-Q42
+```
+
+`tests/realworld_datasets.json` pins each download to a URL and SHA-256. Files are cached in `~/.cache/semantic/realworld` (or `--cache DIR`). If a hash no longer matches, the upstream file has changed, and its pin needs reviewing.
+
+Each dataset entry can adjust the comparison for known publisher differences:
+
+- `graph`: the file holds the dataset's triples in this one named graph. Schema.org's N-Quads release does this.
+- `double_digits`: compare `xsd:double` values rounded to this many significant digits. Wikidata's Turtle and N-Triples write coordinates with 14 digits, but its JSON-LD writes full precision.
+- `known_mismatch`: files that genuinely differ from the reference, with a reason. The run fails if such a file starts to match, so the entry can be removed.
+
 ## Current scope
 
 The project is experimental. In particular, JSON-LD support is limited to expanded documents and a subset of JSON-LD 1.1 with inline contexts. Remote contexts and features including `@reverse`, `@nest`, `@direction`, protected contexts, and several container modes are not implemented. N3-to-RDF conversion rejects variables, quoted formulas, literal subjects, non-IRI predicates, and other constructs that have no RDF dataset representation.

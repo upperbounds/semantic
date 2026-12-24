@@ -1,0 +1,280 @@
+{
+  "datasets": [
+    {
+      "id": "schemaorg-30.1",
+      "description": "Schema.org 30.1 current vocabulary (https) as published in four serializations.",
+      "files": [
+        {
+          "name": "schemaorg-current-https.nt",
+          "url": "https://raw.githubusercontent.com/schemaorg/schemaorg/ff5eba29e3dace3b1930437605852e9d21944523/data/releases/30.1/schemaorg-current-https.nt",
+          "sha256": "57bc0f0b338537f733f5e88bec2e2e13621c2fbebedae3a989c0c038a7b1fbe9"
+        },
+        {
+          "name": "schemaorg-current-https.ttl",
+          "url": "https://raw.githubusercontent.com/schemaorg/schemaorg/ff5eba29e3dace3b1930437605852e9d21944523/data/releases/30.1/schemaorg-current-https.ttl",
+          "sha256": "7f15ca89398c4f235f478a4b3b8d1f975d63c5a860b77c8a8fce01f791b7ae2f"
+        },
+        {
+          "name": "schemaorg-current-https.nq",
+          "url": "https://raw.githubusercontent.com/schemaorg/schemaorg/ff5eba29e3dace3b1930437605852e9d21944523/data/releases/30.1/schemaorg-current-https.nq",
+          "sha256": "ae337940b90fd63543686ecf204426be0aeb673013eb89b577b45df5fa61716b",
+          "graph": "https://schema.org/30.1"
+        },
+        {
+          "name": "schemaorg-current-https.jsonld",
+          "url": "https://raw.githubusercontent.com/schemaorg/schemaorg/ff5eba29e3dace3b1930437605852e9d21944523/data/releases/30.1/schemaorg-current-https.jsonld",
+          "sha256": "0a4b8c4c910fc831ec8695196510973390906a5ee34dc6b862dfec4d21a12f74"
+        }
+      ]
+    },
+    {
+      "id": "wikidata-Q42",
+      "description": "Wikidata Q42 (Douglas Adams) at revision 2585892820, dump flavor.",
+      "double_digits": 14,
+      "files": [
+        {
+          "name": "Q42.nt",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q42.nt?revision=2585892820&flavor=dump",
+          "sha256": "e8826b567bce677144fc37287af30afcb143ee59f30cd7eb5d6e3ce394293d6f"
+        },
+        {
+          "name": "Q42.ttl",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q42.ttl?revision=2585892820&flavor=dump",
+          "sha256": "f8df5b0b0464f023dc0ccdb1e896c070bca249d380a70a65dd73d0dd4f53764b"
+        },
+        {
+          "name": "Q42.jsonld",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q42.jsonld?revision=2585892820&flavor=dump",
+          "sha256": "6a5cfd65eaf399742f4162f5bb031c866336efc447353abeac077ea213e0fc07"
+        }
+      ]
+    },
+    {
+      "id": "wikidata-Q64",
+      "description": "Wikidata Q64 (Berlin) at revision 2584438113, dump flavor.",
+      "double_digits": 14,
+      "files": [
+        {
+          "name": "Q64.nt",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q64.nt?revision=2584438113&flavor=dump",
+          "sha256": "96eec4e5253a9be2f9115065c0d553345e7480aa1fe17cb2566f521900a25cab"
+        },
+        {
+          "name": "Q64.ttl",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q64.ttl?revision=2584438113&flavor=dump",
+          "sha256": "ccefa0f11ebd6620fbcc709931c9c92af240c3026004d87d0a530309db88f6c1"
+        },
+        {
+          "name": "Q64.jsonld",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q64.jsonld?revision=2584438113&flavor=dump",
+          "sha256": "cc934e42383895862fd5c7c7cbd352a36cd09cad2a2283e15bbbfbde6d40d310"
+        }
+      ]
+    },
+    {
+      "id": "wikidata-Q2",
+      "description": "Wikidata Q2 (Earth) at revision 2584861790, dump flavor.",
+      "double_digits": 14,
+      "files": [
+        {
+          "name": "Q2.nt",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q2.nt?revision=2584861790&flavor=dump",
+          "sha256": "0edcccd2a59a6da6683ba980cfcaa00062d4c2dc4ba0e5377637d4ee41dc868c"
+        },
+        {
+          "name": "Q2.ttl",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q2.ttl?revision=2584861790&flavor=dump",
+          "sha256": "5a8b140b34a526f627403003415b15f7b9e6e1af0e3a8f06daec30f513813669"
+        },
+        {
+          "name": "Q2.jsonld",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q2.jsonld?revision=2584861790&flavor=dump",
+          "sha256": "47f0658178313cfab05bea184b8e1e7e45a13f0e1ef5cc92631748eeeb3b524c"
+        }
+      ]
+    },
+    {
+      "id": "wikidata-Q1490",
+      "description": "Wikidata Q1490 (Tokyo) at revision 2585201403, dump flavor.",
+      "double_digits": 14,
+      "files": [
+        {
+          "name": "Q1490.nt",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q1490.nt?revision=2585201403&flavor=dump",
+          "sha256": "e66ec88b934419cd98483536bf450ef4cb30779811f73d433f38197c7f41e92e"
+        },
+        {
+          "name": "Q1490.ttl",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q1490.ttl?revision=2585201403&flavor=dump",
+          "sha256": "56b2e4cb1a47dac6869c9af93f6b10c2e3b7883706fdb64ae7bd8aae56f7dd15"
+        },
+        {
+          "name": "Q1490.jsonld",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q1490.jsonld?revision=2585201403&flavor=dump",
+          "sha256": "c1b7911dba511093da6fd39d974a5c872cb8836e96ca2065e651a50bbee24bf4"
+        }
+      ]
+    },
+    {
+      "id": "wikidata-Q8502",
+      "description": "Wikidata Q8502 (mountain) at revision 2582911809, dump flavor.",
+      "double_digits": 14,
+      "files": [
+        {
+          "name": "Q8502.nt",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q8502.nt?revision=2582911809&flavor=dump",
+          "sha256": "65e63d2b7990533217e7c535d74ffd9a64c03cf6db5f8945ad3b502c56a6cec9"
+        },
+        {
+          "name": "Q8502.ttl",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q8502.ttl?revision=2582911809&flavor=dump",
+          "sha256": "7409f1df1e9901ee16a5bdfbaee3c3c21115ba90f61d979708d5a6ff0c65c54d"
+        },
+        {
+          "name": "Q8502.jsonld",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q8502.jsonld?revision=2582911809&flavor=dump",
+          "sha256": "bd0e7a56ad14f4f26d6740f5e4566f85025b47ef850980eebc86a687dca9a3bd"
+        }
+      ]
+    },
+    {
+      "id": "wikidata-Q5",
+      "description": "Wikidata Q5 (human) at revision 2585387555, dump flavor.",
+      "double_digits": 14,
+      "files": [
+        {
+          "name": "Q5.nt",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q5.nt?revision=2585387555&flavor=dump",
+          "sha256": "fbafc606f456dbab8b1495ec0f66bc1632fccc05c4a78a0e95f4b23b76bfc3a3"
+        },
+        {
+          "name": "Q5.ttl",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q5.ttl?revision=2585387555&flavor=dump",
+          "sha256": "094e9900f47f375198fe73e188dfb2d4f9e4bcefd863b1ca73bccdb64cafc504"
+        },
+        {
+          "name": "Q5.jsonld",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q5.jsonld?revision=2585387555&flavor=dump",
+          "sha256": "2621477880df5d2abdbc148e9570bdf508c149683b782db94961fee4d4401ff9"
+        }
+      ]
+    },
+    {
+      "id": "wikidata-Q90",
+      "description": "Wikidata Q90 (Paris) at revision 2584876723, dump flavor.",
+      "double_digits": 14,
+      "files": [
+        {
+          "name": "Q90.nt",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q90.nt?revision=2584876723&flavor=dump",
+          "sha256": "95070a7fa5f8d20642ba71e99aad83128b6ccb211763f1d34be7cd1123eadf80"
+        },
+        {
+          "name": "Q90.ttl",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q90.ttl?revision=2584876723&flavor=dump",
+          "sha256": "17f85b62aa85a4a8e95bc04d8c7c7fa411a21ea67e9d0fa5ace5b79329ace375"
+        },
+        {
+          "name": "Q90.jsonld",
+          "url": "https://www.wikidata.org/wiki/Special:EntityData/Q90.jsonld?revision=2584876723&flavor=dump",
+          "sha256": "40bc10d6929a590525c11112d2de4a0997cd717b23d64c03c712f53d260777c4"
+        }
+      ]
+    },
+    {
+      "id": "w3c-rdf",
+      "description": "W3C namespace document https://www.w3.org/1999/02/22-rdf-syntax-ns.",
+      "files": [
+        {
+          "name": "22-rdf-syntax-ns.ttl",
+          "url": "https://www.w3.org/1999/02/22-rdf-syntax-ns.ttl",
+          "sha256": "93d52b1a5824c7dd6504ca79c16205c0b740a0ba68b7a14952780f52561186a2"
+        },
+        {
+          "name": "22-rdf-syntax-ns.jsonld",
+          "url": "https://www.w3.org/1999/02/22-rdf-syntax-ns.jsonld",
+          "sha256": "733b9e472dc128a779bdd66f8c21dfac80bfb45bf094999e78cfda16c698f4ad"
+        }
+      ]
+    },
+    {
+      "id": "w3c-rdfs",
+      "description": "W3C namespace document https://www.w3.org/2000/01/rdf-schema.",
+      "files": [
+        {
+          "name": "rdf-schema.ttl",
+          "url": "https://www.w3.org/2000/01/rdf-schema.ttl",
+          "sha256": "ecee3a011b7c13ea2a7e40b0a208bfe6be53d69fdd53ee035e09e9f9e5108ad6"
+        },
+        {
+          "name": "rdf-schema.jsonld",
+          "url": "https://www.w3.org/2000/01/rdf-schema.jsonld",
+          "sha256": "1a88d22e06536f7a043064622d70e7b689f2b82cd4b2c68dd86bc2736d0e5d13"
+        }
+      ]
+    },
+    {
+      "id": "w3c-owl",
+      "description": "W3C namespace document https://www.w3.org/2002/07/owl.",
+      "files": [
+        {
+          "name": "owl.ttl",
+          "url": "https://www.w3.org/2002/07/owl.ttl",
+          "sha256": "718fa1db7840d3315bfce94398543f91437ef6fe933054fd93f5471d19262fc5"
+        },
+        {
+          "name": "owl.jsonld",
+          "url": "https://www.w3.org/2002/07/owl.jsonld",
+          "sha256": "2db137a390c026aa61631eb9ea81d70052f2efbcfe4f6148d80610a174dc3a6f"
+        }
+      ],
+      "known_mismatch": {
+        "owl.jsonld": "W3C publishes a 2019 JSON-LD revision with reflowed comments beside the 2009 Turtle"
+      }
+    },
+    {
+      "id": "w3c-org",
+      "description": "W3C namespace document https://www.w3.org/ns/org.",
+      "files": [
+        {
+          "name": "org.ttl",
+          "url": "https://www.w3.org/ns/org.ttl",
+          "sha256": "3e01f89a17475a88f8b1606ca0fae04800d34dbbf93adc6db12dc30929848729"
+        }
+      ]
+    },
+    {
+      "id": "w3c-prov",
+      "description": "W3C namespace document https://www.w3.org/ns/prov.",
+      "files": [
+        {
+          "name": "prov.ttl",
+          "url": "https://www.w3.org/ns/prov.ttl",
+          "sha256": "d7ea634dbcd31347eba38157197f69d314077ef7f88fd4f90e4f24a78bfe1097"
+        }
+      ]
+    },
+    {
+      "id": "w3c-shacl",
+      "description": "W3C namespace document https://www.w3.org/ns/shacl.",
+      "files": [
+        {
+          "name": "shacl.ttl",
+          "url": "https://www.w3.org/ns/shacl.ttl",
+          "sha256": "0e5d8aea0eab98a072d4a02faaee1ee914ec99eab2ca473429726faed4a13f69"
+        }
+      ]
+    },
+    {
+      "id": "w3c-dcat3",
+      "description": "W3C namespace document https://www.w3.org/ns/dcat3.",
+      "files": [
+        {
+          "name": "dcat3.ttl",
+          "url": "https://www.w3.org/ns/dcat3.ttl",
+          "sha256": "d1624d3bbf364f6fc1d43b9a188bbb9e67639b1a7d46a5cb7ea3f5d47d02b62f"
+        }
+      ]
+    }
+  ]
+}
