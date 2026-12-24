@@ -98,6 +98,14 @@ priv enum Logical {
     Xone,
 }
 
+@derive(Copy)
+priv enum Pair {
+    Equals,
+    Disjoint,
+    Less,
+    LessOrEqual,
+}
+
 priv enum Constraint {
     MinCount(u64),
     MaxCount(u64),
@@ -112,6 +120,8 @@ priv enum Constraint {
     Pattern(regex.Pike),
     LanguageIn(Vec<str>),
     UniqueLang,
+    Bound { value: semantic.rdf.Object, minimum: bool, inclusive: bool },
+    Pair { predicate: str, operator: Pair },
 }
 
 @derive(Copy)
@@ -366,7 +376,8 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
         if name == "minCount" || name == "maxCount" || name == "nodeKind" || name == "datatype" ||
             name == "in" || name == "severity" || name == "deactivated" ||
             name == "minLength" || name == "maxLength" || name == "pattern" || name == "flags" ||
-            name == "languageIn" || name == "uniqueLang" {
+            name == "languageIn" || name == "uniqueLang" || name == "minInclusive" ||
+            name == "maxInclusive" || name == "minExclusive" || name == "maxExclusive" {
             if !single.insert(name.clone()) { fail shape_error(id, "expected at most one sh:$name") }
         }
         let value = triple.object
@@ -461,6 +472,24 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 let _ = boolean_parameter(value, id, name)?
                 // SHACL activates this constraint for the RDF term true, not "1"^^xsd:boolean.
                 if value is .Value(literal) && literal.lexical == "true" { shape.constraints.push(.UniqueLang) }
+            },
+            "minInclusive" | "minExclusive" | "maxInclusive" | "maxExclusive" => {
+                if !(value is .Value(_)) { fail shape_error(id, "sh:$name requires a literal") }
+                shape.constraints.push(.Bound { value: value.clone(), minimum: name.starts_with("min"),
+                    inclusive: name.ends_with("Inclusive") })
+            },
+            "equals" | "disjoint" | "lessThan" | "lessThanOrEquals" => {
+                let .Resource(.Iri(iri)) = value else { fail shape_error(id, "sh:$name requires an IRI") }
+                if name.starts_with("lessThan") && !is_property {
+                    fail shape_error(id, "sh:$name requires a property shape")
+                }
+                let operator: Pair = match name {
+                    "equals" => .Equals,
+                    "disjoint" => .Disjoint,
+                    "lessThan" => .Less,
+                    _ => .LessOrEqual,
+                }
+                shape.constraints.push(.Pair { predicate: iri.clone(), operator })
             },
             _ => fail shape_error(id, "unsupported SHACL feature sh:$name"),
         }
@@ -808,6 +837,66 @@ priv fn check(mut report: Report, validation: Validation, mut checked: Map<Check
                             violation(mut report, shape, focus, .None, "UniqueLang", "more than one value has language tag @$normalized")
                         }
                     }
+                }
+            },
+            .Bound { value, minimum, inclusive } => {
+                for item in found.items_view() {
+                    let ordered = if minimum {
+                        semantic.sparql.validation_less_than(value, item, inclusive)
+                    } else {
+                        semantic.sparql.validation_less_than(item, value, inclusive)
+                    }
+                    if !ordered {
+                        if !emit_results { return false }
+                        let limit = if minimum { "Min" } else { "Max" }
+                        let boundary = if inclusive { "Inclusive" } else { "Exclusive" }
+                        let name = "${limit}$boundary"
+                        violation(mut report, shape, focus, .Some(item.clone()), name,
+                            "value does not meet the $name bound ${object_text(value)}")
+                    }
+                }
+            },
+            .Pair { predicate, operator } => {
+                let other = values(validation.data, focus, predicate)
+                match operator {
+                    .Equals => {
+                        for item in found.items_view() {
+                            if !other.contains(item) {
+                                if !emit_results { return false }
+                                violation(mut report, shape, focus, .Some(item.clone()), "Equals",
+                                    "value is missing from <$predicate>")
+                            }
+                        }
+                        for item in other.items_view() {
+                            if !found.contains(item) {
+                                if !emit_results { return false }
+                                violation(mut report, shape, focus, .Some(item.clone()), "Equals",
+                                    "value on <$predicate> is missing from the shape's values")
+                            }
+                        }
+                    },
+                    .Disjoint => {
+                        for item in found.items_view() {
+                            if other.contains(item) {
+                                if !emit_results { return false }
+                                violation(mut report, shape, focus, .Some(item.clone()), "Disjoint",
+                                    "value also occurs on <$predicate>")
+                            }
+                        }
+                    },
+                    .Less | .LessOrEqual => {
+                        let inclusive = operator is .LessOrEqual
+                        let component = if inclusive { "LessThanOrEquals" } else { "LessThan" }
+                        for item in found.items_view() {
+                            for upper in other.items_view() {
+                                if !semantic.sparql.validation_less_than(item, upper, inclusive) {
+                                    if !emit_results { return false }
+                                    violation(mut report, shape, focus, .Some(item.clone()), component,
+                                        "value does not meet the $component bound ${object_text(upper)} from <$predicate>")
+                                }
+                            }
+                        }
+                    },
                 }
             },
         }

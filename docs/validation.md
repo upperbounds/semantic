@@ -59,6 +59,12 @@ and `sh:flags` use the same regex syntax as SPARQL `REGEX`. `sh:languageIn`
 uses basic language ranges such as `en` for `en` and `en-GB`; `sh:uniqueLang`
 requires at most one distinct value per nonempty language tag.
 
+Use `sh:minInclusive`, `sh:minExclusive`, `sh:maxInclusive`, and
+`sh:maxExclusive` to bound values, or `sh:lessThan` and
+`sh:lessThanOrEquals` to compare two properties. An incomparable value
+fails the comparison. `sh:equals` and `sh:disjoint` instead compare sets
+of exact RDF terms.
+
 Reports carry the shape's severity and copy its custom messages, including
 language tags, into Turtle. A warning or info result still counts as
 nonconforming. `sh:deactivated true` disables validation by that shape,

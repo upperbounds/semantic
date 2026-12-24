@@ -666,6 +666,25 @@ priv fn compare_terms(op: Relation, left: semantic.rdf.Object, right: semantic.r
     equality(op, left == right)
 }
 
+/// Whether two terms are ordered for a SHACL comparison. Unlike a query,
+/// validation supplies no implicit timezone to resolve an indeterminate pair.
+pub fn validation_less_than(left: semantic.rdf.Object, right: semantic.rdf.Object, inclusive: bool) -> bool {
+    if left is .Value(a) && right is .Value(b) && a.kind is .Datatype(datatype) && b.kind == a.kind &&
+        temporal_kind(datatype) is .Some(kind) {
+        let x = temporal_parts(a.lexical, kind) ?? return false
+        let y = temporal_parts(b.lexical, kind) ?? return false
+        let mixed = x.offset.is_some() != y.offset.is_some()
+        // Compare the latest possible left instant with the earliest
+        // possible right instant when a timezone is missing on one side.
+        let x_offset = x.offset ?? (if mixed { -50400 } else { 0 })
+        let y_offset = y.offset ?? (if mixed { 50400 } else { 0 })
+        let order = compare_temporal(normalize_temporal(x, x_offset), normalize_temporal(y, y_offset))
+        return order == .Less || (inclusive && !mixed && order == .Equal)
+    }
+    let relation: Relation = if inclusive { .LessEqual } else { .Less }
+    compare_terms(relation, left, right) == .Some(true)
+}
+
 priv fn evaluate_membership(left: Expression, choices: Vec<Expression>, negated: bool,
 bindings: Solution, dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs { std.sys.Clock, std.sys.Random } {
     if choices.is_empty() { return .Some(bool_term(negated)) }

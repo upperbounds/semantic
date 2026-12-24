@@ -1,5 +1,18 @@
 namespace semantic.shacl
 
+test "SHACL range comparisons use numeric ordering while property equality uses RDF terms" {
+    let data = semantic.turtle.parse("<urn:s> <urn:left> 2, 3 ; <urn:right> 2.0 .", "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:test> sh:targetNode <urn:s> ; sh:path <urn:left> ;
+            sh:minInclusive 2.0 ; sh:maxExclusive 3 ; sh:equals <urn:right> .
+        """, "")?
+    let report = validate(data, shapes)?
+    assert report.violations.len() == 4
+    assert report.violations[0].component == "${SH}MaxExclusiveConstraintComponent"
+    assert report.violations[1].component == "${SH}EqualsConstraintComponent"
+}
+
 test "SHACL string constraints count Unicode and report each repeated language once" {
     let data = semantic.turtle.parse("""
         <urn:subject> <urn:label> "🌳é"@en, "🌳à"@EN, "🌳ï"@en, "🌳ê"@en-GB .
