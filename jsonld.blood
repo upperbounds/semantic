@@ -29,24 +29,8 @@ priv fn blank(mut parser: Parser) -> str {
     move label
 }
 
-priv fn valid_iri(value: str) -> bool {
-    if !semantic.iri.is_absolute(value) { return false }
-    let fragment = false
-    for cp in value.chars() {
-        if cp <= 32 || cp == 34 || cp == 60 || cp == 62 || cp == 92 || cp == 94 ||
-            cp == 96 || cp == 123 || cp == 124 || cp == 125 {
-            return false
-        }
-        if cp == 35 {
-            if fragment { return false }
-            fragment = true
-        }
-    }
-    true
-}
-
 priv fn iri(value: str) -> str fails { Error } {
-    if !valid_iri(value) { fail Error { message: "invalid absolute IRI '$value'" } }
+    if !semantic.iri.is_portable(value) { fail Error { message: "invalid absolute IRI '$value'" } }
     value.clone()
 }
 
@@ -403,7 +387,7 @@ position: NodePosition, property: str) -> Vec<semantic.rdf.Object> fails { Error
     for i in 0..keys.len {
         let key = keys[i]
         if key == "@context" { continue }
-        if semantic.jsonld_context.expand(context, key, .Term) is .Some(predicate) && valid_iri(predicate) {
+        if semantic.jsonld_context.expand(context, key, .Term) is .Some(predicate) && semantic.iri.is_portable(predicate) {
             emit_property(mut parser, context, subject, key, predicate, values[i])?
         }
     }

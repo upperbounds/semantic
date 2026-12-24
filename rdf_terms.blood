@@ -1,0 +1,60 @@
+namespace semantic.rdf
+
+// Checked constructors. What they accept can be written and read back in every supported syntax.
+
+/// Why text cannot be used as part of an RDF term.
+pub struct InvalidTerm {
+    pub message: str,
+}
+
+priv fn check_iri(iri: str) fails { InvalidTerm } {
+    if !semantic.iri.is_absolute(iri) { fail InvalidTerm { message: "'$iri' is not an absolute IRI" } }
+    if !semantic.iri.is_portable(iri) {
+        fail InvalidTerm { message: "'$iri' contains characters that are not allowed in an IRI" }
+    }
+}
+
+/// An IRI node. The IRI must be absolute.
+pub fn Node.iri(iri: str) -> Node fails { InvalidTerm } {
+    check_iri(iri)?
+    .Iri(iri.clone())
+}
+
+/// A blank node, from its label without `_:`.
+pub fn Node.blank(label: str) -> Node fails { InvalidTerm } {
+    if !semantic.ntriples.is_label(label) { fail InvalidTerm { message: "'$label' is not a blank node label" } }
+    .Blank(label.clone())
+}
+
+pub fn Literal.string(text: str) -> Literal {
+    Literal { lexical: text.clone(), kind: .Datatype(STRING) }
+}
+
+pub fn Literal.integer(value: i64) -> Literal {
+    Literal { lexical: "$value", kind: .Datatype("${XSD}integer") }
+}
+
+pub fn Literal.boolean(value: bool) -> Literal {
+    Literal { lexical: if value { "true" } else { "false" }, kind: .Datatype("${XSD}boolean") }
+}
+
+/// Text in a language, such as `en` or `pt-BR`. Tags are stored in lowercase.
+pub fn Literal.tagged(text: str, language: str) -> Literal fails { InvalidTerm } {
+    let tag = std.text.ascii_lower_str(language)
+    if !is_language_tag(tag) { fail InvalidTerm { message: "'$language' is not a language tag" } }
+    Literal { lexical: text.clone(), kind: .Language(move tag) }
+}
+
+/// A literal with any datatype. RDF allows text that does not suit its datatype, so only the
+/// datatype IRI is checked.
+pub fn Literal.typed(text: str, datatype: str) -> Literal fails { InvalidTerm } {
+    check_iri(datatype)?
+    if datatype == LANG_STRING { fail InvalidTerm { message: "text in a language needs a tag; use Literal.tagged" } }
+    Literal { lexical: text.clone(), kind: .Datatype(datatype.clone()) }
+}
+
+/// A triple, from terms that are already checked. The predicate must be an absolute IRI.
+pub fn Triple.new(move subject: Node, predicate: str, move object: Object) -> Triple fails { InvalidTerm } {
+    check_iri(predicate)?
+    Triple { subject: move subject, predicate: predicate.clone(), object: move object }
+}
