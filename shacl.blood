@@ -108,6 +108,10 @@ priv enum Constraint {
     Node(semantic.rdf.Node),
     In(Set<semantic.rdf.Object>),
     HasValue(semantic.rdf.Object),
+    Length { limit: u64, minimum: bool },
+    Pattern(regex.Pike),
+    LanguageIn(Vec<str>),
+    UniqueLang,
 }
 
 @derive(Copy)
@@ -159,6 +163,21 @@ priv fn object_text(value: semantic.rdf.Object) -> str {
 priv fn shape_error(id: semantic.rdf.Node, message: str) -> Error {
     let node: semantic.rdf.Object = .Resource(id.clone())
     Error { message: "shape ${object_text(node)}: $message" }
+}
+
+priv fn boolean_parameter(value: semantic.rdf.Object, id: semantic.rdf.Node, name: str) -> bool fails { Error } {
+    let .Value(literal) = value else { fail shape_error(id, "sh:$name requires an xsd:boolean") }
+    if literal.kind != .Datatype(BOOLEAN) { fail shape_error(id, "sh:$name requires an xsd:boolean") }
+    match literal.lexical.trim() {
+        "true" | "1" => true,
+        "false" | "0" => false,
+        _ => fail shape_error(id, "sh:$name requires an xsd:boolean"),
+    }
+}
+
+priv fn string_parameter(value: semantic.rdf.Object, id: semantic.rdf.Node, name: str) -> str fails { Error } {
+    if value is .Value(literal) && literal.kind == .Datatype(semantic.rdf.STRING) { return literal.lexical.clone() }
+    fail shape_error(id, "sh:$name requires an xsd:string")
 }
 
 priv fn count(value: semantic.rdf.Object, id: semantic.rdf.Node, name: str) -> u64 fails { Error } {
@@ -345,7 +364,9 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
         if !triple.predicate.starts_with(SH) || !seen.insert(triple.clone()) { continue }
         let name = triple.predicate[SH.len()..triple.predicate.len()]
         if name == "minCount" || name == "maxCount" || name == "nodeKind" || name == "datatype" ||
-            name == "in" || name == "severity" || name == "deactivated" {
+            name == "in" || name == "severity" || name == "deactivated" ||
+            name == "minLength" || name == "maxLength" || name == "pattern" || name == "flags" ||
+            name == "languageIn" || name == "uniqueLang" {
             if !single.insert(name.clone()) { fail shape_error(id, "expected at most one sh:$name") }
         }
         let value = triple.object
@@ -370,15 +391,7 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 }
                 shape.messages.push(literal.clone())
             },
-            "deactivated" => {
-                let .Value(literal) = value else { fail shape_error(id, "sh:deactivated requires an xsd:boolean") }
-                if literal.kind != .Datatype(BOOLEAN) { fail shape_error(id, "sh:deactivated requires an xsd:boolean") }
-                shape.deactivated = match literal.lexical.trim() {
-                    "true" | "1" => true,
-                    "false" | "0" => false,
-                    _ => fail shape_error(id, "sh:deactivated requires an xsd:boolean"),
-                }
-            },
+            "deactivated" => { shape.deactivated = boolean_parameter(value, id, name)? },
             "targetClass" | "class" | "property" | "node" => {
                 let .Resource(resource) = value else { fail shape_error(id, "sh:$name requires an RDF resource") }
                 if (name == "class" || name == "targetClass") && !(resource is .Iri(_)) {
@@ -424,6 +437,31 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
                 shape.constraints.push(.In(move allowed))
             },
             "hasValue" => shape.constraints.push(.HasValue(value.clone())),
+            "minLength" | "maxLength" => {
+                shape.constraints.push(.Length { limit: count(value, id, name)?, minimum: name == "minLength" })
+            },
+            "pattern" => {
+                let source = string_parameter(value, id, name)?
+                let flags_values = values(graph, node, "${SH}flags")
+                let flags = if flags_values.is_empty() { "" } else {
+                    string_parameter(flags_values.items_view()[0], id, "flags")?
+                }
+                let pattern = semantic.sparql.compile_regex(source, flags) ?? fail shape_error(id, "sh:pattern or sh:flags is invalid or unsupported")
+                shape.constraints.push(.Pattern(move pattern))
+            },
+            "flags" => { let _ = string_parameter(value, id, name)? },
+            "languageIn" => {
+                let list = read_list(graph, id, value, "sh:languageIn")?
+                let ranges: Vec<str> = []
+                for member in list.members { ranges.push(string_parameter(member, id, name)?) }
+                shape.constraints.push(.LanguageIn(move ranges))
+            },
+            "uniqueLang" => {
+                if !is_property { fail shape_error(id, "sh:uniqueLang requires a property shape") }
+                let _ = boolean_parameter(value, id, name)?
+                // SHACL activates this constraint for the RDF term true, not "1"^^xsd:boolean.
+                if value is .Value(literal) && literal.lexical == "true" { shape.constraints.push(.UniqueLang) }
+            },
             _ => fail shape_error(id, "unsupported SHACL feature sh:$name"),
         }
     }
@@ -434,6 +472,30 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
 // in one input does not identify a blank node in the other.
 priv fn contains_shape_value(terms: Set<semantic.rdf.Object>, value: semantic.rdf.Object) -> bool {
     !(value is .Resource(.Blank(_))) && terms.contains(value)
+}
+
+priv fn term_string(value: semantic.rdf.Object) -> Option<str> {
+    match value {
+        .Resource(.Iri(iri)) => .Some(iri.clone()),
+        .Value(literal) => .Some(literal.lexical.clone()),
+        .Resource(.Blank(_)) => .None,
+    }
+}
+
+priv fn matches_length(value: semantic.rdf.Object, limit: u64, minimum: bool) -> bool {
+    let text = term_string(value) ?? return false
+    let length: u64 = 0
+    for scalar in text.chars() { length += 1 }
+    if minimum { length >= limit } else { length <= limit }
+}
+
+priv fn matches_language(value: semantic.rdf.Object, ranges: Vec<str>) -> bool {
+    if value is .Value(literal) && literal.kind is .Language(tag) {
+        for range in ranges {
+            if semantic.sparql.language_match(tag, range) { return true }
+        }
+    }
+    false
 }
 
 priv fn matches_kind(kind: Kind, value: semantic.rdf.Object) -> bool {
@@ -704,6 +766,48 @@ priv fn check(mut report: Report, validation: Validation, mut checked: Map<Check
                 if !contains_shape_value(found, required) {
                     if !emit_results { return false }
                     violation(mut report, shape, focus, .None, "HasValue", "missing required value ${object_text(required)}")
+                }
+            },
+            .Length { limit, minimum } => {
+                for item in found.items_view() {
+                    if !matches_length(item, limit, minimum) {
+                        if !emit_results { return false }
+                        let component = if minimum { "MinLength" } else { "MaxLength" }
+                        let bound = if minimum { "at least" } else { "at most" }
+                        violation(mut report, shape, focus, .Some(item.clone()), component,
+                            "expected a string representation with $bound $limit characters")
+                    }
+                }
+            },
+            .Pattern(pattern) => {
+                let work = pattern.work()
+                for item in found.items_view() {
+                    let text = term_string(item)
+                    if !(text is .Some(input) && regex.find_first_bytes(pattern, mut work, input, 0).is_some()) {
+                        if !emit_results { return false }
+                        violation(mut report, shape, focus, .Some(item.clone()), "Pattern", "value does not match sh:pattern")
+                    }
+                }
+            },
+            .LanguageIn(ranges) => {
+                for item in found.items_view() {
+                    if !matches_language(item, ranges) {
+                        if !emit_results { return false }
+                        violation(mut report, shape, focus, .Some(item.clone()), "LanguageIn", "value has no matching language tag")
+                    }
+                }
+            },
+            .UniqueLang => {
+                let seen: Set<str> = Set.new()
+                let duplicates: Set<str> = Set.new()
+                for item in found.items_view() {
+                    if item is .Value(literal) && literal.kind is .Language(tag) && !tag.is_empty() {
+                        let normalized = std.text.ascii_lower_str(tag)
+                        if !seen.insert(normalized.clone()) && duplicates.insert(normalized.clone()) {
+                            if !emit_results { return false }
+                            violation(mut report, shape, focus, .None, "UniqueLang", "more than one value has language tag @$normalized")
+                        }
+                    }
                 }
             },
         }

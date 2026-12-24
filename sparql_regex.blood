@@ -197,6 +197,18 @@ priv fn xpath_pattern(text: str, options: RegexOptions) -> Option<str> {
     .Some(move out)
 }
 
+priv fn compile_xpath(pattern: str, options: RegexOptions) -> Option<regex.Pike> {
+    let translated = xpath_pattern(pattern, options) ?? return .None
+    .Some(regex.pike_unicode(translated) catch { regex.Refused { .. } => return .None })
+}
+
+/// Compile a pattern with the same XPath syntax and flags used by SPARQL REGEX.
+pub fn compile_regex(pattern: str, flags: str) -> Option<regex.Pike> {
+    let options = regex_options(flags) ?? return .None
+    let source = if options.free_spacing && !options.quoted { strip_regex_spacing(pattern) } else { pattern.clone() }
+    compile_xpath(source, options)
+}
+
 priv enum Replacement {
     Text(str),
     Capture(str),
@@ -289,8 +301,7 @@ dataset: DatasetIndex, active: GraphIndex) -> Option<semantic.rdf.Object> needs 
     let .Some(options) = options else { return .None }
     let pattern_text = if options.free_spacing && !options.quoted { strip_regex_spacing(args[0]) } else { args[0].clone() }
     if refuse(dataset.budget, .Time, pattern_text.len().saturating_mul(input.lexical.len()) > MAX_REGEX_WORK) { return .None }
-    let .Some(translated) = xpath_pattern(pattern_text, options) else { return .None }
-    let pattern = regex.pike_unicode(translated) catch { regex.Refused { .. } => return .None }
+    let .Some(pattern) = compile_xpath(pattern_text, options) else { return .None }
     if replace { return replace_matches(input, pattern, args[1], options.quoted, dataset.budget) }
     let work = pattern.work()
     .Some(bool_term(regex.find_first_bytes(pattern, mut work, input.lexical, 0).is_some()))

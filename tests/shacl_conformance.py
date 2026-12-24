@@ -2,9 +2,11 @@
 """Run selected W3C SHACL 1.0 fixtures against a built semantic binary."""
 
 import argparse
+import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote, urlsplit
 
 from conformance_support import checkout, command
 
@@ -24,10 +26,15 @@ CASES = (
     "core/node/datatype-002.ttl",
     "core/node/hasValue-001.ttl",
     "core/node/in-001.ttl",
+    "core/node/languageIn-001.ttl",
+    "core/node/maxLength-001.ttl",
+    "core/node/minLength-001.ttl",
     "core/node/node-001.ttl",
     "core/node/not-001.ttl",
     "core/node/not-002.ttl",
     "core/node/or-001.ttl",
+    "core/node/pattern-001.ttl",
+    "core/node/pattern-002.ttl",
     "core/node/xone-001.ttl",
     "core/path/path-alternative-001.ttl",
     "core/path/path-inverse-001.ttl",
@@ -43,10 +50,17 @@ CASES = (
     "core/property/datatype-003.ttl",
     "core/property/hasValue-001.ttl",
     "core/property/in-001.ttl",
+    "core/property/languageIn-001.ttl",
+    "core/property/maxLength-001.ttl",
+    "core/property/minLength-001.ttl",
     "core/property/node-001.ttl",
     "core/property/node-002.ttl",
     "core/property/not-001.ttl",
     "core/property/or-001.ttl",
+    "core/property/pattern-001.ttl",
+    "core/property/pattern-002.ttl",
+    "core/property/uniqueLang-001.ttl",
+    "core/property/uniqueLang-002.ttl",
     "core/targets/targetObjectsOf-001.ttl",
     "core/targets/targetSubjectsOf-001.ttl",
     "core/targets/targetSubjectsOf-002.ttl",
@@ -79,6 +93,13 @@ CONSTRUCT { ?s ?p ?o } WHERE {
     FILTER NOT EXISTS { ?report a sh:ValidationReport ; sh:result* ?s }
 }
 """
+GRAPHS = """
+PREFIX mf: <http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#>
+PREFIX sht: <http://www.w3.org/ns/shacl-test#>
+SELECT ?data ?shapes WHERE {
+    ?test a sht:Validate ; mf:action [ sht:dataGraph ?data ; sht:shapesGraph ?shapes ] .
+}
+"""
 
 
 def query(binary, source, text):
@@ -88,12 +109,24 @@ def query(binary, source, text):
 
 
 def check_case(binary, fixture, workspace):
-    # These fixtures use the same document for data and shapes and embed the
-    # expected report in it. Keep the report separate from the validation input.
+    inputs = command(binary, "query", fixture, "--format", "json", "-e", GRAPHS)
+    inputs.check_returncode()
+    bindings = json.loads(inputs.stdout)["results"]["bindings"]
+    if len(bindings) != 1:
+        raise ValueError("expected one validation action")
     source = workspace / "input.ttl"
+    graphs = {}
+    for name in ("data", "shapes"):
+        uri = urlsplit(bindings[0][name]["value"])
+        path = Path(unquote(uri.path)).resolve()
+        if uri.scheme != "file" or uri.netloc or not path.is_relative_to(fixture.parent.resolve()):
+            raise ValueError(f"expected a local {name} graph next to the fixture")
+        graphs[name] = source if path == fixture.resolve() else path
+    if source in graphs.values():
+        # Some fixtures embed the expected report alongside the input graph.
+        source.write_text(query(binary, fixture, INPUT), encoding="utf-8")
     expected = workspace / "expected.ttl"
     actual = workspace / "actual.ttl"
-    source.write_text(query(binary, fixture, INPUT), encoding="utf-8")
     # Generated messages are implementation-specific, but the custom message
     # case requires exact preservation, including its language tag.
     report_query = REPORT
@@ -103,7 +136,7 @@ def check_case(binary, fixture, workspace):
     conforms = query(binary, expected, "ASK { [] a sh:ValidationReport ; sh:conforms true }") == "true\n"
     status = 0 if conforms else 1
 
-    result = command(binary, "validate", source, "--shapes", source, "--format", "turtle")
+    result = command(binary, "validate", graphs["data"], "--shapes", graphs["shapes"], "--format", "turtle")
     if result.returncode != status or result.stderr:
         raise ValueError(f"expected exit {status}, got {result.returncode}: {result.stderr.strip()}")
     actual.write_text(result.stdout, encoding="utf-8")
