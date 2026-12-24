@@ -23,6 +23,21 @@ priv fn scoped(node: semantic.rdf.Node, source: u64) -> semantic.rdf.Node {
     }
 }
 
+priv fn rescope(mut triples: Vec<semantic.rdf.Triple>, source: u64) {
+    for triple in mut triples {
+        if triple.subject is .Blank(_) { triple.subject = scoped(triple.subject, source) }
+        if triple.object is .Resource(.Blank(label)) { triple.object = .Resource(.Blank("s${source}_$label")) }
+    }
+}
+
+/// Adds one graph to another in place, labeling blank nodes as a `Merger` given both graphs would.
+/// Unlike a `Merger`, keeps duplicate triples.
+pub fn append_in_place(mut graph: Vec<semantic.rdf.Triple>, move more: Vec<semantic.rdf.Triple>) {
+    rescope(mut graph, 0)
+    rescope(mut more, 1)
+    graph.append_move(move more)
+}
+
 priv fn append_graph(mut merger: Merger, triples: Vec<semantic.rdf.Triple>, name: Option<semantic.rdf.Node>) {
     // Create the entry even for an empty graph.
     let graph_index: Option<u64> = if name is .Some(node) {

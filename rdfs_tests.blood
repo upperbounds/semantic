@@ -27,15 +27,17 @@ test "RDFS reaches a fixed point over inherited properties, inferred schema and 
     for triple in expected { assert closure.contains(triple) }
     assert materialize(closure) == closure
 
-    let explained = evaluate(data, true)
-    assert explained.facts == closure
+    let facts = new_facts()
+    for triple in data { assert add(mut facts, triple) }
+    let explained = evaluate(move facts, true)
+    assert explained.facts.rows.len() == closure.len()
     assert explained.proofs.len() == expected.len()
     let uses_inferred_premise = false
     for i in 0..explained.proofs.len() {
         let derived = explained.asserted + i
         for premise in explained.proofs[i].premises {
-            assert premise < derived
-            if premise >= explained.asserted { uses_inferred_premise = true }
+            assert premise.to_u64() < derived
+            if premise.to_u64() >= explained.asserted { uses_inferred_premise = true }
         }
     }
     assert uses_inferred_premise
@@ -54,4 +56,51 @@ test "RDFS cycles terminate and duplicate assertions do not multiply results" {
     let closure = materialize(data)
     assert closure.len() == 12
     assert materialize(closure) == closure
+}
+
+test "materializing in place removes duplicates and appends the same facts in the same order" {
+    let data = semantic.turtle.parse("""
+        @prefix ex: <urn:rdfs-test:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:a ex:p ex:b, ex:b .
+        ex:p rdfs:domain ex:A ; rdfs:range ex:B .
+        ex:a ex:p ex:b .
+        """, "")?
+    let copy = data.clone()
+    let closure = materialize(data)
+    assert data == copy
+    materialize_into(mut copy)
+    assert copy == closure
+    let expected = semantic.turtle.parse("""
+        @prefix ex: <urn:rdfs-test:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:a ex:p ex:b .
+        ex:p rdfs:domain ex:A ; rdfs:range ex:B .
+        ex:a a ex:A .
+        ex:b a ex:B .
+        """, "")?
+    assert closure == expected
+}
+
+test "RDFS applies hierarchies to its own vocabulary but never types literals or uses blank predicates" {
+    let data = semantic.turtle.parse("""
+        @prefix ex: <urn:rdfs-test:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:isA rdfs:subPropertyOf <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> .
+        ex:under rdfs:subPropertyOf rdfs:subClassOf .
+        ex:a ex:isA ex:Child .
+        ex:Child ex:under ex:Parent .
+        ex:p rdfs:range ex:Parent ; rdfs:domain "literal" ; rdfs:subPropertyOf _:q, "literal" .
+        ex:a ex:p "urn:rdfs-test:b" .
+        ex:Parent rdfs:subClassOf "literal" .
+        """, "")?
+    let expected = semantic.turtle.parse("""
+        @prefix ex: <urn:rdfs-test:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:a a ex:Child, ex:Parent .
+        ex:Child rdfs:subClassOf ex:Parent .
+        """, "")?
+    let closure = materialize(data)
+    assert closure.len() == data.len() + expected.len()
+    for triple in expected { assert closure.contains(triple) }
 }

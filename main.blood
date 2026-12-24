@@ -258,10 +258,8 @@ priv fn load_rdfs_input(files: Vec<str>, from: Option<semantic.format.Format>, b
         if !vocabulary.dataset.named_graphs.is_empty() {
             fail failed("$path: RDFS inference requires a single schema graph; named graphs are not supported")
         }
-        let merger = semantic.merge.Merger.new()
-        merger.append_default_graph(data.document.dataset.default_graph)
-        merger.append_default_graph(vocabulary.dataset.default_graph)
-        data.document.dataset = semantic.merge.Merger.finish(move merger)
+        // Inference removes the duplicates.
+        semantic.merge.append_in_place(mut data.document.dataset.default_graph, move vocabulary.dataset.default_graph)
         for name in semantic.load.merge_prefixes(mut data.document.prefixes, vocabulary.prefixes) {
             if !data.conflicts.contains(name) { data.conflicts.push(name.clone()) }
         }
@@ -277,7 +275,7 @@ priv fn load_data(files: Vec<str>, from: Option<semantic.format.Format>, base: O
         return load_selected(files, from, base, graph)?
     }
     let data = load_rdfs_input(files, from, base, schema, graph)?
-    data.document.dataset.default_graph = semantic.rdfs.materialize(data.document.dataset.default_graph)
+    semantic.rdfs.materialize_into(mut data.document.dataset.default_graph)
     move data
 }
 
@@ -443,11 +441,11 @@ priv fn infer_rdfs(path: str, explain: bool, schema: Option<str>, from: Option<s
     let format = input_format(path, from)?
     check_base(path, format, base)?
     let document = load_rdfs_input([path.clone()], from, base, schema, .None)?.document
-    let graph = document.dataset.default_graph
     let output = if explain {
-        semantic.rdfs.explain(graph, document.prefixes)
+        semantic.rdfs.explain(document.dataset.default_graph, document.prefixes)
     } else {
-        semantic.turtle.write(semantic.rdfs.materialize(graph), document.prefixes)
+        semantic.rdfs.materialize_into(mut document.dataset.default_graph)
+        semantic.turtle.write(document.dataset.default_graph, document.prefixes)
     }
     write_text(output)?
 }
