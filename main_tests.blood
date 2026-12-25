@@ -66,6 +66,71 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
     }
 }
 
+// Runs one command line in a folder with a project file.
+priv fn project_command(settings: str, args: Vec<str>, stdin: str) -> Outcome fails { std.sys.IoError, std.Malformed } {
+    provide {
+        std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed
+    } {
+        std.sys.write_text("semantic.ttl", settings)?
+        std.sys.write_text("ann.ttl", PEOPLE)?
+        std.sys.write_text("bob.ttl", "@prefix ex: <urn:other:> .\n<urn:ex:b> <urn:ex:name> \"Bob\" ; <urn:ex:nam> 1 .\n")?
+        std.sys.write_text("model.ttl", """
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:ex:name> a <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> ; rdfs:domain <urn:ex:Person> .
+            """)?
+        std.sys.write_text("rules.ttl", """
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:shape> sh:targetClass <urn:ex:Person> ; sh:property [ sh:path <urn:ex:name> ; sh:maxCount 0 ] .
+            """)?
+        std.sys.write_text("names.rq", "SELECT ?name { ?s ex:name ?name } ORDER BY ?name")?
+        std.sys.Stdio.Capture.feed_text(stdin)
+        for arg in args { std.sys.Env.Test.push_arg(arg) }
+        let status = run_command()
+        Outcome { status, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+test "commands without data files use the project" {
+    let settings = "@prefix ex: <urn:ex:> . [] :data \"ann.ttl\", \"bob.ttl\" ."
+    // The project's prefix settles the conflict between the two files.
+    let commands: Vec<Vec<str>> = [
+        ["query", "names.rq"], ["query", "-e", "SELECT ?name { ?s ex:name ?name } ORDER BY ?name"], ["query", "-"],
+    ]
+    for args in commands {
+        let found = project_command(settings, args, "SELECT ?name { ?s ex:name ?name } ORDER BY ?name")?
+        assert found.status == 0 && found.err.is_empty()
+        assert found.out == "?name\n\"Ann\"\n\"Bob\"\n"
+    }
+    assert project_command(settings, ["inspect"], "")?.out.contains("ex:name")
+    let checked = project_command(settings, ["validate"], "")?
+    assert checked.status == 0
+    assert checked.err == "Using semantic.ttl: 2 data files, no shapes\n"
+    assert checked.out == "ann.ttl: valid turtle, 1 triple\nbob.ttl: valid turtle, 2 triples\n"
+}
+
+test "a project supplies shapes and settings" {
+    let settings = "[] :data \"ann.ttl\", \"bob.ttl\", \"model.ttl\" ; :shapes \"rules.ttl\" ; :check-terms true ; :rdfs true ."
+    let found = project_command(settings, ["validate"], "")?
+    assert found.status == 1
+    // Only inference makes Ann and Bob people.
+    assert found.out.contains("urn:ex:a") && found.out.contains("urn:ex:b")
+    assert found.err.starts_with("Using semantic.ttl: 3 data files, 1 shapes file\n")
+    assert found.err.contains("<urn:ex:nam> is not defined")
+    assert project_command(settings, ["validate", "-q"], "")?.err.is_empty()
+    assert project_command(settings, ["query", "-e", "ASK { ?s a <urn:ex:Person> }"], "")?.out == "true\n"
+}
+
+test "named data files replace the project" {
+    // This project could not be used, so reading it would be an error.
+    let broken = "[] :data \"missing.ttl\" ."
+    assert project_command(broken, ["query", "ann.ttl", "names.rq"], "")?.out == "?name\n\"Ann\"\n"
+    assert project_command(broken, ["validate", "ann.ttl"], "")?.err.is_empty()
+    assert project_command(broken, ["inspect", "ann.ttl"], "")?.status == 0
+    let failed = project_command(broken, ["validate"], "")?
+    assert failed.status == 2 && failed.out.is_empty()
+    assert failed.err == "semantic.ttl: :data \"missing.ttl\" matches no files\n"
+}
+
 test "query accepts files, inline text, standard input and options in any position" {
     let commands: Vec<Vec<str>> = [
         ["query", "people.ttl", "names.rq"],

@@ -1,0 +1,198 @@
+/// The project file, which lists the data and shapes of a folder so that commands need no files.
+namespace semantic.project
+
+/// The name commands look for, in the current folder and then in each folder above it.
+pub const NAME: str = "semantic.ttl"
+
+priv const SETTINGS: str = "urn:semantic:project:"
+
+/// What a project file says, with patterns replaced by the files they match.
+pub struct Project {
+    /// The path of the project file.
+    path: str,
+    data: Vec<str>,
+    shapes: Vec<str>,
+    check_terms: bool,
+    rdfs: bool,
+    /// The prefixes it declares, for use in queries.
+    prefixes: Map<str, str>,
+}
+
+pub struct Error { pub message: str }
+
+// The text of a project file, before looking for files.
+priv struct Settings {
+    data: Vec<str>,
+    shapes: Vec<str>,
+    check_terms: bool,
+    rdfs: bool,
+    prefixes: Map<str, str>,
+}
+
+priv fn flag(name: str, value: semantic.rdf.Object) -> bool fails { Error } {
+    if value is .Value(literal) {
+        if literal.lexical == "true" { return true }
+        if literal.lexical == "false" { return false }
+    }
+    fail Error { message: ":$name must be true or false" }
+}
+
+priv fn pattern(name: str, value: semantic.rdf.Object) -> str fails { Error } {
+    if value is .Value(literal) && !literal.lexical.is_empty() { return literal.lexical.clone() }
+    fail Error { message: ":$name needs a file name in quotes, such as \"data/*.ttl\"" }
+}
+
+priv fn read_settings(text: str) -> Settings fails { Error, semantic.syntax.ParseError } {
+    // The settings need no declaration. `semantic:` still works when `:` has another meaning.
+    let supplied: Map<str, str> = Map.new()
+    supplied.insert("", SETTINGS.clone())
+    supplied.insert("semantic", SETTINGS.clone())
+    let document = semantic.turtle.parse_with_prefixes(text, "", supplied)?
+    let settings = Settings { data: [], shapes: [], check_terms: false, rdfs: false, prefixes: Map.new() }
+    let names = document.prefixes.keys_view()
+    let iris = document.prefixes.values_view()
+    for i in 0..names.len() {
+        if iris[i] != SETTINGS { settings.prefixes.insert(names[i].clone(), iris[i].clone()) }
+    }
+    let known: Vec<str> = ["data", "shapes", "check-terms", "rdfs"]
+    let seen: Set<str> = Set.new()
+    for triple in document.dataset.default_graph {
+        let name = if triple.predicate.starts_with(SETTINGS) {
+            triple.predicate[SETTINGS.len()..triple.predicate.len()].clone()
+        } else {
+            fail Error { message: "<${triple.predicate}> is not a project setting; use :data, :shapes, :check-terms, or :rdfs" }
+        }
+        match name {
+            "data" => settings.data.push(pattern(name, triple.object)?),
+            "shapes" => settings.shapes.push(pattern(name, triple.object)?),
+            "check-terms" => { settings.check_terms = flag(name, triple.object)? },
+            "rdfs" => { settings.rdfs = flag(name, triple.object)? },
+            _ => {
+                let hint = if semantic.sparql.similar_name(name, known) is .Some(near) { "; did you mean :$near?" } else {
+                    "; use :data, :shapes, :check-terms, or :rdfs"
+                }
+                fail Error { message: ":$name is not a project setting$hint" }
+            },
+        }
+        let first = seen.insert(name.clone())
+        if !first && (name == "check-terms" || name == "rdfs") { fail Error { message: ":$name is set more than once" } }
+    }
+    if settings.data.is_empty() { fail Error { message: "no data files; list them with :data" } }
+    move settings
+}
+
+// Whether a file name matches a pattern in which `*` stands for any text and `?` for one character.
+priv fn name_matches(name: str, wanted: str) -> bool {
+    // As in a shell, hidden files must be asked for.
+    if name.starts_with(".") && !wanted.starts_with(".") { return false }
+    let n = std.bytes.of_str(name)
+    let w = std.bytes.of_str(wanted)
+    let i: u64 = 0
+    let j: u64 = 0
+    // Where to try again after the latest star, once it takes one more byte.
+    let star: Option<u64> = .None
+    let resume: u64 = 0
+    while i < n.len() {
+        if j < w.len() && w[j] == '*' {
+            star = .Some(j)
+            resume = i
+            j += 1
+        } else if j < w.len() && (w[j] == '?' || w[j] == n[i]) {
+            i += 1
+            // The rest of a character that takes several bytes.
+            if w[j] == '?' { while i < n.len() && (n[i] & 0xC0) == 0x80 { i += 1 } }
+            j += 1
+        } else if star is .Some(at) {
+            resume += 1
+            i = resume
+            j = at + 1
+        } else {
+            return false
+        }
+    }
+    while j < w.len() && w[j] == '*' { j += 1 }
+    j == w.len()
+}
+
+priv fn entries(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    // A folder that is missing or cannot be read matches nothing, which is reported for the whole pattern.
+    std.sys.Fs.list(if folder.is_empty() { "." } else { folder }) catch { std.sys.IoError { .. } => [] }
+}
+
+// Adds the files under `folder` that match the segments from `at` on. `folder` is empty or ends with a slash.
+priv fn expand(mut found: Vec<str>, folder: str, segments: Vec<str>, at: u64) needs { std.sys.Fs } {
+    let wanted = segments[at]
+    let last = at + 1 == segments.len()
+    if wanted == "**" && !last {
+        expand(mut found, folder, segments, at + 1)
+        for entry in entries(folder) {
+            // Only real folders, so links cannot lead in a circle.
+            if entry.kind == .Dir && !entry.name.starts_with(".") { expand(mut found, "$folder${entry.name}/", segments, at) }
+        }
+        return
+    }
+    if !wanted.contains("*") && !wanted.contains("?") {
+        if !last { return expand(mut found, "$folder$wanted/", segments, at + 1) }
+        let path = "$folder$wanted"
+        let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return }
+        if stat.kind != .Dir { found.push(move path) }
+        return
+    }
+    for entry in entries(folder) {
+        if !name_matches(entry.name, wanted) { continue }
+        if !last {
+            if entry.kind != .File { expand(mut found, "$folder${entry.name}/", segments, at + 1) }
+        } else if entry.kind != .Dir {
+            found.push("$folder${entry.name}")
+        }
+    }
+}
+
+priv fn matching(folder: str, patterns: Vec<str>, name: str, project: str) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let files: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for wanted in patterns {
+        let found: Vec<str> = []
+        if wanted.starts_with("/") {
+            let rest = wanted[1..wanted.len()].clone()
+            expand(mut found, "/", rest.split("/"), 0)
+        } else {
+            expand(mut found, folder, wanted.split("/"), 0)
+        }
+        // The project file is not data, even when a pattern such as *.ttl matches it.
+        let found = found.filter { file => file != project }
+        if found.is_empty() { fail Error { message: ":$name \"$wanted\" matches no files" } }
+        found.sort()
+        for file in found { if seen.insert(file.clone()) { files.push(file.clone()) } }
+    }
+    move files
+}
+
+/// Finds the project file for the current folder. Its patterns are relative to its own folder.
+pub fn find() -> Option<Project> needs { std.sys.Fs } fails { Error } {
+    let here = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => return .None }
+    let depth = here.split("/").filter({ part => !part.is_empty() }).len()
+    let folder = ""
+    for _ in 0..depth + 1 {
+        let path = "$folder$NAME"
+        if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } { return .Some(open(folder, path)?) }
+        folder = "../$folder"
+    }
+    .None
+}
+
+priv fn open(folder: str, path: str) -> Project needs { std.sys.Fs } fails { Error } {
+    try {
+        let settings = read_settings(std.sys.Fs.read_text(path)?)?
+        Project {
+            data: matching(folder, settings.data, "data", path)?,
+            shapes: matching(folder, settings.shapes, "shapes", path)?,
+            path: path.clone(), check_terms: settings.check_terms, rdfs: settings.rdfs, prefixes: settings.prefixes.clone(),
+        }
+    } catch {
+        Error { message } => fail Error { message: "$path: $message" },
+        semantic.syntax.ParseError { line, column, message } => fail Error { message: "$path:$line:$column: $message" },
+        std.Malformed { .. } => fail Error { message: "$path: invalid UTF-8" },
+        std.sys.IoError { kind, .. } => fail Error { message: "$path: ${kind.message()}" },
+    }
+}

@@ -166,8 +166,18 @@ pub struct Document {
 
 /// Parses Turtle, or TriG when `allow_graphs` is set, and keeps its prefixes.
 pub fn parse_document(text: str, base: str, allow_graphs: bool) -> Document fails { semantic.syntax.ParseError } {
+    read_document(semantic.internal.reader.Reader.new(base, text)?, text, allow_graphs)?
+}
+
+/// Parses Turtle that can use `prefixes` without declaring them. Its own declarations win.
+pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Document fails { semantic.syntax.ParseError } {
+    read_document(semantic.internal.reader.Reader.new(base, text)?.with_prefixes(prefixes), text, false)?
+}
+
+priv fn read_document(move reader: semantic.internal.reader.Reader, text: str, allow_graphs: bool) -> Document
+fails { semantic.syntax.ParseError } {
     let p = Parser {
-        reader: semantic.internal.reader.Reader.new(base, text)?,
+        reader: move reader,
         dataset: semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() },
         graph: .None,
     }

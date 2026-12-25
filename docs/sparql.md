@@ -42,6 +42,8 @@ The query engine supports:
 - `LIMIT` and `OFFSET` in either order
 - Turtle-style abbreviations such as `a`, `;`, and `,`
 
+In a folder with a [project file](cli.md#project-files), leave out the data files: `./semantic query overdue.rq`.
+
 ## Prefixes, base IRIs, and warnings
 
 A query can use any prefix its data files declare, including prefixes in a JSON-LD document's outermost inline context. The query's own `PREFIX` declarations take precedence. If the data files give one prefix different meanings, the query must declare it. N-Triples and N-Quads have no prefixes to supply. Declare every prefix in queries you want to run in other SPARQL tools.

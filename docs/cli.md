@@ -23,6 +23,39 @@ The input format comes from the file extension, in any letter case. For other na
 - **RDF/XML entities:** entities that the document declares itself, such as `&xsd;`, work in text and attributes. External entities and DTDs are never loaded, and expansion stops with an error at 16 levels or at about 1 MB plus 10 times the size of the document. Entities that contain markup, and default attribute values in a `DOCTYPE`, are errors.
 - **XML literals:** `rdf:parseType="Literal"` content is stored as exclusive canonical XML, with its comments.
 
+## Project files
+
+Leaving a file out of a command can give an incomplete answer without an error. To avoid listing files each time, put a `semantic.ttl` in the project folder:
+
+```turtle
+@prefix ex: <https://example.org/ns#> .
+
+[] :data "ontology.ttl", "data/**/*.ttl" ;
+   :shapes "shapes/*.ttl" ;
+   :check-terms true .
+```
+
+`inspect`, `query`, and `validate` use it when you name no data files:
+
+```sh
+./semantic validate
+./semantic query overdue.rq
+./semantic query -e 'SELECT * { ?s a ex:Task }'
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `:data` | The data files, including any ontology |
+| `:shapes` | The SHACL shapes for `validate` |
+| `:check-terms` | `true` to always use [`--check-terms`](validation.md#undefined-classes-and-properties) |
+| `:rdfs` | `true` to always use `--rdfs`, except when `validate` has no shapes |
+
+- **Finding it:** commands look in the current folder, then in each folder above it, and use the first one they find. File names in it are relative to its own folder.
+- **Patterns:** `*` stands for any text in a name, `?` for one character, and `**` for any number of folders. Hidden files are skipped, and so is the project file itself. A name or pattern that matches no files is an error.
+- **Naming files yourself:** if a command names any data file, the project file is ignored. With only `--shapes`, `validate` checks the project's data against those shapes instead.
+- **Prefixes:** queries can use the prefixes declared here, which take precedence over those in the data files. The settings themselves need no declaration. To use the empty prefix for your own terms, declare it and write the settings as `semantic:data`, `semantic:shapes`, and so on.
+- `validate` prints the project file it used on standard error, unless you pass `--quiet`.
+
 ## Scripts, CI, and agents
 
 Use `-` to read standard input, with `--from` to name its format:

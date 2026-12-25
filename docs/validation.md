@@ -78,6 +78,12 @@ The check looks at the files as loaded, before `--rdfs` adds anything. With
 not change the results, the report, or the exit status, and `--quiet` hides its
 warnings.
 
+## Projects
+
+To validate without listing files each time, describe the folder once in a
+[project file](cli.md#project-files). `./semantic validate` then checks all its data
+against all its shapes, from the project folder or any folder inside it.
+
 ## Named graphs and inference
 
 To validate one named data graph, pass its absolute IRI:
