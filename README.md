@@ -59,6 +59,8 @@ blood build semantic.main -o semantic
 ./semantic --help
 ```
 
+Release builds add `--lto full`, which makes `semantic` 10% to 20% faster and slightly smaller. It takes a few times longer to build, and on Linux it needs `ld.lld`.
+
 ## Quickstart
 
 These commands use the files in [`examples/`](examples). Run them from a copy of this repository, with `semantic` built or copied into its root.

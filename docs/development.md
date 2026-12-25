@@ -64,8 +64,10 @@ Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout a
 
 ## SPARQL benchmark
 
+CI and release builds use `--lto full`. Without it, adding code anywhere can change which functions the compiler inlines, and so the speed of code that did not change. Use it for both builds when comparing speed. The results below came from builds without it.
+
 ```sh
-blood build semantic.main -o semantic
+blood build semantic.main --lto full -o semantic
 python3 tests/sparql_benchmark.py
 python3 tests/sparql_benchmark.py --sizes 1000 4000 10000 --repeats 5 --json > benchmark.json
 ```
