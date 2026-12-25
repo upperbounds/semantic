@@ -90,8 +90,8 @@ pub enum Args {
         @cli.Command(value_name: "FORMAT") from: Option<semantic.format.Format>,
         /// Base IRI for relative IRIs
         @cli.Command(value_name: "IRI") base: Option<str>,
-        /// Local RDF file containing SHACL shapes
-        @cli.Command(value_name: "FILE") shapes: Option<str>,
+        /// Local RDF file containing SHACL shapes; repeat it to combine several
+        @cli.Command(value_name: "FILE") shapes: Vec<str>,
         /// Validate only the named data graph with this IRI
         @cli.Command(value_name: "IRI") graph: Option<str>,
         /// SHACL report format [default: text]
@@ -100,6 +100,8 @@ pub enum Args {
         rdfs: bool,
         /// Local RDF schema to merge with the data in RDFS mode
         @cli.Command(value_name: "FILE") schema: Option<str>,
+        /// Do not print warnings
+        @cli.Command(short: "q") quiet: bool,
         /// Input files
         @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
     },
@@ -376,13 +378,14 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     status
 }
 
-priv fn validate_shapes(files: Vec<str>, shapes: str, from: Option<semantic.format.Format>,
- base: Option<str>, format: ValidationFormat, rdfs: bool, schema: Option<str>, graph: Option<str>) -> u8
+priv fn validate_shapes(files: Vec<str>, shapes: Vec<str>, from: Option<semantic.format.Format>,
+ base: Option<str>, format: ValidationFormat, rdfs: bool, schema: Option<str>, graph: Option<str>, quiet: bool) -> u8
  needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     try {
-        if shapes == "-" { fail misused("--shapes requires a local RDF file") }
+        if shapes.contains("-") { fail misused("--shapes requires a local RDF file") }
         let data = load_data(files, from, base, rdfs, schema, graph)?.document.dataset
-        let shapes_graph = load(shapes, .None, .None)?.dataset
+        let shapes_graph = load_all(shapes, .None, .None)?.document.dataset
+        let shapes_name = std.text.join(shapes, ", ")
         if !data.named_graphs.is_empty() {
             fail misused("SHACL validation requires one data graph; use --graph IRI to select from named graphs")
         }
@@ -390,7 +393,10 @@ priv fn validate_shapes(files: Vec<str>, shapes: str, from: Option<semantic.form
             fail misused("SHACL validation requires one shapes graph; named graphs are not supported in --shapes")
         }
         let report = semantic.shacl.validate(data.default_graph, shapes_graph.default_graph) catch {
-            semantic.shacl.Error { message } => fail misused("$shapes: $message"),
+            semantic.shacl.Error { message } => fail misused("$shapes_name: $message"),
+        }
+        if !quiet {
+            for warning in report.warnings { std.sys.Stdio.eprintln("$shapes_name: warning: $warning") }
         }
         let output = match format {
             .Text => semantic.shacl.text(report),
@@ -589,8 +595,8 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             write_document(load_all(files, from, base)?.document, to, "merge")?
             0
         },
-        .Validate { from, base, shapes, format, rdfs, schema, graph, files } => {
-            if shapes is .Some(path) { return validate_shapes(files, path, from, base, format ?? .Text, rdfs, schema, graph)? }
+        .Validate { from, base, shapes, format, rdfs, schema, graph, quiet, files } => {
+            if !shapes.is_empty() { return validate_shapes(files, shapes, from, base, format ?? .Text, rdfs, schema, graph, quiet)? }
             if format.is_some() { fail misused("validate --format requires --shapes FILE") }
             if graph.is_some() { fail misused("validate --graph requires --shapes FILE") }
             if rdfs || schema.is_some() { fail misused("validate --rdfs and --schema require --shapes FILE") }

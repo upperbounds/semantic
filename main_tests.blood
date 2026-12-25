@@ -41,6 +41,10 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
         std.sys.write_text("named-schema.ttl", """
             <urn:ex:marker> <http://www.w3.org/2000/01/rdf-schema#domain> <urn:schema:Person> .
             """)?
+        std.sys.write_text("place-shapes.ttl", """
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            <urn:place-shape> sh:targetClass <urn:schema:Place> .
+            """)?
         std.sys.write_text("person-shapes.ttl", """
             @prefix sh: <http://www.w3.org/ns/shacl#> .
             <urn:shape> sh:targetClass <urn:schema:Person> ;
@@ -173,10 +177,14 @@ test "JSON-LD contexts supply prefixes" {
 test "SHACL validation distinguishes conformance, violations and failures" {
     let pass = semantic_command(["validate", "people.ttl", "--shapes", "shapes.ttl"], "", false)?
     assert pass.status == 0
-    assert pass.out == "Conforms\n"
+    assert pass.out == "Conforms: 1 shape, 1 item checked\n"
+    let both = semantic_command(
+        ["validate", "people.ttl", "--shapes", "shapes.ttl", "--shapes", "place-shapes.ttl"], "", false)?
+    assert both.status == 0 && both.out == pass.out
+    assert both.err == "shapes.ttl, place-shapes.ttl: warning: shape <urn:place-shape>: the data has no items of class <urn:schema:Place>\n"
     let violation = semantic_command(["validate", "other.ttl", "--shapes", "shapes.ttl", "--format", "turtle"], "", false)?
     assert violation.status == 1
-    assert violation.err.is_empty()
+    assert violation.err.contains("the data does not contain its target <urn:ex:a>")
     let triples = semantic.turtle.parse(violation.out, "")?
     assert triples.len() == 10
     assert violation.out.contains("sh:MinCountConstraintComponent")
@@ -215,7 +223,7 @@ test "SHACL selects one named graph before validating or applying its shared RDF
         assert direct.status == 1 && direct.out.contains("<urn:ex:name>")
         let private_graph = semantic_command(["validate", "-", "--from", dataset.0.clone(), "--graph", "urn:selected",
             "--shapes", "person-shapes.ttl", "--rdfs"], dataset.1, false)?
-        assert private_graph.status == 0 && private_graph.out == "Conforms\n"
+        assert private_graph.status == 0 && private_graph.out == "Conforms: nothing was checked\n"
         let shared_schema = semantic_command(["validate", "-", "--from", dataset.0.clone(), "--graph", "urn:selected",
             "--shapes", "person-shapes.ttl", "--rdfs", "--schema", "named-schema.ttl"], dataset.1, false)?
         assert shared_schema.status == 1 && shared_schema.out.contains("<urn:ex:a> <urn:ex:age>")
@@ -241,7 +249,9 @@ test "query and SHACL opt into the same RDFS graph as infer" {
     assert ambiguous.status == 1 && ambiguous.err.contains("define it differently")
 
     let checked = semantic_command(["validate", "people.ttl", "--shapes", "person-shapes.ttl"], "", false)?
-    assert checked.status == 0 && checked.out == "Conforms\n"
+    assert checked.status == 0 && checked.out == "Conforms: nothing was checked\n"
+    assert checked.err.contains("no items of class <urn:schema:Person>")
+    assert semantic_command(["validate", "-q", "people.ttl", "--shapes", "person-shapes.ttl"], "", false)?.err.is_empty()
     let inferred = semantic_command(["infer", "people.ttl", "--rdfs", "--schema", "schema.ttl"], "", false)?
     assert inferred.status == 0
     let piped = semantic_command(["validate", "-", "--from", "turtle", "--shapes", "person-shapes.ttl"], inferred.out, false)?

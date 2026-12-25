@@ -19,6 +19,8 @@ pub struct Error {
 pub struct Violation {
     pub focus: semantic.rdf.Object,
     pub shape: semantic.rdf.Node,
+    /// The closest shape with an IRI: this one, or else the one that led to it.
+    pub rule: Option<semantic.rdf.Node>,
     /// The predicate for a simple path, if present.
     pub path: Option<str>,
     pub complex_path: Option<ComplexPath>,
@@ -32,6 +34,13 @@ pub struct Violation {
 /// The result of a validation. The data conforms when there are no violations.
 pub struct Report {
     pub violations: Vec<Violation>,
+    /// How many shapes had a target that matched something, and how many different items they matched.
+    pub shapes: u64 = 0,
+    pub items: u64 = 0,
+    /// Parts of the shapes graph that checked nothing, which often means a misspelled name.
+    pub warnings: Vec<str> = [],
+    // The closest shape with an IRI around the one being checked.
+    rule: Option<semantic.rdf.Node> = .None,
 }
 
 priv struct Graph {
@@ -178,6 +187,14 @@ priv struct Shape {
     deactivated: bool,
     closed: bool,
     allowed_properties: Set<str>,
+    // Its position in `Validation.uses`.
+    place: u64,
+}
+
+// Whether a shape was checked, and whether its path found a value or its check failed.
+priv struct Use {
+    checked: std.cell.Cell<bool>,
+    reached: std.cell.Cell<bool>,
 }
 
 priv fn object_text(value: semantic.rdf.Object) -> str {
@@ -399,7 +416,7 @@ priv fn compile(graph: Graph, id: semantic.rdf.Node) -> Shape fails { Error } {
     let shape = Shape {
         id: id.clone(), path: move path, targets: Set.new(), classes: Set.new(),
         subjects_of: Set.new(), objects_of: Set.new(), properties: Set.new(), constraints: [],
-        severity: "${SH}Violation", messages: [], deactivated: false, closed: false, allowed_properties: Set.new(),
+        severity: "${SH}Violation", messages: [], deactivated: false, closed: false, allowed_properties: Set.new(), place: 0,
     }
     let class_type: semantic.rdf.Node = .Iri(RDFS_CLASS)
     if (declared_property || declared_node) && instance(graph, node, class_type) {
@@ -638,7 +655,7 @@ priv fn violation(mut report: Report, shape: Shape, focus: semantic.rdf.Object, 
         .Some(path.clone())
     } else { .None }
     report.violations.push(Violation {
-        focus: focus.clone(), shape: shape.id.clone(), path: move path, complex_path: move complex_path, value: move value,
+        focus: focus.clone(), shape: shape.id.clone(), rule: report.rule.clone(), path: move path, complex_path: move complex_path, value: move value,
         component: "${SH}${component}ConstraintComponent", severity: shape.severity.clone(),
         message: if shape.messages.is_empty() { message.clone() } else { shape.messages[0].lexical.clone() },
         messages: shape.messages.clone(),
@@ -648,6 +665,7 @@ priv fn violation(mut report: Report, shape: Shape, focus: semantic.rdf.Object, 
 priv struct Validation {
     data: Graph,
     shapes: Map<semantic.rdf.Node, Shape>,
+    uses: Vec<Use>,
     incoming: Map<semantic.rdf.Object, Vec<u64>>,
 }
 
@@ -768,6 +786,7 @@ priv fn conforms(validation: Validation, mut checked: Map<CheckKey, bool>, id: s
     let shape = validation.shapes.get_view(id) ?? return false
     let report = Report { violations: [] }
     let result = check(mut report, validation, mut checked, shape, focus, false)
+    if !result { validation.uses[shape.place].reached.set(true) }
     checked.insert(move key, result)
     result
 }
@@ -821,7 +840,11 @@ priv fn check(mut report: Report, validation: Validation, mut checked: Map<Check
  shape: Shape, focus: semantic.rdf.Object, emit_results: bool) -> bool {
     if shape.deactivated { return true }
     let found = path_values(validation, focus, shape.path)
+    validation.uses[shape.place].checked.set(true)
+    if !found.is_empty() { validation.uses[shape.place].reached.set(true) }
     let before = report.violations.len()
+    let named = emit_results && shape.id is .Iri(_)
+    let outer: Option<semantic.rdf.Node> = if named { std.mem.replace(mut report.rule, .Some(shape.id.clone())) } else { .None }
     if shape.closed {
         for item in found.items_view() {
             let .Resource(subject) = item else { continue }
@@ -1040,7 +1063,10 @@ priv fn check(mut report: Report, validation: Validation, mut checked: Map<Check
             }
         }
     }
-    report.violations.len() == before
+    if named { report.rule = move outer }
+    let passed = report.violations.len() == before
+    if !passed { validation.uses[shape.place].reached.set(true) }
+    passed
 }
 
 priv fn dependencies(shape: Shape) -> Vec<semantic.rdf.Node> {
@@ -1091,6 +1117,64 @@ priv fn shape_predicate(predicate: str) -> bool {
     }
 }
 
+priv fn node_text(node: semantic.rdf.Node) -> str { object_text(.Resource(node.clone())) }
+
+priv fn has_target(shape: Shape) -> bool {
+    !(shape.targets.is_empty() && shape.classes.is_empty() && shape.subjects_of.is_empty() && shape.objects_of.is_empty())
+}
+
+// Whether a value is the subject or object of any triple.
+priv fn occurs(data: Graph, value: semantic.rdf.Object) -> bool {
+    if value is .Resource(node) && data.subjects.contains(node) { return true }
+    data.triples.any { triple => triple.object == value }
+}
+
+// Reports targets that match nothing, as each often means a misspelled class or property.
+priv fn target_warnings(mut warnings: Vec<str>, data: Graph, shape: Shape) {
+    let name = node_text(shape.id)
+    for target in shape.targets.items_view() {
+        if !occurs(data, target) { warnings.push("shape $name: the data does not contain its target ${object_text(target)}") }
+    }
+    for class in shape.classes.items_view() {
+        let found = data.typed.items_view().any { subject => instance(data, .Resource(subject.clone()), class) }
+        if !found { warnings.push("shape $name: the data has no items of class ${node_text(class)}") }
+    }
+    for i in 0..2 {
+        let predicates: view Set<str> = if i == 0 { shape.subjects_of } else { shape.objects_of }
+        for predicate in predicates.items_view() {
+            if !data.triples.any({ triple => triple.predicate == predicate }) {
+                warnings.push("shape $name: the data does not use its target property <$predicate>")
+            }
+        }
+    }
+}
+
+// Finds the paths that gave no value for any item, by the name of their shape. Follows only the references that every item must
+// satisfy, because an alternative in sh:or can rightly go unused.
+priv fn unused_paths(mut unused: Map<str, Vec<str>>, validation: Validation, shape: Shape, rule: str,
+ mut seen: Set<semantic.rdf.Node>) {
+    if shape.deactivated || !seen.insert(shape.id.clone()) { return }
+    let name = if shape.id is .Iri(_) { node_text(shape.id) } else { rule.clone() }
+    let forbidden = shape.constraints.any { constraint => constraint is .MaxCount(0) }
+    if shape.path is .Some(path) && validation.uses[shape.place].checked.get() && !validation.uses[shape.place].reached.get() && !forbidden {
+        let text = ""
+        match path {
+            .Predicate(iri) => text.push("<$iri>"),
+            .Complex(complex) => write_path(mut text, complex.expression),
+        }
+        let slot = unused.ensure(name.clone(), [])
+        unused.push_at(slot, move text)
+    }
+    for id in shape.properties.items_view() {
+        if validation.shapes.get_view(id) is .Some(child) { unused_paths(mut unused, validation, child, name, mut seen) }
+    }
+    for constraint in shape.constraints {
+        if constraint is .Node(id) && validation.shapes.get_view(id) is .Some(child) {
+            unused_paths(mut unused, validation, child, name, mut seen)
+        }
+    }
+}
+
 /// Validate two separate RDF graphs with the supported subset of SHACL Core.
 pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>) -> Report fails { Error } {
     let shape_graph = index(shapes)
@@ -1108,10 +1192,13 @@ pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>
         if instance(shape_graph, node, node_type) || instance(shape_graph, node, property_type) { ids.insert(id.clone()) }
     }
     let compiled: Map<semantic.rdf.Node, Shape> = Map.new()
+    let uses: Vec<Use> = []
     let next: u64 = 0
     while next < ids.len() {
         let id = ids.items_view()[next].clone()
         let shape = compile(shape_graph, id)?
+        shape.place = next
+        uses.push(Use { checked: std.cell.Cell.new(false), reached: std.cell.Cell.new(false) })
         for referenced in dependencies(shape) { ids.insert(referenced.clone()) }
         compiled.insert(move id, move shape)
         next += 1
@@ -1134,11 +1221,25 @@ pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>
     }
     let data_graph = index(data)
     let incoming = incoming_edges(data_graph, compiled)
-    let validation = Validation { data: move data_graph, shapes: move compiled, incoming: move incoming }
+    let validation = Validation { data: move data_graph, shapes: move compiled, uses: move uses, incoming: move incoming }
     let checked: Map<CheckKey, bool> = Map.new()
     let report = Report { violations: [] }
+    let used: Set<semantic.rdf.Node> = Set.new()
+    for shape in validation.shapes.values_view() {
+        for id in dependencies(shape) { used.insert(id.clone()) }
+    }
+    let items: Set<semantic.rdf.Object> = Set.new()
+    let seen: Set<semantic.rdf.Node> = Set.new()
+    let unused: Map<str, Vec<str>> = Map.new()
     for shape in validation.shapes.values_view() {
         if shape.deactivated { continue }
+        if !has_target(shape) {
+            if !used.contains(shape.id) {
+                report.warnings.push("shape ${node_text(shape.id)}: it has no target, and no other shape uses it")
+            }
+            continue
+        }
+        target_warnings(mut report.warnings, validation.data, shape)
         let targets = shape.targets.clone()
         for class in shape.classes.items_view() {
             for subject in validation.data.typed.items_view() {
@@ -1154,8 +1255,20 @@ pub fn validate(data: Vec<semantic.rdf.Triple>, shapes: Vec<semantic.rdf.Triple>
         }
         for focus in targets.items_view() {
             let _ = check(mut report, validation, mut checked, shape, focus, true)
+            let _ = items.insert(focus.clone())
         }
+        if !targets.is_empty() { report.shapes += 1 }
     }
+    // A shape can be used by several others, so look only once all of them have run.
+    for shape in validation.shapes.values_view() {
+        if has_target(shape) { unused_paths(mut unused, validation, shape, node_text(shape.id), mut seen) }
+    }
+    let names = unused.keys_view()
+    let paths = unused.values_view()
+    for i in 0..names.len() {
+        report.warnings.push("shape ${names[i]}: no item it checked has a value for ${std.text.join(paths[i], ", ")}")
+    }
+    report.items = items.len()
     move report
 }
 
@@ -1187,12 +1300,20 @@ priv fn write_path(mut out: str, path: PathExpression) {
     }
 }
 
+priv fn counted(count: u64, noun: str) -> str { if count == 1 { "1 $noun" } else { "$count ${noun}s" } }
+
 /// Formats a report for reading in a terminal.
 pub fn text(report: Report) -> str {
-    if report.violations.is_empty() { return "Conforms\n" }
-    let out = "Does not conform (${report.violations.len()} validation results)\n"
+    let checked = if report.items == 0 {
+        "nothing was checked"
+    } else {
+        "${counted(report.shapes, "shape")}, ${counted(report.items, "item")} checked"
+    }
+    if report.violations.is_empty() { return "Conforms: $checked\n" }
+    let out = "Does not conform: ${counted(report.violations.len(), "validation result")}; $checked\n"
     for result in report.violations {
-        let shape: semantic.rdf.Object = .Resource(result.shape.clone())
+        // A blank node label means nothing outside the shapes file.
+        let shape: semantic.rdf.Object = .Resource(result.rule.clone() ?? result.shape.clone())
         out.push("  ")
         match result.severity {
             "http://www.w3.org/ns/shacl#Violation" => {},
