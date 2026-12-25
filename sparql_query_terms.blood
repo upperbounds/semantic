@@ -7,8 +7,8 @@ pub struct QueryTerms {
     pub properties: Vec<str>,
 }
 
-/// Finds the constant predicates, the properties in paths, and the constant objects of `rdf:type`
-/// in every pattern of a query. A CONSTRUCT template is not a pattern.
+/// Finds the constant predicates, the properties in paths, and the constant classes that `rdf:type`
+/// or `rdfs:subClassOf` leads to, in every pattern of a query. A CONSTRUCT template is not a pattern.
 pub fn query_terms(query: Query) -> QueryTerms {
     let terms = QueryTerms.default()
     add_query_terms(mut terms, query)
@@ -39,9 +39,12 @@ priv fn add_group_terms(mut terms: QueryTerms, group: Group) {
             .Triple(slots) => {
                 let .Constant(.Resource(.Iri(predicate))) = slots[1] else { continue }
                 terms.properties.push(predicate.clone())
-                if predicate == TYPE && slots[2] is .Constant(.Resource(.Iri(class))) { terms.classes.push(class.clone()) }
+                if names_class(predicate) && slots[2] is .Constant(.Resource(.Iri(class))) { terms.classes.push(class.clone()) }
             },
-            .Path { path, .. } => add_path_terms(mut terms, path),
+            .Path { path, object, .. } => {
+                add_path_terms(mut terms, path)
+                if ends_at_class(path) && object is .Constant(.Resource(.Iri(class))) { terms.classes.push(class.clone()) }
+            },
             .Group(inner) | .Optional(inner) | .Minus(inner) | .Named { group: inner, .. } => add_group_terms(mut terms, inner),
             .Subquery { query, .. } => add_query_terms(mut terms, query),
             .Union(branches) => { for branch in branches { add_group_terms(mut terms, branch) } },
@@ -50,6 +53,20 @@ priv fn add_group_terms(mut terms: QueryTerms, group: Group) {
         }
     }
     for filter in group.filters { add_expression_terms(mut terms, filter) }
+}
+
+priv fn names_class(predicate: str) -> bool {
+    predicate == TYPE || predicate == "http://www.w3.org/2000/01/rdf-schema#subClassOf"
+}
+
+// Whether a path leads to a class, as `a/rdfs:subClassOf*` does.
+priv fn ends_at_class(path: Path) -> bool {
+    match path {
+        .Link(iri) => names_class(iri),
+        .Repeat { path: inner, .. } => ends_at_class(inner),
+        .Sequence(parts) => !parts.is_empty() && ends_at_class(parts[parts.len() - 1]),
+        .Alternative(_) | .Inverse(_) | .Negated { .. } => false,
+    }
 }
 
 priv fn add_path_terms(mut terms: QueryTerms, path: Path) {

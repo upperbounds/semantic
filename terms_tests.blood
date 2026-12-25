@@ -105,6 +105,23 @@ test "only namespaces with a definition of the same kind are checked" {
     }
 }
 
+test "a domain or range alone does not make a vocabulary known" {
+    let remark = "<urn:y:knows> rdfs:range :Person . :Person a rdfs:Class . :a <urn:y:name> 1 ; <urn:y:knows> :a ."
+    assert data_warnings(remark)?.is_empty()
+    assert data_warnings("$remark <urn:y:age> a rdf:Property . :a <urn:y:know> 1 .")? == [
+        "property <urn:y:name> is not defined, but used once in the data",
+        "property <urn:y:know> is not defined, but used once in the data; did you mean <urn:y:knows>?",
+    ]
+}
+
+test "queries name classes through paths and subclasses" {
+    let expected = ["class <urn:x:Persn> is not defined, but used once in the query; did you mean <urn:x:Person>?"]
+    for pattern in ["a/rdfs:subClassOf*", "a", "rdfs:subClassOf", "rdfs:subClassOf+", ":knows/a"] {
+        assert warnings("", "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT * { ?s $pattern :Persn }")? == expected
+    }
+    assert warnings("", "SELECT * { ?s ^a :Persn . ?s a/:knows :Persn }")?.is_empty()
+}
+
 test "shapes use classes and properties" {
     for name in ["targetClass", "class"] {
         assert warnings(":s sh:$name :Persn .", "")? ==

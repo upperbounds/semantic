@@ -57,7 +57,8 @@ in any loaded file, including those given to `--shapes` and `--schema`, and in
 any named graph:
 
 - A class has the type `rdfs:Class`, `owl:Class`, or `rdfs:Datatype`, or is the subject of `rdfs:subClassOf`.
-- A property has the type `rdf:Property` or one of the OWL property types, such as `owl:ObjectProperty`, or is the subject of `rdfs:subPropertyOf`, `rdfs:domain`, `rdfs:range`, or `owl:inverseOf`.
+- A property has the type `rdf:Property` or one of the OWL property types, such as `owl:ObjectProperty`, or is the subject of `rdfs:subPropertyOf` or `owl:inverseOf`.
+- A property with only an `rdfs:domain` or `rdfs:range` is not reported either, but it does not count as loading its vocabulary.
 
 The check covers every predicate and every object of `rdf:type`, the terms that
 those schema statements refer to, and the terms in these SHACL properties:

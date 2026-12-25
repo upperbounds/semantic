@@ -36,6 +36,9 @@ priv struct Use {
 @derive(std.Default)
 priv struct Names {
     defined: Set<str>,
+    // Properties that only have a domain or range. That is often a remark about a vocabulary that
+    // was not loaded, so it does not make the rest of its namespace known.
+    described: Set<str>,
     // In order of first use.
     uses: Map<str, Use>,
 }
@@ -127,7 +130,7 @@ priv fn add_graph(mut terms: Terms, triples: Vec<semantic.rdf.Triple>, place: Pl
                 count_object(mut terms.properties, triple.object, place)
             },
             .Domain => {
-                define(mut terms.properties, triple.subject)
+                if triple.subject is .Iri(iri) { let _ = terms.properties.described.insert(iri.clone()) }
                 count_object(mut terms.classes, triple.object, place)
             },
             .ShapeClass => count_object(mut terms.classes, triple.object, place),
@@ -236,11 +239,16 @@ priv fn add_warnings(mut warnings: Vec<str>, kind: str, names: Names, other_kind
         let slot = known.ensure(iri[0..start].clone(), [])
         known.push_at(slot, iri[start..iri.len()].clone())
     }
+    for iri in names.described.items_view() {
+        // A suggestion can still name one.
+        let start = local_start(iri)
+        if known.index_of_str_opt(iri[0..start]) is .Some(slot) { known.push_at(slot, iri[start..iri.len()].clone()) }
+    }
     let iris = names.uses.keys_view()
     let uses = names.uses.values_view()
     for i in 0..iris.len() {
         let iri = iris[i]
-        if names.defined.contains(iri) { continue }
+        if names.defined.contains(iri) || names.described.contains(iri) { continue }
         let start = local_start(iri)
         let prefix = iri[0..start].clone()
         if is_standard(prefix) { continue }

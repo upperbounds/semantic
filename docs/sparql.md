@@ -62,7 +62,7 @@ warning: property <urn:x:titel> is not defined, but used once in the query; did 
 ?b
 ```
 
-It checks predicates, properties inside paths, and objects of `rdf:type` in every pattern, including those inside `EXISTS` and subqueries, but not a `CONSTRUCT` template. A term is only reported if the loaded files define another class, or another property, in the same namespace: everything up to the last `#` in the IRI, or else the last `/`, or else the last `:`. A vocabulary that you use without loading it therefore causes no warnings. [Undefined classes and properties](validation.md#undefined-classes-and-properties) lists what counts as a definition.
+It checks predicates, properties inside paths, and the classes that `rdf:type`, `rdfs:subClassOf`, or a path such as `a/rdfs:subClassOf*` leads to. It covers every pattern, including those inside `EXISTS` and subqueries, but not a `CONSTRUCT` template. A term is only reported if the loaded files define another class, or another property, in the same namespace: everything up to the last `#` in the IRI, or else the last `/`, or else the last `:`. A vocabulary that you use without loading it therefore causes no warnings. [Undefined classes and properties](validation.md#undefined-classes-and-properties) lists what counts as a definition.
 
 Warnings do not change the results or the exit status. `--quiet` hides them.
 
