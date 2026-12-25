@@ -6,7 +6,7 @@ Run these commands from the repository root.
 
 Start changes on a short-lived branch from the latest `main`. Push that branch and open a pull request targeting `main`. Merge through the pull request after **Build and test (Linux)** and **Build and test (macOS)** pass.
 
-GitHub Actions checks, tests, and builds with Blood 0.0.22 on Linux x86-64 and Apple silicon macOS on pull requests and pushes to `main`. The workflow run includes downloadable `semantic-linux-x86_64` and `semantic-macos-arm64` artifacts. Extract the `.tar.gz` inside one to get the `semantic` and `semantic-serve` executables, with their license files.
+GitHub Actions checks, tests, and builds with Blood 0.0.23 on Linux x86-64 and Apple silicon macOS on pull requests and pushes to `main`. The workflow run includes downloadable `semantic-linux-x86_64` and `semantic-macos-arm64` artifacts. Extract the `.tar.gz` inside one to get the `semantic` and `semantic-serve` executables, with their license files.
 
 ## Releases
 

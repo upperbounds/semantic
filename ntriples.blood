@@ -251,6 +251,8 @@ pub fn LineReader.next(mut reader: LineReader, text: str) -> Option<semantic.rdf
 /// Parses RDF 1.1 N-Triples. Error columns are 1-based byte offsets on the line.
 pub fn parse(text: str) -> Vec<semantic.rdf.Triple> fails { semantic.syntax.ParseError } {
     let triples: Vec<semantic.rdf.Triple> = []
+    // As in the Turtle parser, avoid copying the list as it grows.
+    triples.reserve(text.len() / 48)
     let reader = LineReader.new(false)
     while reader.next(text)? is .Some(quad) {
         triples.push(move quad.triple)

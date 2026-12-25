@@ -171,6 +171,9 @@ pub fn parse_document(text: str, base: str, allow_graphs: bool) -> Document fail
         dataset: semantic.rdf.Dataset { default_graph: [], named_graphs: Map.new() },
         graph: .None,
     }
+    // Growing a large list copies it, and macOS keeps the old copies in memory. This is about as
+    // dense as Turtle gets, and space that is never used takes up no memory.
+    p.dataset.default_graph.reserve(text.len() / 24)
     semantic.internal.reader.skip(mut p.reader, text)
     while p.reader.at < text.len() {
         if !semantic.internal.reader.directive(mut p.reader, text, allow_graphs)? { statement(mut p, text, allow_graphs)? }
