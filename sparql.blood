@@ -13,6 +13,7 @@ priv enum Step {
     Minus(Group),
 }
 
+@derive(std.Default)
 priv struct Group {
     steps: Vec<Step>,
     filters: Vec<Expression>,
