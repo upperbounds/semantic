@@ -11,7 +11,7 @@ priv enum Step {
     Subquery { query: Query, targets: Vec<u64> },
     Union(Vec<Group>),
     Values(Values),
-    Bind { expression: Expression, target: u64 },
+    Bind { expression: Expression, target: u64, calculation: u64 },
     Named { name: semantic.internal.matching.Slot, group: Group },
     Optional(Group),
     Minus(Group),
@@ -86,6 +86,8 @@ pub struct Query {
     trailing_values: Option<Values>,
     // The name of the variable in each slot. Empty for blank nodes.
     variables: Vec<str>,
+    // Every calculation whose failure is worth a warning, by number.
+    calculations: Vec<Calculation>,
     // The number that stands for grouping, sorting, and building the answer, once planned.
     result_step: u64 = 0,
 }
@@ -107,6 +109,9 @@ priv struct Parser {
     next_group: u64,
     aggregates: Vec<Aggregate>,
     allow_aggregate: bool,
+    // Inside COALESCE or IF, where the query itself deals with failures.
+    handled: bool,
+    calculations: Vec<Calculation>,
     exists_depth: u64,
     subquery_depth: u64,
     endpoints: EndpointIndexes,
@@ -331,7 +336,9 @@ priv fn group_or_union(mut p: Parser, text: str, depth: u64) -> Step fails { sem
 
 priv fn parse_bind(mut p: Parser, text: str, group_start: u64) -> Step fails { semantic.syntax.ParseError } {
     if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' after BIND") }
+    let start = p.reader.at
     let expression = expression_or(mut p, text, 0)?
+    let calculation = add_calculation(mut p, text, start, expression)
     if !take_keyword(mut p, text, "AS") {
         fail semantic.internal.reader.error(p.reader, text, "expected AS after BIND expression")
     }
@@ -343,7 +350,7 @@ priv fn parse_bind(mut p: Parser, text: str, group_start: u64) -> Step fails { s
     if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after BIND target") }
     mark_visible(mut p, target.slot)
     let _ = p.matched_slots.insert(target.slot)
-    .Bind { expression: move expression, target: target.slot }
+    .Bind { expression: move expression, target: target.slot, calculation }
 }
 
 priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { semantic.syntax.ParseError } {
@@ -475,7 +482,7 @@ priv fn Parser.new(move reader: semantic.internal.reader.Reader) -> Parser {
     Parser {
         reader: move reader, variables: Map.new(), blanks: Map.new(),
         visible: Map.new(), visibility_position: 0, steps: 0, slots: 0, next_group: 0,
-        aggregates: [], allow_aggregate: false, exists_depth: 0, subquery_depth: 0,
+        aggregates: [], allow_aggregate: false, handled: false, calculations: [], exists_depth: 0, subquery_depth: 0,
         endpoints: EndpointIndexes {}, matched_slots: Set.new(),
         has_bnode: false, in_template: false, bindable: Set.new(), warnings: [], has_graph: false,
     }
@@ -490,7 +497,10 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     nested.steps = p.steps + 1
     nested.exists_depth = p.exists_depth
     nested.subquery_depth = p.subquery_depth + 1
+    // Calculations are numbered across the whole query.
+    nested.calculations = std.mem.take(mut p.calculations)
     let query = parse_query_body(mut nested, text, depth + 1, .Select)?
+    p.calculations = std.mem.take(mut query.calculations)
     semantic.internal.reader.Reader.resume(mut p.reader, nested.reader)
     if !symbol(mut p, text, "}") {
         fail semantic.internal.reader.error(p.reader, text, "expected '}' after the SELECT subquery")
@@ -648,5 +658,6 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
         endpoints: p.endpoints, has_bnode: p.has_bnode, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
         projections: move projections, trailing_values: move trailing_values, variables: move variables,
+        calculations: std.mem.take(mut p.calculations),
     }
 }

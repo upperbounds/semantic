@@ -1,0 +1,133 @@
+namespace semantic.sparql
+
+// How a calculation was written, to describe it if it fails.
+priv struct Calculation {
+    text: str,
+    // The variables it uses. The name is empty for the result of an aggregate.
+    inputs: Vec<Column>,
+    aggregate: bool,
+}
+
+// What happened to one calculation. Evaluation only borrows its budget, so everything that changes is a cell.
+priv struct Failure {
+    slots: Vec<u64>,
+    count: std.cell.Cell<u64>,
+    // Whether an aggregate failed for a group in which some rows had no input.
+    partial: std.cell.Cell<bool>,
+    // The inputs of the first row that failed.
+    values: Vec<Note>,
+}
+
+priv struct Note {
+    length: std.cell.Cell<u64>,
+    bytes: Vec<std.cell.Cell<u8>>,
+}
+
+// Characters shown of each value, since long ones would bury the warning.
+priv const SHOWN: u64 = 60
+
+// Remembers the expression that was just read, and returns its number.
+priv fn add_calculation(mut p: Parser, text: str, start: u64, expression: Expression) -> u64 {
+    let slots: Set<u64> = Set.new()
+    expression_slots(mut slots, expression)
+    let names = p.variables.keys_view()
+    let named = p.variables.values_view()
+    let inputs: Vec<Column> = []
+    for slot in slots.items_view() {
+        let name = ""
+        for i in 0..named.len() { if named[i] == slot { name = names[i].clone() } }
+        inputs.push(Column { name: move name, slot })
+    }
+    let source = std.text.join(std.text.split_whitespace(text[start..p.reader.at]), " ")
+    p.calculations.push(Calculation { text: move source, inputs: move inputs, aggregate: false })
+    p.calculations.len() - 1
+}
+
+priv fn watch_failures(calculations: Vec<Calculation>) -> Vec<Failure> {
+    let failures: Vec<Failure> = []
+    for calculation in calculations {
+        let values: Vec<Note> = []
+        for _ in calculation.inputs { values.push(Note { length: std.cell.Cell.new(0), bytes: [] }) }
+        for i in 0..values.len() {
+            // Up to four bytes for each character, and three dots.
+            for _ in 0..SHOWN * 4 + 3 { values[i].bytes.push(std.cell.Cell.new(0)) }
+        }
+        failures.push(Failure {
+            slots: [input.slot for input in calculation.inputs],
+            count: std.cell.Cell.new(0), partial: std.cell.Cell.new(false), values: move values,
+        })
+    }
+    move failures
+}
+
+priv fn shortened(text: str) -> str {
+    let out = ""
+    let length: u64 = 0
+    for c in text.chars() {
+        if length == SHOWN { return "$out..." }
+        out.push_char(c)
+        length += 1
+    }
+    move out
+}
+
+priv fn write_note(note: Note, value: semantic.rdf.Object) {
+    let text = ""
+    semantic.ntriples.write_object(mut text, value)
+    let shown = shortened(text)
+    let bytes = std.bytes.of_str(shown)
+    for i in 0..bytes.len() { note.bytes[i].set(bytes[i]) }
+    note.length.set(bytes.len())
+}
+
+priv fn read_note(note: Note) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..note.length.get() { bytes.push(note.bytes[i].get()) }
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => "a value that cannot be shown" }
+}
+
+priv fn has_inputs(slots: Vec<u64>, row: Solution) -> bool {
+    slots.all { slot => row.bindings[slot].is_some() }
+}
+
+// Notes a calculation that failed for a row. A missing input explains itself, as after OPTIONAL.
+priv fn note_failure(budget: Budget, number: u64, row: Solution) {
+    if budget.failures.is_empty() || !has_inputs(budget.failures[number].slots, row) { return }
+    let count = budget.failures[number].count.get()
+    budget.failures[number].count.set(count + 1)
+    if count > 0 { return }
+    for i in 0..budget.failures[number].slots.len() {
+        if row.bindings[budget.failures[number].slots[i]] is .Some(value) { write_note(budget.failures[number].values[i], value) }
+    }
+}
+
+// Notes an aggregate that gave no value for a group in which some row had one.
+priv fn note_group_failure(budget: Budget, number: u64, members: Vec<u64>, rows: Vec<Solution>) {
+    if budget.failures.is_empty() { return }
+    let complete: u64 = 0
+    for index in members { if has_inputs(budget.failures[number].slots, rows[index]) { complete += 1 } }
+    if complete == 0 { return }
+    budget.failures[number].count.set(budget.failures[number].count.get() + 1)
+    if complete < members.len() { budget.failures[number].partial.set(true) }
+}
+
+priv fn failure_warnings(calculations: Vec<Calculation>, budget: Budget) -> Vec<str> {
+    let warnings: Vec<str> = []
+    for i in 0..calculations.len() {
+        let count = budget.failures[i].count.get()
+        if count == 0 { continue }
+        let details: Vec<str> = []
+        for j in 0..calculations[i].inputs.len() {
+            let name = calculations[i].inputs[j].name.clone()
+            if name.is_empty() { continue }
+            details.push(if calculations[i].aggregate { "?$name" } else { "?$name is ${read_note(budget.failures[i].values[j])}" })
+        }
+        let detail = if calculations[i].aggregate {
+            if budget.failures[i].partial.get() { "; some rows have no ${std.text.join(details, " or ")}" } else { "" }
+        } else if details.is_empty() { "" } else { "; in the first, ${std.text.join(details, " and ")}" }
+        let noun = if calculations[i].aggregate { "group" } else { "row" }
+        let plural = if count == 1 { "" } else { "s" }
+        warnings.push("${calculations[i].text} gave no value in $count $noun$plural$detail")
+    }
+    move warnings
+}

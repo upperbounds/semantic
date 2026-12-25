@@ -118,6 +118,10 @@ test "query warnings go to standard error and can be silenced" {
     assert empty.err.contains("match it with GRAPH")
     assert semantic_command(["query", "-q", "graphs.trig", "-e", "SELECT * { ?s ?p ?o }"], "", false)?.err.is_empty()
     assert semantic_command(["query", "people.ttl", "relative.rq"], "", false)?.err.contains("--base")
+    let failed = semantic_command(["query", "people.ttl", "-e", "SELECT (1/0 AS ?z) {}"], "", false)?
+    assert failed.status == 0 && failed.out == "?z\n\n"
+    assert failed.err == "<query>: warning: 1/0 gave no value in 1 row\n"
+    assert semantic_command(["query", "-q", "people.ttl", "-e", "SELECT (1/0 AS ?z) {}"], "", false)?.err.is_empty()
     assert semantic_command(["query", "people.ttl", "-"], "SELECT * { <a> ?p ?o }", false)?.err.is_empty()
     assert semantic_command(["query", "people.ttl", "relative.rq", "--base", "urn:ex:x"], "", false)?.err.is_empty()
 }

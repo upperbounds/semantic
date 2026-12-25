@@ -542,10 +542,11 @@ priv fn query_warnings(query: semantic.sparql.Query, source: QuerySource, datase
     move warnings
 }
 
-priv fn evaluate(query: semantic.sparql.Query, dataset: semantic.rdf.Dataset, format: Option<QueryFormat>, explain: bool) -> str
+priv fn evaluate(query: semantic.sparql.Query, dataset: semantic.rdf.Dataset, format: Option<QueryFormat>, explain: bool) -> (str, Vec<str>)
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.sparql.MissingGraph, semantic.sparql.InvalidXmlCharacter } {
-    if explain { return semantic.sparql.explain(query, dataset)? }
-    match semantic.sparql.run(query, dataset)? {
+    if explain { return (semantic.sparql.explain(query, dataset)?, []) }
+    let (answer, warnings) = semantic.sparql.run_with_warnings(query, dataset)?
+    let output = match answer {
         .Graph(triples) => semantic.turtle.write(triples, query.prefixes),
         .Boolean(answer) => match format {
             .Some(.Json) => semantic.sparql.ask_json(answer),
@@ -564,6 +565,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.sparql.M
             }
         },
     }
+    (move output, move warnings)
 }
 
 priv fn run_query(files: Vec<str>, inline: Option<str>, format: Option<QueryFormat>, check_terms: bool,
@@ -590,13 +592,16 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             std.sys.Stdio.eprintln("${source.name}: warning: $warning")
         }
     }
-    let output = evaluate(query, dataset, format, explain) catch {
+    let (output, failures) = evaluate(query, dataset, format, explain) catch {
         semantic.sparql.MissingGraph { iri } =>
             fail failed("${source.name}: graph <$iri> is not present in ${std.text.join(source.data, ", ")}"),
         semantic.sparql.InvalidXmlCharacter { codepoint } => {
             let hex = std.text.fmt_hex_u64_upper(codepoint.to_u64(), 4)
             fail failed("${source.name}: XML 1.0 cannot represent U+$hex in the results; use --format json")
         },
+    }
+    if !quiet {
+        for failure in failures { std.sys.Stdio.eprintln("${source.name}: warning: $failure") }
     }
     write_text(output)?
 }

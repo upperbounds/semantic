@@ -422,10 +422,11 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
                 rows = join(rows, right, [], 0, false, dataset, active)
             },
             .Values(table) => rows = join_values(rows, table, dataset),
-            .Bind { expression, target } => {
+            .Bind { expression, target, calculation } => {
                 for row in mut rows {
                     if row.bindings[target].is_none() {
                         let value = evaluate_expression(expression, row, dataset, active)
+                        if value.is_none() { note_failure(dataset.budget, calculation, row) }
                         if reserve_value(dataset.budget, value) { row.bindings[target] = move value }
                     }
                 }
