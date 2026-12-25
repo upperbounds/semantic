@@ -28,6 +28,7 @@ fails { semantic.syntax.ParseError } {
 // Describes resources using outgoing triples and blank-node links in the default graph.
 priv fn describe(query: Query, index: DatasetIndex) -> Vec<semantic.rdf.Triple> needs { std.sys.Clock, std.sys.Random } {
     let .Some(explicit) = query.description else { return [] }
+    let _ = enter(index.budget, query.result_step)
     let visited: Set<semantic.rdf.Node> = Set.new()
     let pending: Vec<semantic.rdf.Node> = []
     for node in explicit {

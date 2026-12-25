@@ -54,6 +54,9 @@ priv struct Found {
     enough: u64,
     // Rows count only if they pass these conditions.
     filters: view Vec<Expression>,
+    // The step number of the filters, and how many rows were tested.
+    filter_step: u64,
+    tested: u64,
 }
 
 priv fn is_full(found: Found) -> bool { found.rows.len() >= found.enough }
@@ -62,7 +65,13 @@ priv fn add_match(mut found: Found, dataset: DatasetIndex, active: GraphIndex, b
 needs { std.sys.Clock, std.sys.Random } {
     if !reserve(dataset.budget, row_bytes(bindings)) { return }
     let row = solution(dataset, bindings.clone())
-    if passes(found.filters, row, dataset, active) { found.rows.push(move row) }
+    found.tested += 1
+    let previous = enter(dataset.budget, found.filter_step)
+    if passes(found.filters, row, dataset, active) {
+        found.rows.push(move row)
+        count_rows(dataset.budget, found.filter_step, 1)
+    }
+    let _ = enter(dataset.budget, previous)
 }
 
 // Adds a row unless the memory budget is spent.
@@ -155,13 +164,34 @@ priv fn project(mut solutions: Solutions, query: Query, bindings: Vec<Option<sem
     }
 }
 
+// The first place from `next` on whose triple has the known terms, or `count` if there is none. Most
+// of the time in a large scan goes here, so it stays separate from the work for each match.
+priv fn next_match(budget: Budget, triples: [Row], places: Option<[u32]>, known: [Option<u32>; 3], next: u64, count: u64) -> u64
+needs { std.sys.Clock } {
+    for i in next..count {
+        if exhausted(budget) { return count }
+        let triple = ids(triples[if places is .Some(edges) { edges[i].to_u64() } else { i }])
+        let matches = true
+        for part in 0..3 {
+            if known[part] is .Some(id) && triple[part] != id { matches = false }
+        }
+        if matches { return i }
+    }
+    count
+}
+
 priv fn match_basic(mut found: Found, dataset: DatasetIndex, index: GraphIndex, steps: Vec<Step>,
-mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.sys.Clock, std.sys.Random } {
+mut bindings: Vec<Option<semantic.rdf.Object>>, start: u64, at: u64, end: u64, first: u64) needs { std.sys.Clock, std.sys.Random } {
+    // Each call after the first stands for a row from the pattern before it.
+    if first != 0 && at > start { count_rows(dataset.budget, first + at - 1, 1) }
     if at == end {
         add_match(mut found, dataset, index, bindings)
         return
     }
     let .Triple(slots) = steps[at] else { return }
+    let id = if first == 0 { 0 } else { first + at }
+    let previous = enter(dataset.budget, id)
+    defer { let _ = enter(dataset.budget, previous) }
     // The IDs of the terms that are already known. A term that the graph lacks matches nothing.
     let known: [Option<u32>; 3] = [.None, .None, .None]
     for i in 0..3 {
@@ -197,26 +227,30 @@ mut bindings: Vec<Option<semantic.rdf.Object>>, at: u64, end: u64) needs { std.s
             count = edges.len()
         }
     }
+    if places.is_none() { count_scan(dataset.budget, id) }
     // Edges are in graph order, so probing a shorter list preserves row order.
     let added: Vec<u64> = []
-    for i in 0..count {
-        if is_full(found) || exhausted(dataset.budget) { return }
-        let triple = ids(triples[if places is .Some(edges) { edges[i].to_u64() } else { i }])
-        let matches = true
-        for part in 0..3 {
-            if known[part] is .Some(id) && triple[part] != id { matches = false }
+    let next: u64 = 0
+    while next < count && !is_full(found) {
+        let i = next_match(dataset.budget, triples, places, known, next, count)
+        if i == count {
+            next = count
+            break
         }
-        if !matches { continue }
-        for part in 0..3 {
+        next = i + 1
+        let triple = ids(triples[if places is .Some(edges) { edges[i].to_u64() } else { i }])
+        let matches = for part in 0..3 {
             if known[part].is_none() &&
                 !semantic.internal.matching.bind(slots[part], term_at(index, triple[part]), mut bindings, mut added) {
-                matches = false
-                break
+                break false
             }
+        } else {
+            true
         }
-        if matches { match_basic(mut found, dataset, index, steps, mut bindings, at + 1, end) }
+        if matches { match_basic(mut found, dataset, index, steps, mut bindings, start, at + 1, end, first) }
         semantic.internal.matching.undo(mut bindings, mut added)
     }
+    count_checked(dataset.budget, id, next)
 }
 
 priv fn merge(left: Vec<Option<semantic.rdf.Object>>, right: Vec<Option<semantic.rdf.Object>>)
@@ -249,20 +283,24 @@ seed: Vec<Option<semantic.rdf.Object>>) -> bool {
 }
 
 priv fn join(left: Vec<Solution>, right: Vec<Solution>,
- conditions: Vec<Expression>, optional: bool, dataset: DatasetIndex, active: GraphIndex)
+ conditions: Vec<Expression>, condition_step: u64, optional: bool, dataset: DatasetIndex, active: GraphIndex)
  -> Vec<Solution> needs { std.sys.Clock, std.sys.Random } {
     let rows: Vec<Solution> = []
     for a in left {
         let matched = false
         for b in right {
             if exhausted(dataset.budget) { return move rows }
+            count_checked(dataset.budget, 0, 1)
             if merge(a.bindings, b.bindings) is .Some(bindings) {
                 if !reserve(dataset.budget, row_bytes(bindings)) { return move rows }
                 let joined = solution(dataset, move bindings)
+                let previous = enter(dataset.budget, condition_step)
                 if passes(conditions, joined, dataset, active) {
                     rows.push(move joined)
                     matched = true
+                    count_rows(dataset.budget, condition_step, 1)
                 }
+                let _ = enter(dataset.budget, previous)
             }
         }
         if optional && !matched { rows.push(a.clone()) }
@@ -320,8 +358,11 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
     // A triple or path step that ends the group tests the filters itself, to count only rows that pass.
     let filtered = false
     let rows: Vec<Solution> = [solution(dataset, empty.clone())]
+    let filter_step = if group.first == 0 || filters.is_empty() { 0 } else { group.first + group.steps.len() }
     let at: u64 = 0
     while at < group.steps.len() && !rows.is_empty() {
+        let id = if group.first == 0 { 0 } else { group.first + at }
+        let _ = enter(dataset.budget, id)
         match group.steps[at] {
             .Triple(_) => {
                 let end = at + 1
@@ -329,48 +370,56 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
                 filtered = end == group.steps.len()
                 let found = Found {
                     rows: [], enough: enough_before(group, end, !filtered && !filters.is_empty(), wanted),
-                    filters: if filtered { filters } else { none },
+                    filters: if filtered { filters } else { none }, filter_step: if filtered { filter_step } else { 0 }, tested: 0,
                 }
                 for row in rows {
                     if is_full(found) { break }
                     let bindings = row.bindings.clone()
-                    match_basic(mut found, dataset, active, group.steps, mut bindings, at, end)
+                    match_basic(mut found, dataset, active, group.steps, mut bindings, at, at, end, group.first)
                 }
+                note_enough(dataset.budget, if id == 0 { 0 } else { group.first + end - 1 }, found)
                 rows = move found.rows
                 at = end
                 continue
             },
             .Group(nested) => {
                 let right = evaluate_group(dataset, active, nested, empty, true, std.u64.MAX)
-                rows = join(rows, right, [], false, dataset, active)
+                let _ = enter(dataset.budget, id)
+                rows = join(rows, right, [], 0, false, dataset, active)
             },
             .Subquery { query, targets } => {
                 let right: Vec<Solution> = []
                 // Evaluate once in the active graph; only projected bindings enter the join.
                 let projected = select_rows(query, dataset, active)
+                let _ = enter(dataset.budget, id)
                 for result in projected {
                     let bindings: Vec<Option<semantic.rdf.Object>> = []
                     for i in 0..empty.len() { bindings.push(.None) }
                     for i in 0..targets.len() { bindings[targets[i]] = result[i].clone() }
                     push_solution(mut right, dataset, bindings)
                 }
-                rows = join(rows, right, [], false, dataset, active)
+                rows = join(rows, right, [], 0, false, dataset, active)
             },
             .Path { subject, path, object, from_object } => {
                 filtered = at + 1 == group.steps.len()
                 let found = Found {
                     rows: [], enough: enough_before(group, at + 1, !filtered && !filters.is_empty(), wanted),
-                    filters: if filtered { filters } else { none },
+                    filters: if filtered { filters } else { none }, filter_step: if filtered { filter_step } else { 0 }, tested: 0,
                 }
                 match_paths(mut found, rows, dataset, active, path, subject, object, from_object, empty)
+                note_enough(dataset.budget, id, found)
+                count_rows(dataset.budget, id, found.tested)
                 rows = move found.rows
+                at += 1
+                continue
             },
             .Union(branches) => {
                 let right: Vec<Solution> = []
                 for branch in branches {
                     right.append_move(evaluate_group(dataset, active, branch, empty, true, std.u64.MAX))
                 }
-                rows = join(rows, right, [], false, dataset, active)
+                let _ = enter(dataset.budget, id)
+                rows = join(rows, right, [], 0, false, dataset, active)
             },
             .Values(table) => rows = join_values(rows, table, dataset),
             .Bind { expression, target } => {
@@ -381,23 +430,37 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
                     }
                 }
             },
-            .Named { name, group: nested } =>
-                rows = join(rows, named_rows(dataset, name, nested, empty), [], false, dataset, active),
+            .Named { name, group: nested } => {
+                let right = named_rows(dataset, name, nested, empty)
+                let _ = enter(dataset.budget, id)
+                rows = join(rows, right, [], 0, false, dataset, active)
+            },
             .Optional(nested) => {
                 // Only filters directly inside OPTIONAL become left-join conditions.
                 // Subgroups on the right still evaluate independently.
                 let right = evaluate_group(dataset, active, nested, empty, false, std.u64.MAX)
-                rows = join(rows, right, nested.filters, true, dataset, active)
+                let _ = enter(dataset.budget, id)
+                let condition_step = if id == 0 || nested.filters.is_empty() { 0 } else { nested.first + nested.steps.len() }
+                rows = join(rows, right, nested.filters, condition_step, true, dataset, active)
             },
             .Minus(nested) => {
                 let right = evaluate_group(dataset, active, nested, empty, true, std.u64.MAX)
-                rows.retain { row => !(right.any { other => exhausted(dataset.budget) || minus_match(row.bindings, other.bindings, empty) }) }
+                let _ = enter(dataset.budget, id)
+                rows.retain { row =>
+                    !(right.any { other =>
+                        count_checked(dataset.budget, 0, 1)
+                        exhausted(dataset.budget) || minus_match(row.bindings, other.bindings, empty)
+                    })
+                }
             },
         }
+        count_rows(dataset.budget, id, rows.len())
         at += 1
     }
     if !filtered && !filters.is_empty() {
+        let _ = enter(dataset.budget, filter_step)
         rows.retain { row => passes(filters, row, dataset, active) }
+        count_rows(dataset.budget, filter_step, rows.len())
     }
     move rows
 }
@@ -410,6 +473,7 @@ priv fn query_rows(query: Query, index: DatasetIndex, active: GraphIndex, enough
     for i in 0..query.slots { empty.push(.None) }
     let one_to_one = query.grouping.is_none() && query.having.is_empty() && query.trailing_values.is_none()
     let rows = evaluate_group(index, active, query.group, empty, true, if one_to_one { enough } else { std.u64.MAX })
+    let _ = enter(index.budget, query.result_step)
     if query.grouping is .Some(grouping) {
         apply_assignments(mut rows, grouping.key_assignments, index, active)
         rows = group_rows(rows, grouping, empty, query.having, index, active)
@@ -448,6 +512,7 @@ priv fn select_rows(query: Query, index: DatasetIndex, active: GraphIndex)
         project(mut solutions, query, rows[row].bindings, index.budget)
         if solutions.rows.len() == query.modifiers.limit { break }
     }
+    count_rows(index.budget, query.result_step, solutions.rows.len())
     move solutions.rows
 }
 

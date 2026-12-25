@@ -1,0 +1,73 @@
+namespace semantic.sparql
+
+// The report without its times, with one space between columns.
+priv fn explained(text: str, dataset: semantic.rdf.Dataset) -> Vec<str> fails { semantic.syntax.ParseError, MissingGraph } {
+    let query = parse("PREFIX : <urn:ex:> $text", "")?
+    let report = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { explain(query, dataset)? }
+    let lines: Vec<str> = []
+    for line in report.split("\n") {
+        if line.is_empty() { break }
+        lines.push(std.text.join(std.text.split_whitespace(line), " ").replace(" 0.000", ""))
+    }
+    move lines
+}
+
+priv fn staff() -> semantic.rdf.Dataset fails { semantic.syntax.ParseError } {
+    semantic.trig.parse("""
+        PREFIX : <urn:ex:>
+        :a :name "Ann" ; :in :x . :b :name "Bob" ; :in :y . :c :name "Cy" ; :in :x ; :boss :a .
+        :x :part :z . :y :part :z .
+        :g { :a :age 30 . :b :age 40 }
+        """, "")?
+}
+
+test "explain lists steps in the order they ran" {
+    let lines = explained("SELECT ?n { ?p :name ?n . ?p :in ?u . ?p :boss ?b FILTER(STRLEN(?n)  > 1) }", staff()?)?
+    assert lines == [
+        "Step Checked Rows Time (ms) Notes",
+        "?p :boss ?b 1 1",
+        "?p :name ?n 3 1",
+        "?p :in ?u 3 1",
+        "FILTER (STRLEN(?n) > 1) 0 1",
+        "SELECT 0 1",
+    ]
+}
+
+test "explain notes full scans, early stops, and steps that did not run" {
+    let data = staff()?
+    let cases: Vec<(str, Vec<str>)> = [
+        ("SELECT * { ?s ?p ?o }", ["?s ?p ?o 9 9 reads every triple"]),
+        ("ASK { ?s ?p ?o }", ["?s ?p ?o 1 1 reads every triple; stopped early", "ASK 0 1"]),
+        ("SELECT * { ?s :name ?n } LIMIT 2", ["?s :name ?n 2 2 stopped early", "SELECT, LIMIT 2 0 2"]),
+        ("SELECT * { ?s :none ?n OPTIONAL { ?s :name ?m } }", ["?s :none ?n 0 0", "OPTIONAL did not run", "?s :name ?m did not run"]),
+        ("SELECT * { ?u (:part|^:in)+/!:name ?e }", ["?u (:part|^:in)+/!(:name) ?e"]),
+        ("SELECT * { ?u :part+ ?e }", ["starts from every node"]),
+        ("SELECT * { ?s :boss ?b . ?s :in/:part* :z }", ["?s :in/:part* :z", "starts from the"]),
+        ("SELECT * { ?s :name ?n FILTER NOT EXISTS { ?s :boss ?b } }", ["FILTER NOT EXISTS { ?s :boss ?b } 3 2"]),
+    ]
+    for (text, expected) in cases {
+        let report = std.text.join(explained(text, data)?, "\n")
+        for part in expected { assert report.contains(part) }
+    }
+}
+
+test "explain describes nested groups and what builds the result" {
+    let data = staff()?
+    let cases: Vec<(str, Vec<str>)> = [
+        ("SELECT ?u (COUNT(*) AS ?k) { ?s :in ?u } GROUP BY ?u ORDER BY ?u", ["SELECT, GROUP BY, ORDER BY 0 2"]),
+        ("SELECT * { GRAPH ?g { ?s :age ?a } }", ["GRAPH ?g 2 2", "?s :age ?a 2 2"]),
+        // The filter of an OPTIONAL runs once for each match.
+        ("SELECT * { ?s :name ?n OPTIONAL { ?s :in ?u FILTER(?u = :x) } }", ["OPTIONAL 9 3", "?s :in ?u 3 3", "FILTER (?u = :x) 0 2"]),
+        ("SELECT * { { ?s :boss ?b } UNION { ?s :age ?b } }", ["UNION of 2 groups 1 1", "?s :boss ?b 1 1", "?s :age ?b 0 0"]),
+        ("SELECT * { ?s :name ?n MINUS { ?s :boss ?b } BIND(1 AS ?one) VALUES ?n { 'Ann' } }",
+            ["MINUS 3 2", "BIND ?one 0 2", "VALUES ?n 2 1"]),
+        ("SELECT * { { SELECT DISTINCT ?u { ?s :in ?u } } }", ["Subquery", "?s :in ?u 3 3", "SELECT DISTINCT 0 2", "SELECT 0 2"]),
+        ("CONSTRUCT { ?s :n ?n } { ?s :name ?n }", ["CONSTRUCT 0 3"]),
+        ("DESCRIBE :a", ["DESCRIBE 0 2"]),
+        ("SELECT * { :a :in [ :part ?z ] }", [":a :in _:b0 ", "_:b0 :part ?z "]),
+    ]
+    for (text, expected) in cases {
+        let report = std.text.join(explained(text, data)?, "\n")
+        for part in expected { assert report.contains(part) }
+    }
+}

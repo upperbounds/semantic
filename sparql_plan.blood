@@ -310,13 +310,17 @@ priv struct Planner {
     index: view Index,
     selection: view Option<Selection>,
     endpoints: EndpointIndexes,
+    // The number for the next step.
+    next: u64 = 1,
 }
 
 // Plans a group and the groups inside it, and adds the variables it can bind. Other kinds of step
 // stay in place, because moving them can change the result. Groups inside expressions, such as
 // `EXISTS`, are not planned.
 priv fn plan_group(mut p: Planner, move group: Group, graph: GraphIndex, mut bound: Set<u64>) -> Group {
-    let Group { steps, filters } = move group
+    let Group { steps, filters, filter_texts, .. } = move group
+    let first = p.next
+    p.next += steps.len() + 1
     let planned: Vec<Step> = []
     // Nested groups run on their own, so they start with nothing bound.
     let inner: Set<u64> = Set.new()
@@ -350,6 +354,8 @@ priv fn plan_group(mut p: Planner, move group: Group, graph: GraphIndex, mut bou
                 // A subquery numbers its variables separately.
                 let own: Set<u64> = Set.new()
                 query.group = plan_group(mut p, std.mem.take(mut query.group), graph, mut own)
+                query.result_step = p.next
+                p.next += 1
                 .Subquery { query: move query, targets: move targets }
             },
             .Named { name, group: nested } => {
@@ -370,7 +376,7 @@ priv fn plan_group(mut p: Planner, move group: Group, graph: GraphIndex, mut bou
         bound.append(std.mem.take(mut inner))
     }
     plan_patterns(mut planned, run, graph, mut bound, mut p.endpoints)
-    Group { steps: move planned, filters: move filters }
+    Group { steps: move planned, filters: move filters, filter_texts: move filter_texts, first }
 }
 
 // Returns the query with its triple patterns and paths in the order to match them, and the endpoint indexes
@@ -381,5 +387,6 @@ priv fn plan(query: Query, index: Index, selection: Option<Selection>) -> Query 
     let bound: Set<u64> = Set.new()
     planned.group = plan_group(mut p, std.mem.take(mut planned.group), default_graph(index, selection), mut bound)
     planned.endpoints = p.endpoints
+    planned.result_step = p.next
     move planned
 }
