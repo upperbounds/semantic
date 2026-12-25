@@ -31,18 +31,18 @@ Download the [latest release](https://github.com/upperbounds/semantic/releases/l
 **Linux** on x86-64, with glibc 2.34 or newer (such as Ubuntu 22.04 or Debian 12):
 
 ```sh
-curl -LO https://github.com/upperbounds/semantic/releases/download/v0.5.0/semantic-0.5.0-linux-x86_64.tar.gz
-tar -xzf semantic-0.5.0-linux-x86_64.tar.gz
-cd semantic-0.5.0-linux-x86_64
+curl -LO https://github.com/upperbounds/semantic/releases/download/v0.6.0/semantic-0.6.0-linux-x86_64.tar.gz
+tar -xzf semantic-0.6.0-linux-x86_64.tar.gz
+cd semantic-0.6.0-linux-x86_64
 ./semantic --help
 ```
 
 **macOS** 15 or newer, on Apple silicon:
 
 ```sh
-curl -LO https://github.com/upperbounds/semantic/releases/download/v0.5.0/semantic-0.5.0-macos-arm64.tar.gz
-tar -xzf semantic-0.5.0-macos-arm64.tar.gz
-cd semantic-0.5.0-macos-arm64
+curl -LO https://github.com/upperbounds/semantic/releases/download/v0.6.0/semantic-0.6.0-macos-arm64.tar.gz
+tar -xzf semantic-0.6.0-macos-arm64.tar.gz
+cd semantic-0.6.0-macos-arm64
 ./semantic --help
 ```
 
@@ -139,6 +139,8 @@ $ ./semantic infer examples/rules.n3
 | `compare LEFT RIGHT` | Test whether two datasets are equal, ignoring blank node labels |
 | `infer FILE` | Derive new facts from N3 rules, or materialize an RDF graph with `--rdfs` |
 
+To avoid listing files each time, describe a folder in a [project file](docs/cli.md#project-files). `inspect`, `query`, and `validate` then need no data files.
+
 Run `./semantic COMMAND --help` for every option. The [SPARQL reference](docs/sparql.md) covers supported query features and result formats.
 
 A separate program, `semantic-serve`, answers queries over HTTP. See [SPARQL endpoint](docs/server.md).
@@ -162,7 +164,7 @@ The input format comes from the file extension. Use `--from FORMAT` for other na
 | Page | Contents |
 | --- | --- |
 | [SPARQL reference](docs/sparql.md) | Supported query features, result formats, and examples |
-| [Formats and scripting](docs/cli.md) | Conversion rules, standard input, output formats, and exit statuses |
+| [Formats and scripting](docs/cli.md) | Conversion rules, project files, standard input, output formats, and exit statuses |
 | [SPARQL endpoint](docs/server.md) | Running `semantic-serve`, its limits, and access |
 | [Validation](docs/validation.md) | The supported SHACL subset and reports |
 | [Inference](docs/inference.md) | N3 rules, explanations, and RDFS |
