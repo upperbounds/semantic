@@ -1555,12 +1555,163 @@ test "SPARQL date-time functions extract local components and preserve exact sec
             FILTER(TZ("2024-03-01T00:00:00+00:00"^^xsd:dateTime) = "+00:00")
             FILTER(TZ("2024-03-01T00:00:00"^^xsd:dateTime) = "")
             FILTER(COALESCE(TIMEZONE("2024-03-01T00:00:00"^^xsd:dateTime), "no offset") = "no offset")
-            FILTER(COALESCE(YEAR("2024-03-01"^^xsd:date), MONTH("bad"^^xsd:dateTime), DAY(?unbound), 7) = 7)
+            FILTER(COALESCE(HOURS("2024-03-01"^^xsd:date), MONTH("bad"^^xsd:dateTime), DAY(?unbound), 7) = 7)
         }
         """,
         "",
     )?
     assert ask_fixed(query, dataset)?
+}
+
+// Each row holds a left operand, an operator, a right operand, and the expected result, or "error".
+priv fn check_temporal(cases: Vec<(str, str, str, str)>) fails { MissingGraph, Unexpected, semantic.syntax.ParseError } {
+    let dataset = semantic.trig.parse("", "")?
+    for (left, op, right, expected) in cases {
+        let query = parse(
+            """
+            PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+            SELECT (COALESCE($left $op $right, "error") AS ?result) {}
+            """,
+            "",
+        )?
+        let rows = tsv(select_fixed(query, dataset)?)
+        let wanted = expected.replace("^^xsd:", "^^<http://www.w3.org/2001/XMLSchema#")
+        let ending = if wanted == expected { "\n" } else { ">\n" }
+        if rows != "?result\n$wanted$ending" { fail Unexpected { message: "$left $op $right gave $rows" } }
+    }
+}
+
+test "SPARQL date functions accept plain dates but have no time of day to extract" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        ASK {
+            BIND("2024-02-29-05:30"^^xsd:date AS ?date)
+            FILTER(YEAR(?date) = 2024 && MONTH(?date) = 2 && DAY(?date) = 29)
+            FILTER(TZ(?date) = "-05:30" && TZ("2024-02-29"^^xsd:date) = "" && TZ("2024-02-29Z"^^xsd:date) = "Z")
+            FILTER(sameTerm(TIMEZONE(?date), "-PT5H30M"^^xsd:dayTimeDuration))
+            FILTER(sameTerm(TIMEZONE("2024-02-29Z"^^xsd:date), "PT0S"^^xsd:dayTimeDuration))
+            FILTER(YEAR("-0044-03-15"^^xsd:date) = -44)
+            FILTER(COALESCE(HOURS(?date), MINUTES(?date), SECONDS(?date), TIMEZONE("2024-02-29"^^xsd:date),
+                            MONTH("2023-02-29"^^xsd:date), HOURS("12:00:00"^^xsd:time), "error") = "error")
+        }
+        """,
+        "",
+    )?
+    assert ask_fixed(query, dataset)?
+}
+
+test "SPARQL adds and subtracts durations on the calendar" {
+    let date = "^^xsd:date"
+    let stamp = "^^xsd:dateTime"
+    let any = "^^xsd:duration"
+    let days = "^^xsd:dayTimeDuration"
+    let months = "^^xsd:yearMonthDuration"
+    check_temporal([
+        ("\"2026-03-04\"$date", "+", "\"P14D\"$any", "\"2026-03-18\"$date"),
+        ("\"P14D\"$days", "+", "\"2026-03-04\"$date", "\"2026-03-18\"$date"),
+        // Month ends: the day shortens to fit before any days are added.
+        ("\"2024-01-31\"$date", "+", "\"P1M\"$months", "\"2024-02-29\"$date"),
+        ("\"2023-01-31\"$date", "+", "\"P1M\"$months", "\"2023-02-28\"$date"),
+        ("\"1900-01-31\"$date", "+", "\"P1M\"$months", "\"1900-02-28\"$date"),
+        ("\"2024-02-29\"$date", "+", "\"P1Y\"$months", "\"2025-02-28\"$date"),
+        ("\"2024-02-29\"$date", "-", "\"P4Y\"$months", "\"2020-02-29\"$date"),
+        ("\"2024-03-31\"$date", "-", "\"P1M\"$months", "\"2024-02-29\"$date"),
+        ("\"2023-01-31\"$date", "+", "\"P1M1D\"$any", "\"2023-03-01\"$date"),
+        ("\"2024-03-31\"$date", "+", "\"-P1M1D\"$any", "\"2024-02-28\"$date"),
+        ("\"2024-01-15\"$date", "-", "\"P1Y1M\"$any", "\"2022-12-15\"$date"),
+        ("\"2024-01-01\"$date", "-", "\"P1D\"$days", "\"2023-12-31\"$date"),
+        ("\"2024-02-28\"$date", "+", "\"P2D\"$days", "\"2024-03-01\"$date"),
+        ("\"2024-01-01\"$date", "-", "\"-P366D\"$days", "\"2025-01-01\"$date"),
+        // XML Schema 1.0 has no year zero.
+        ("\"0001-01-01\"$date", "-", "\"P1D\"$days", "\"-0001-12-31\"$date"),
+        ("\"-0001-12-31\"$date", "+", "\"P1M\"$months", "\"0001-01-31\"$date"),
+        ("\"-0001-02-28\"$date", "+", "\"P1D\"$days", "\"-0001-02-29\"$date"),
+        // A date starts at midnight, and the result drops the time of day.
+        ("\"2004-10-30Z\"$date", "+", "\"P2DT2H30M0S\"$days", "\"2004-11-01Z\"$date"),
+        ("\"2000-10-30\"$date", "-", "\"P3DT1H15M\"$days", "\"2000-10-26\"$date"),
+        ("\"2024-03-01+05:30\"$date", "-", "\"PT0.001S\"$days", "\"2024-02-29+05:30\"$date"),
+        ("\"2000-01-12T12:13:14Z\"$stamp", "+", "\"P1Y3M5DT7H10M3.3S\"$any", "\"2001-04-17T19:23:17.3Z\"$stamp"),
+        ("\"2000-10-30T11:12:00\"$stamp", "-", "\"P3DT1H15M\"$days", "\"2000-10-27T09:57:00\"$stamp"),
+        ("\"2024-12-31T24:00:00\"$stamp", "+", "\"P1M\"$months", "\"2025-02-01T00:00:00\"$stamp"),
+        ("\"2023-12-31T23:59:59.999999999999999999-08:00\"$stamp", "+", "\"PT0.000000000000000001S\"$days",
+            "\"2024-01-01T00:00:00-08:00\"$stamp"),
+        ("\"2024-01-01T00:00:00Z\"$stamp", "-", "\"PT0.000000000000000001S\"$days",
+            "\"2023-12-31T23:59:59.999999999999999999Z\"$stamp"),
+        ("\"2024-01-01T00:00:00\"$stamp", "+", "\"PT25H61M61S\"$any", "\"2024-01-02T02:02:01\"$stamp"),
+        ("\"2024-01-01\"$date", "+", "\"P00000000000000000000000000000002D\"$any", "\"2024-01-03\"$date"),
+        ("\"2024-01-31\"$date", "+", "\"PT9223372036854775807H\"$any", "\"1052197288658963-11-09\"$date"),
+    ])?
+}
+
+test "SPARQL subtracts dates and dateTimes to give a canonical duration" {
+    let date = "^^xsd:date"
+    let stamp = "^^xsd:dateTime"
+    let days = "^^xsd:dayTimeDuration"
+    check_temporal([
+        ("\"2026-03-18\"$date", "-", "\"2026-03-04\"$date", "\"P14D\"$days"),
+        ("\"2026-03-04\"$date", "-", "\"2026-03-18\"$date", "\"-P14D\"$days"),
+        ("\"2026-03-04\"$date", "-", "\"2026-03-04\"$date", "\"PT0S\"$days"),
+        ("\"0001-01-01\"$date", "-", "\"-0001-01-01\"$date", "\"P366D\"$days"),
+        // A missing timezone is UTC, as in comparisons.
+        ("\"2000-10-30\"$date", "-", "\"1999-11-28Z\"$date", "\"P337D\"$days"),
+        ("\"2000-10-30+05:00\"$date", "-", "\"2000-10-30\"$date", "\"-PT5H\"$days"),
+        ("\"2000-10-15\"$date", "-", "\"2000-10-10+02:00\"$date", "\"P5DT2H\"$days"),
+        ("\"2000-10-30T06:12:00-05:00\"$stamp", "-", "\"1999-11-28T09:00:00Z\"$stamp", "\"P337DT2H12M\"$days"),
+        ("\"2024-01-01T00:00:00\"$stamp", "-", "\"2024-01-02T02:00:00\"$stamp", "\"-P1DT2H\"$days"),
+        ("\"2024-01-02T00:00:00.25\"$stamp", "-", "\"2024-01-01T23:59:58.5\"$stamp", "\"PT1.75S\"$days"),
+        ("\"2024-01-01T00:00:00\"$stamp", "-", "\"2024-01-01T00:00:00.000000000000000001\"$stamp",
+            "\"-PT0.000000000000000001S\"$days"),
+        ("\"2023-12-31T24:00:00\"$stamp", "-", "\"2024-01-01T00:00:00\"$stamp", "\"PT0S\"$days"),
+        ("\"9999999999999999-12-31\"$date", "-", "\"-9999999999999999-01-01\"$date",
+            "\"P7304849999999999268D\"$days"),
+    ])?
+}
+
+test "SPARQL date arithmetic rejects malformed, mismatched, and overflowing operands" {
+    let date = "\"2024-01-31\"^^xsd:date"
+    let cases: Vec<(str, str, str, str)> = []
+    for text in ["", "P", "PT", "P1", "1D", "P1DT", "+P1D", "P-1D", "P1.5D", "P1D1M", "PT1D", "P1H", "PT.5S", "PT1.S",
+        "PT1.5M", "PT1S1.5S", "PT1.5S1S", "P1D ago", "p1d", "P9223372036854775807D", "P99999999999999999999D",
+        "P9223372036854775807Y", "P9223372036854775807M", "-P9223372036854775807M", "-P9223372036854775807D",
+        "P9223372036854775807DT24H", "P9999999999999999Y"] {
+        cases.push((date.clone(), "+", "\"$text\"^^xsd:duration", "\"error\""))
+    }
+    cases.push((date.clone(), "+", "\"P1D\"^^xsd:yearMonthDuration", "\"error\""))
+    cases.push((date.clone(), "+", "\"P1M\"^^xsd:dayTimeDuration", "\"error\""))
+    cases.push((date.clone(), "+", "\"P0Y\"^^xsd:dayTimeDuration", "\"error\""))
+    cases.push((date.clone(), "+", "\"P1D\"", "\"error\""))
+    cases.push((date.clone(), "+", "14", "\"error\""))
+    cases.push((date.clone(), "+", date.clone(), "\"error\""))
+    cases.push((date.clone(), "*", "\"P1D\"^^xsd:duration", "\"error\""))
+    cases.push((date.clone(), "-", "\"2024-01-31T00:00:00\"^^xsd:dateTime", "\"error\""))
+    cases.push(("\"2023-02-29\"^^xsd:date", "+", "\"P1D\"^^xsd:duration", "\"error\""))
+    cases.push(("\"P1D\"^^xsd:duration", "-", date.clone(), "\"error\""))
+    cases.push(("\"12:00:00\"^^xsd:time", "+", "\"PT1H\"^^xsd:duration", "\"error\""))
+    cases.push(("\"9999999999999999-12-31\"^^xsd:date", "+", "\"P1D\"^^xsd:duration", "\"error\""))
+    cases.push(("\"-9999999999999999-01-01\"^^xsd:date", "-", "\"P1D\"^^xsd:duration", "\"error\""))
+    check_temporal(cases)?
+}
+
+test "SPARQL ORDER BY, MIN, and MAX sort language-tagged text after plain strings" {
+    let dataset = semantic.trig.parse("", "")?
+    let query = parse(
+        """
+        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        SELECT ?l { VALUES ?l {
+            true "b"@en "z" "a"@FR "c"@en "a"@en "a"@DE "2024-01-01"^^xsd:date 7 <urn:x> UNDEF "a" "odd"^^<urn:t>
+        } } ORDER BY ?l
+        """,
+        "",
+    )?
+    let expected = "?l\n\n<urn:x>\n7\n\"a\"\n\"z\"\n\"a\"@de\n\"a\"@en\n\"a\"@fr\n\"b\"@en\n\"c\"@en\n\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>\n\"2024-01-01\"^^<http://www.w3.org/2001/XMLSchema#date>\n\"odd\"^^<urn:t>\n"
+    assert tsv(select_fixed(query, dataset)?) == expected
+    let extremes = parse(
+        "SELECT (MIN(?l) AS ?min) (MAX(?l) AS ?max) { VALUES ?l { \"b\"@en \"c\"@en \"a\"@en } }",
+        "",
+    )?
+    assert tsv(select_fixed(extremes, dataset)?) == "?min\t?max\n\"a\"@en\t\"c\"@en\n"
 }
 
 test "SPARQL NOW reads the clock once per evaluation across subqueries and EXISTS" {

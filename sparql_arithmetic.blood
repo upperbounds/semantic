@@ -133,7 +133,9 @@ priv fn arithmetic(op: ArithmeticOperator, left: semantic.rdf.Literal, right: se
 -> Option<semantic.rdf.Literal> {
     let a_kind = numeric_kind(left)
     let b_kind = numeric_kind(right)
-    if a_kind == 0 || b_kind == 0 { return .None }
+    if a_kind == 0 || b_kind == 0 {
+        return temporal_arithmetic(op, left, right) catch { std.Overflow { .. } => .None }
+    }
     let kind = std.num.max(a_kind, b_kind)
     if kind <= 2 {
         let .Some(a) = numeric_decimal(left, a_kind) else { return .None }

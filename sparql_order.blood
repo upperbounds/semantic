@@ -7,6 +7,7 @@ priv enum OrderValue {
     ExactNumber { number: Decimal, approximate: f64 },
     Float { number: f64, single_precision: bool },
     Text(str),
+    Tagged { text: str, tag: str },
     Boolean(bool),
     Temporal { kind: TemporalKind, value: TemporalValue },
     OtherLiteral,
@@ -31,6 +32,8 @@ priv fn order_literal(literal: semantic.rdf.Literal) -> OrderValue {
             return .Float { number, single_precision: kind == 3 }
         }
     }
+    // Tags are already in lowercase, so comparing them ignores case.
+    if literal.kind is .Language(tag) { return .Tagged { text: literal.lexical.clone(), tag: tag.clone() } }
     .OtherLiteral
 }
 
@@ -54,11 +57,12 @@ priv fn order_rank(value: OrderValue) -> u8 {
         .Iri(_) => 2,
         .ExactNumber { .. } | .Float { .. } => 3,
         .Text(_) => 4,
-        .Boolean(_) => 5,
-        .Temporal { kind: .DateTime, .. } => 6,
-        .Temporal { kind: .Date, .. } => 7,
-        .Temporal { kind: .Time, .. } => 8,
-        .OtherLiteral => 9,
+        .Tagged { .. } => 5,
+        .Boolean(_) => 6,
+        .Temporal { kind: .DateTime, .. } => 7,
+        .Temporal { kind: .Date, .. } => 8,
+        .Temporal { kind: .Time, .. } => 9,
+        .OtherLiteral => 10,
     }
 }
 
@@ -73,6 +77,10 @@ priv fn reverse_order(order: Ordering) -> Ordering {
 priv fn compare_ascending(left: OrderValue, right: OrderValue) -> Ordering {
     if left is .Iri(a) && right is .Iri(b) { return std.text.cmp(a, b) }
     if left is .Text(a) && right is .Text(b) { return std.text.cmp(a, b) }
+    if left is .Tagged { text: a, tag: x } && right is .Tagged { text: b, tag: y } {
+        let order = std.text.cmp(a, b)
+        return if order == .Equal { std.text.cmp(x, y) } else { order }
+    }
     if left is .Boolean(a) && right is .Boolean(b) {
         return if a == b { .Equal } else if a { .Greater } else { .Less }
     }
