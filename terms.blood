@@ -1,0 +1,271 @@
+namespace semantic.terms
+
+/// Where a term was used.
+@derive(Copy)
+pub enum Place {
+    Data,
+    Shapes,
+    Query,
+}
+
+// What a triple says about its subject and object, judging by its predicate.
+@derive(Copy)
+priv enum Role {
+    Plain,
+    Type,
+    // The subject is a class and the object names another.
+    SubClass,
+    // The subject is a property and the object names another.
+    SubProperty,
+    // The subject is a property and the object names a class: a domain or range.
+    Domain,
+    // SHACL parameters whose object names a class, a property, or a path.
+    ShapeClass,
+    ShapeProperty,
+    ShapePath,
+}
+
+@derive(Copy)
+priv struct Use {
+    role: Role,
+    data: u64 = 0,
+    shapes: u64 = 0,
+    query: u64 = 0,
+}
+
+@derive(std.Default)
+priv struct Names {
+    defined: Set<str>,
+    // In order of first use.
+    uses: Map<str, Use>,
+}
+
+/// The classes and properties that some files and a query define and use.
+pub struct Terms {
+    active: bool,
+    classes: Names,
+    properties: Names,
+}
+
+priv const RDF: str = semantic.rdf.RDF
+priv const RDFS: str = "http://www.w3.org/2000/01/rdf-schema#"
+priv const OWL: str = "http://www.w3.org/2002/07/owl#"
+priv const SH: str = semantic.shacl.SH
+
+/// Starts with no terms. Unless `active`, adding to it does nothing and it has no warnings.
+pub fn Terms.new(active: bool) -> Terms {
+    Terms { active, classes: Names.default(), properties: Names.default() }
+}
+
+priv fn role(predicate: str) -> Role {
+    if predicate.starts_with(SH) {
+        return match predicate[SH.len()..predicate.len()] {
+            "targetClass" | "class" => .ShapeClass,
+            "targetSubjectsOf" | "targetObjectsOf" | "equals" | "disjoint" | "lessThan" | "lessThanOrEquals" => .ShapeProperty,
+            "path" => .ShapePath,
+            _ => .Plain,
+        }
+    }
+    if predicate.starts_with(RDFS) {
+        return match predicate[RDFS.len()..predicate.len()] {
+            "subClassOf" => .SubClass,
+            "subPropertyOf" => .SubProperty,
+            "domain" | "range" => .Domain,
+            _ => .Plain,
+        }
+    }
+    if predicate == "${RDF}type" { return .Type }
+    if predicate == "${OWL}inverseOf" { return .SubProperty }
+    .Plain
+}
+
+// Returns the term's role as a predicate, which is worked out only once for each term.
+priv fn count(mut names: Names, iri: str, place: Place) -> Role {
+    let i = names.uses.index_of_str_opt(iri) ?? names.uses.ensure(iri.clone(), Use { role: role(iri) })
+    let uses = names.uses.values_view_mut()
+    match place {
+        .Data => { uses[i].data += 1 },
+        .Shapes => { uses[i].shapes += 1 },
+        .Query => { uses[i].query += 1 },
+    }
+    uses[i].role
+}
+
+priv fn count_object(mut names: Names, object: semantic.rdf.Object, place: Place) {
+    if object is .Resource(.Iri(iri)) { let _ = count(mut names, iri, place) }
+}
+
+priv fn define(mut names: Names, subject: semantic.rdf.Node) {
+    if subject is .Iri(iri) { let _ = names.defined.insert(iri.clone()) }
+}
+
+priv fn define_typed(mut terms: Terms, subject: semantic.rdf.Node, class: str) {
+    if !class.starts_with(RDF) && !class.starts_with(RDFS) && !class.starts_with(OWL) { return }
+    if class == "${RDFS}Class" || class == "${RDFS}Datatype" || class == "${OWL}Class" || class == "${OWL}DeprecatedClass" {
+        define(mut terms.classes, subject)
+    } else if class.ends_with("Property") {
+        // rdf:Property and every kind of OWL property.
+        define(mut terms.properties, subject)
+    }
+}
+
+priv fn add_graph(mut terms: Terms, triples: Vec<semantic.rdf.Triple>, place: Place) {
+    let paths: Vec<str> = []
+    for triple in triples {
+        match count(mut terms.properties, triple.predicate, place) {
+            .Plain => {},
+            .Type => {
+                count_object(mut terms.classes, triple.object, place)
+                if triple.object is .Resource(.Iri(class)) { define_typed(mut terms, triple.subject, class) }
+            },
+            .SubClass => {
+                define(mut terms.classes, triple.subject)
+                count_object(mut terms.classes, triple.object, place)
+            },
+            .SubProperty => {
+                define(mut terms.properties, triple.subject)
+                count_object(mut terms.properties, triple.object, place)
+            },
+            .Domain => {
+                define(mut terms.properties, triple.subject)
+                count_object(mut terms.classes, triple.object, place)
+            },
+            .ShapeClass => count_object(mut terms.classes, triple.object, place),
+            .ShapeProperty => count_object(mut terms.properties, triple.object, place),
+            .ShapePath => {
+                count_object(mut terms.properties, triple.object, place)
+                if triple.object is .Resource(.Blank(label)) { paths.push(label.clone()) }
+            },
+        }
+    }
+    if !paths.is_empty() { add_paths(mut terms.properties, triples, move paths, place) }
+}
+
+// Counts the properties inside complex SHACL paths, which are trees of blank nodes and lists.
+priv fn add_paths(mut properties: Names, triples: Vec<semantic.rdf.Triple>, move pending: Vec<str>, place: Place) {
+    let operators: Set<str> = Set.new()
+    for name in ["inversePath", "alternativePath", "zeroOrOnePath", "zeroOrMorePath", "oneOrMorePath"] {
+        let _ = operators.insert("$SH$name")
+    }
+    let first = "${RDF}first"
+    let rest = "${RDF}rest"
+    let steps: Map<str, Vec<u64>> = Map.new()
+    for i in 0..triples.len() {
+        let predicate = triples[i].predicate
+        if triples[i].subject is .Blank(label) && (predicate == first || predicate == rest || operators.contains(predicate)) {
+            let slot = steps.ensure(label.clone(), [])
+            steps.push_at(slot, i)
+        }
+    }
+    let seen: Set<str> = Set.new()
+    while !pending.is_empty() {
+        let label = pending.pop() ?? break
+        if !seen.insert(label.clone()) { continue }
+        let .Some(places) = steps.get_view(label) else { continue }
+        for i in places.view_of() {
+            match triples[i].object {
+                .Resource(.Blank(inner)) => pending.push(inner.clone()),
+                // The end of a list is not a property.
+                .Resource(.Iri(iri)) => { if triples[i].predicate != rest { let _ = count(mut properties, iri, place) } },
+                .Value(_) => {},
+            }
+        }
+    }
+}
+
+/// Adds the definitions and uses in every graph of a dataset.
+pub fn Terms.add(mut terms: Terms, dataset: semantic.rdf.Dataset, place: Place) {
+    if !terms.active { return }
+    add_graph(mut terms, dataset.default_graph, place)
+    for graph in dataset.named_graphs.values_view() { add_graph(mut terms, graph, place) }
+}
+
+/// Adds the statements of an N3 document that RDF can represent, which leaves out its rules.
+pub fn Terms.add_n3(mut terms: Terms, document: semantic.n3.Document) {
+    if !terms.active { return }
+    let plain: Vec<semantic.n3.Statement> = []
+    for statement in document.statements {
+        let _ = semantic.n3.to_rdf(semantic.n3.Document { statements: [statement.clone()] }) catch {
+            semantic.n3.NotRdf { .. } => continue,
+        }
+        plain.push(statement.clone())
+    }
+    // Converted together, so that blank nodes keep their identity.
+    let dataset = semantic.n3.to_rdf(semantic.n3.Document { statements: move plain }) catch {
+        semantic.n3.NotRdf { .. } => return,
+    }
+    terms.add(dataset, .Data)
+}
+
+/// Adds the classes and properties that a query looks for.
+pub fn Terms.add_query(mut terms: Terms, query: semantic.sparql.Query) {
+    if !terms.active { return }
+    let names = semantic.sparql.query_terms(query)
+    for iri in names.classes { let _ = count(mut terms.classes, iri, .Query) }
+    for iri in names.properties { let _ = count(mut terms.properties, iri, .Query) }
+}
+
+// Where the local name starts: after the last '#', or else the last '/', or else the last ':'.
+priv fn local_start(iri: str) -> u64 {
+    for mark in ["#", "/", ":"] {
+        return (std.text.rfind(iri, mark) catch { std.NotFound { .. } => continue }) + 1
+    }
+    0
+}
+
+priv fn is_standard(namespace_iri: str) -> bool {
+    namespace_iri == RDF || namespace_iri == RDFS || namespace_iri == OWL || namespace_iri == semantic.rdf.XSD ||
+        namespace_iri == SH
+}
+
+priv fn times(count: u64) -> str { if count == 1 { "once" } else { "$count times" } }
+
+priv fn usage(use_: Use) -> str {
+    let parts: Vec<str> = []
+    if use_.data > 0 { parts.push("${times(use_.data)} in the data") }
+    if use_.shapes > 0 { parts.push("${times(use_.shapes)} in the shapes") }
+    if use_.query > 0 { parts.push("${times(use_.query)} in the query") }
+    std.text.join(parts, " and ")
+}
+
+priv fn add_warnings(mut warnings: Vec<str>, kind: str, names: Names, other_kind: str, others: Names) {
+    // The defined local names in each namespace.
+    let known: Map<str, Vec<str>> = Map.new()
+    for iri in names.defined.items_view() {
+        let start = local_start(iri)
+        let slot = known.ensure(iri[0..start].clone(), [])
+        known.push_at(slot, iri[start..iri.len()].clone())
+    }
+    let iris = names.uses.keys_view()
+    let uses = names.uses.values_view()
+    for i in 0..iris.len() {
+        let iri = iris[i]
+        if names.defined.contains(iri) { continue }
+        let start = local_start(iri)
+        let prefix = iri[0..start].clone()
+        if is_standard(prefix) { continue }
+        // An unknown namespace is probably a vocabulary that was not loaded.
+        let .Some(candidates) = known.get_view(prefix) else { continue }
+        let hint = if semantic.sparql.similar_name(iri[start..iri.len()], candidates) is .Some(name) {
+            "; did you mean <$prefix$name>?"
+        } else if others.defined.contains(iri) {
+            "; it is defined as a $other_kind"
+        } else {
+            ""
+        }
+        warnings.push("$kind <$iri> is not defined, but used ${usage(uses[i])}$hint")
+    }
+}
+
+/// Describes each class and property that is used but not defined. Leaves out those in a namespace
+/// where nothing of the same kind is defined.
+pub fn Terms.warnings(terms: Terms) -> Vec<str> {
+    if !terms.active { return [] }
+    if terms.classes.defined.is_empty() && terms.properties.defined.is_empty() {
+        return ["the loaded files define no classes or properties, so --check-terms had nothing to check against"]
+    }
+    let warnings: Vec<str> = []
+    add_warnings(mut warnings, "class", terms.classes, "property", terms.properties)
+    add_warnings(mut warnings, "property", terms.properties, "class", terms.classes)
+    move warnings
+}

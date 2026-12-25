@@ -1,6 +1,7 @@
 namespace semantic.sparql
 
-priv fn similar_name(name: str, candidates: Vec<str>) -> Option<str> {
+/// The candidate most like `name`, if one is close enough to be the likely spelling.
+pub fn similar_name(name: str, candidates: Vec<str>) -> Option<str> {
     let best: Option<str> = .None
     // Short names such as ?s and ?o are close to everything.
     let limit = std.num.min(2, name.len() / 3)

@@ -39,6 +39,44 @@ Each failure names the shape behind it. If that shape is a blank node, as most
 property shapes are, the readable report names the closest shape with an IRI that led to
 it. The Turtle report keeps the exact shape in `sh:sourceShape`.
 
+## Undefined classes and properties
+
+A misspelled class or property is still valid RDF, so shapes and queries that
+use the right name silently miss it. Add `--check-terms` to `validate` or
+`query` to be warned about terms that are used but not defined:
+
+```console
+$ ./semantic validate ontology.ttl books.ttl --check-terms
+ontology.ttl: valid turtle, 2 triples
+books.ttl: valid turtle, 3 triples
+warning: property <urn:x:titel> is not defined, but used 3 times in the data; did you mean <urn:x:title>?
+```
+
+Load the files that define your terms along with the data. Definitions can be
+in any loaded file, including those given to `--shapes` and `--schema`, and in
+any named graph:
+
+- A class has the type `rdfs:Class`, `owl:Class`, or `rdfs:Datatype`, or is the subject of `rdfs:subClassOf`.
+- A property has the type `rdf:Property` or one of the OWL property types, such as `owl:ObjectProperty`, or is the subject of `rdfs:subPropertyOf`, `rdfs:domain`, `rdfs:range`, or `owl:inverseOf`.
+
+The check covers every predicate and every object of `rdf:type`, the terms that
+those schema statements refer to, and the terms in these SHACL properties:
+`sh:targetClass`, `sh:class`, `sh:path`, `sh:targetSubjectsOf`,
+`sh:targetObjectsOf`, `sh:equals`, `sh:disjoint`, `sh:lessThan`, and
+`sh:lessThanOrEquals`. For queries, see [the query warnings](sparql.md#prefixes-base-iris-and-warnings).
+
+A term is only reported if the loaded files define another term of the same
+kind, class or property, in its namespace. You can therefore use a vocabulary
+such as FOAF without loading it. If you load a file that defines only part of a
+vocabulary, the terms it leaves out are reported. A namespace is everything up to the last `#`
+in the IRI, or else the last `/`, or else the last `:`. RDF, RDFS, OWL, XML
+Schema, and SHACL terms are never reported.
+
+The check looks at the files as loaded, before `--rdfs` adds anything. With
+`--graph`, it still covers every graph. It skips the rules in N3 files. It does
+not change the results, the report, or the exit status, and `--quiet` hides its
+warnings.
+
 ## Named graphs and inference
 
 To validate one named data graph, pass its absolute IRI:
