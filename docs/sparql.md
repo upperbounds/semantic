@@ -57,9 +57,9 @@ Warnings do not change the results or the exit status. `--quiet` hides them.
 
 ## Query speed
 
-You can write triple patterns in any order. `semantic` starts with the ones it expects to match the fewest triples, judging by the data, and keeps your order when there is little difference.
+You can write triple patterns and property paths in any order. `semantic` starts with the ones it expects to need the least work, judging by the data, and keeps your order when there is little difference. When both ends of a path are known, it also chooses which end to start from.
 
-Only neighboring triple patterns are reordered. Property paths, `OPTIONAL`, `MINUS`, `BIND`, `UNION`, and nested groups stay where you write them, and so do patterns inside `EXISTS`. If a query with one of these is slow, try moving its most selective patterns to the start.
+Patterns do not move past `OPTIONAL`, `MINUS`, `BIND`, `UNION`, `VALUES`, or nested groups, and patterns inside `EXISTS` keep your order. If a query with one of these is slow, try moving its most selective patterns to the start.
 
 Without `ORDER BY`, the order of rows can depend on the data, and with `LIMIT`, so can the choice of rows. The same query over the same data always gives the same result.
 
