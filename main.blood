@@ -55,6 +55,8 @@ pub enum Args {
         @cli.Command(short: "q") quiet: bool,
         /// Run the query and print what each step did, instead of the results
         explain: bool,
+        /// Warn about classes and properties that the files and query use but no file defines
+        check_terms: bool,
         /// Apply RDFS inference before running the query
         rdfs: bool,
         /// Local RDF schema to merge with the data in RDFS mode
@@ -96,6 +98,8 @@ pub enum Args {
         @cli.Command(value_name: "IRI") graph: Option<str>,
         /// SHACL report format [default: text]
         @cli.Command(value_name: "FORMAT") format: Option<ValidationFormat>,
+        /// Warn about classes and properties that the files use but do not define
+        check_terms: bool,
         /// Apply RDFS inference to the data before SHACL validation
         rdfs: bool,
         /// Local RDF schema to merge with the data in RDFS mode
@@ -236,12 +240,17 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
 }
 
 priv fn load_selected(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
- graph: Option<str>) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    let .Some(iri) = graph else { return load_all(files, from, base)? }
+ graph: Option<str>, mut terms: semantic.terms.Terms) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let .Some(iri) = graph else {
+        let data = load_all(files, from, base)?
+        terms.add(data.document.dataset, .Data)
+        return move data
+    }
     let name = semantic.rdf.Node.iri(iri) catch {
         semantic.rdf.InvalidTerm { .. } => fail misused("--graph requires an absolute graph IRI"),
     }
     let data = load_all(files, from, base)?
+    terms.add(data.document.dataset, .Data)
     let .Some(triples) = data.document.dataset.named_graphs.lookup(name) else {
         fail failed("named graph <$iri> is not present in the data")
     }
@@ -250,9 +259,9 @@ priv fn load_selected(files: Vec<str>, from: Option<semantic.format.Format>, bas
 }
 
 priv fn load_rdfs_input(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
- schema: Option<str>, graph: Option<str>) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+ schema: Option<str>, graph: Option<str>, mut terms: semantic.terms.Terms) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     if schema is .Some(path) && path == "-" { fail misused("--schema requires a local RDF file") }
-    let data = load_selected(files, from, base, graph)?
+    let data = load_selected(files, from, base, graph, mut terms)?
     if !data.document.dataset.named_graphs.is_empty() {
         let names = files.map { file => source_name(file) }
         fail failed("${std.text.join(names, ", ")}: RDFS inference requires a single RDF graph; named graphs are not supported")
@@ -262,6 +271,7 @@ priv fn load_rdfs_input(files: Vec<str>, from: Option<semantic.format.Format>, b
         if !vocabulary.dataset.named_graphs.is_empty() {
             fail failed("$path: RDFS inference requires a single schema graph; named graphs are not supported")
         }
+        terms.add(vocabulary.dataset, .Data)
         // Inference removes the duplicates.
         semantic.merge.append_in_place(mut data.document.dataset.default_graph, move vocabulary.dataset.default_graph)
         for name in semantic.load.merge_prefixes(mut data.document.prefixes, vocabulary.prefixes) {
@@ -273,12 +283,12 @@ priv fn load_rdfs_input(files: Vec<str>, from: Option<semantic.format.Format>, b
 
 // Builds the graph used by query and SHACL, with optional RDFS materialization.
 priv fn load_data(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
- rdfs: bool, schema: Option<str>, graph: Option<str>) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+ rdfs: bool, schema: Option<str>, graph: Option<str>, mut terms: semantic.terms.Terms) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     if !rdfs {
         if schema.is_some() { fail misused("--schema requires --rdfs") }
-        return load_selected(files, from, base, graph)?
+        return load_selected(files, from, base, graph, mut terms)?
     }
-    let data = load_rdfs_input(files, from, base, schema, graph)?
+    let data = load_rdfs_input(files, from, base, schema, graph, mut terms)?
     semantic.rdfs.materialize_into(mut data.document.dataset.default_graph)
     move data
 }
@@ -344,14 +354,21 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     write_document(load(path, from, base)?, to, source_name(path))?
 }
 
-priv fn validate_file(path: str, from: Option<semantic.format.Format>, base: Option<str>) -> str
+priv fn warn_terms(terms: semantic.terms.Terms) needs { std.sys.Stdio } {
+    for warning in terms.warnings() { std.sys.Stdio.eprintln("warning: $warning") }
+}
+
+priv fn validate_file(path: str, from: Option<semantic.format.Format>, base: Option<str>, mut terms: semantic.terms.Terms) -> str
 needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let format = input_format(path, from)?
     check_base(path, format, base)?
     let (count, unit) = if format == .N3 {
-        (read_n3(path, base)?.document.statements.len(), "statement")
+        let document = read_n3(path, base)?.document
+        terms.add_n3(document)
+        (document.statements.len(), "statement")
     } else {
         let dataset = load(path, from, base)?.dataset
+        terms.add(dataset, .Data)
         let triples = dataset.default_graph.len()
         for graph in dataset.named_graphs.values_view() { triples += graph.len() }
         (triples, "triple")
@@ -360,13 +377,14 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     "${source_name(path)}: valid ${format.name()}, $count $unit$plural\n"
 }
 
-priv fn validate(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>) -> u8
+priv fn validate(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>, check_terms: bool) -> u8
 needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     check_inputs(files)?
     let status: u8 = 0
+    let terms = semantic.terms.Terms.new(check_terms)
     for file in files {
         // Report every file, and end with the most serious status.
-        let report = validate_file(file, from, base) catch {
+        let report = validate_file(file, from, base, mut terms) catch {
             Failed { message, status: code } => {
                 std.sys.Stdio.eprintln(message)
                 status = std.num.max(status, code)
@@ -375,15 +393,22 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
         }
         write_text(report)?
     }
+    if status == 0 {
+        warn_terms(terms)
+    } else if check_terms {
+        // The missing definitions would make good terms look undefined.
+        std.sys.Stdio.eprintln("warning: --check-terms was skipped, because a file could not be read")
+    }
     status
 }
 
-priv fn validate_shapes(files: Vec<str>, shapes: Vec<str>, from: Option<semantic.format.Format>,
+priv fn validate_shapes(files: Vec<str>, shapes: Vec<str>, from: Option<semantic.format.Format>, check_terms: bool,
  base: Option<str>, format: ValidationFormat, rdfs: bool, schema: Option<str>, graph: Option<str>, quiet: bool) -> u8
  needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     try {
         if shapes.contains("-") { fail misused("--shapes requires a local RDF file") }
-        let data = load_data(files, from, base, rdfs, schema, graph)?.document.dataset
+        let terms = semantic.terms.Terms.new(check_terms)
+        let data = load_data(files, from, base, rdfs, schema, graph, mut terms)?.document.dataset
         let shapes_graph = load_all(shapes, .None, .None)?.document.dataset
         let shapes_name = std.text.join(shapes, ", ")
         if !data.named_graphs.is_empty() {
@@ -392,6 +417,8 @@ priv fn validate_shapes(files: Vec<str>, shapes: Vec<str>, from: Option<semantic
         if !shapes_graph.named_graphs.is_empty() {
             fail misused("SHACL validation requires one shapes graph; named graphs are not supported in --shapes")
         }
+        terms.add(shapes_graph, .Shapes)
+        warn_terms(terms)
         let report = semantic.shacl.validate(data.default_graph, shapes_graph.default_graph) catch {
             semantic.shacl.Error { message } => fail misused("$shapes_name: $message"),
         }
@@ -448,7 +475,8 @@ priv fn infer_rdfs(path: str, explain: bool, schema: Option<str>, from: Option<s
  needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     let format = input_format(path, from)?
     check_base(path, format, base)?
-    let document = load_rdfs_input([path.clone()], from, base, schema, .None)?.document
+    let unchecked = semantic.terms.Terms.new(false)
+    let document = load_rdfs_input([path.clone()], from, base, schema, .None, mut unchecked)?.document
     let output = if explain {
         semantic.rdfs.explain(document.dataset.default_graph, document.prefixes)
     } else {
@@ -538,12 +566,13 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.sparql.M
     }
 }
 
-priv fn run_query(files: Vec<str>, inline: Option<str>, format: Option<QueryFormat>,
+priv fn run_query(files: Vec<str>, inline: Option<str>, format: Option<QueryFormat>, check_terms: bool,
  from: Option<semantic.format.Format>, base: Option<str>, quiet: bool, explain: bool, rdfs: bool, schema: Option<str>)
 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
     if explain && format.is_some() { fail misused("--explain prints a report instead of results, so it cannot be used with --format") }
     let source = query_source(files, inline, base)?
-    let data = load_data(source.data, from, base, rdfs, schema, .None)?
+    let terms = semantic.terms.Terms.new(check_terms)
+    let data = load_data(source.data, from, base, rdfs, schema, .None, mut terms)?
     let query = parse_query(source, data)?
     if format is .Some(chosen) {
         if query.form == .Construct || query.form == .Describe {
@@ -553,6 +582,8 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             fail failed("${source.name}: ASK supports --format json or xml; omit --format for plain true/false")
         }
     }
+    terms.add_query(query)
+    warn_terms(terms)
     let dataset = data.document.dataset
     if !quiet {
         for warning in query_warnings(query, source, dataset, base.is_some()) {
@@ -582,8 +613,8 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             })?
             0
         },
-        .Query { text, format, from, base, quiet, explain, rdfs, schema, files } => {
-            run_query(files, text, format, from, base, quiet, explain, rdfs, schema)?
+        .Query { text, format, from, base, quiet, explain, check_terms, rdfs, schema, files } => {
+            run_query(files, text, format, check_terms && !quiet, from, base, quiet, explain, rdfs, schema)?
             0
         },
         .Convert { to, from, base, file } => {
@@ -595,12 +626,14 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             write_document(load_all(files, from, base)?.document, to, "merge")?
             0
         },
-        .Validate { from, base, shapes, format, rdfs, schema, graph, quiet, files } => {
-            if !shapes.is_empty() { return validate_shapes(files, shapes, from, base, format ?? .Text, rdfs, schema, graph, quiet)? }
+        .Validate { from, base, shapes, format, check_terms, rdfs, schema, graph, quiet, files } => {
+            if !shapes.is_empty() {
+                return validate_shapes(files, shapes, from, check_terms && !quiet, base, format ?? .Text, rdfs, schema, graph, quiet)?
+            }
             if format.is_some() { fail misused("validate --format requires --shapes FILE") }
             if graph.is_some() { fail misused("validate --graph requires --shapes FILE") }
             if rdfs || schema.is_some() { fail misused("validate --rdfs and --schema require --shapes FILE") }
-            validate(files, from, base)?
+            validate(files, from, base, check_terms && !quiet)?
         },
         .Compare { from, left, right } => compare(left, right, from)?,
         .Infer { explain, rdfs, schema, from, base, file } => {

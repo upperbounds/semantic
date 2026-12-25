@@ -1,0 +1,203 @@
+namespace semantic.terms
+
+priv const PREFIXES: str = """
+    @prefix : <urn:x:> .
+    @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+    @prefix sh: <http://www.w3.org/ns/shacl#> .
+
+    """
+
+priv const ONTOLOGY: str = ":Person a rdfs:Class . :title a rdf:Property . :knows a rdf:Property ."
+
+priv fn dataset(text: str) -> semantic.rdf.Dataset fails { semantic.syntax.ParseError } {
+    semantic.trig.parse("$PREFIXES$text", "")?
+}
+
+priv fn data_warnings(text: str) -> Vec<str> fails { semantic.syntax.ParseError } {
+    let terms = Terms.new(true)
+    terms.add(dataset(text)?, .Data)
+    terms.warnings()
+}
+
+// Checks shapes and a query against ONTOLOGY.
+priv fn warnings(shapes: str, query: str) -> Vec<str> fails { semantic.syntax.ParseError } {
+    let terms = Terms.new(true)
+    terms.add(dataset(ONTOLOGY)?, .Data)
+    terms.add(dataset(shapes)?, .Shapes)
+    if !query.is_empty() { terms.add_query(semantic.sparql.parse("PREFIX : <urn:x:> $query", "")?) }
+    terms.warnings()
+}
+
+test "every kind of class definition counts" {
+    for definition in [
+        ":T a rdfs:Class .", ":T a owl:Class .", ":T a rdfs:Datatype .", ":T a owl:DeprecatedClass .", ":T rdfs:subClassOf :Person .",
+        ":g { :T a rdfs:Class }",
+    ] {
+        assert data_warnings("$ONTOLOGY $definition :i a :T .")?.is_empty()
+    }
+    assert data_warnings("$ONTOLOGY :i a :T .")? == ["class <urn:x:T> is not defined, but used once in the data"]
+}
+
+test "every kind of property definition counts" {
+    for type_name in [
+        "rdf:Property", "owl:ObjectProperty", "owl:DatatypeProperty", "owl:AnnotationProperty", "owl:OntologyProperty",
+        "owl:FunctionalProperty", "owl:InverseFunctionalProperty", "owl:TransitiveProperty", "owl:SymmetricProperty",
+        "owl:AsymmetricProperty", "owl:ReflexiveProperty", "owl:IrreflexiveProperty", "owl:DeprecatedProperty",
+    ] {
+        assert data_warnings("$ONTOLOGY :p a $type_name . :i :p 1 .")?.is_empty()
+    }
+    for definition in [
+        "rdfs:subPropertyOf :title", "rdfs:domain :Person", "rdfs:range xsd:string", "owl:inverseOf :title",
+    ] {
+        assert data_warnings("$ONTOLOGY :p $definition . :i :p 1 .")?.is_empty()
+    }
+    // A type that is not from RDF or OWL defines nothing, whatever its name.
+    assert data_warnings("$ONTOLOGY :MyProperty a rdfs:Class . :p a :MyProperty . :i :p 1 .")? ==
+        ["property <urn:x:p> is not defined, but used once in the data"]
+}
+
+test "the object of a schema triple is a use and not a definition" {
+    let cases: Vec<(str, str)> = [
+        (":A rdfs:subClassOf :B", "class <urn:x:B>"),
+        (":title rdfs:domain :B", "class <urn:x:B>"),
+        (":title rdfs:range :B", "class <urn:x:B>"),
+        (":title rdfs:subPropertyOf :b", "property <urn:x:b>"),
+        (":title owl:inverseOf :b", "property <urn:x:b>"),
+    ]
+    for item in cases {
+        assert data_warnings("$ONTOLOGY ${item.0} .")? == ["${item.1} is not defined, but used once in the data"]
+    }
+    // Blank nodes, such as OWL restrictions, have no name to misspell.
+    assert data_warnings("$ONTOLOGY :A rdfs:subClassOf [ a owl:Restriction ] . :title rdfs:range xsd:strin .")?.is_empty()
+}
+
+test "warnings count uses in every graph and suggest a close name of the same kind" {
+    assert data_warnings("$ONTOLOGY :a :titel 1 ; a :Persn . :g { :a :titel 1 } :h { :b :titel 2 }")? == [
+        "class <urn:x:Persn> is not defined, but used once in the data; did you mean <urn:x:Person>?",
+        "property <urn:x:titel> is not defined, but used 3 times in the data; did you mean <urn:x:title>?",
+    ]
+    assert data_warnings("$ONTOLOGY :a :Person 1 ; a :knows .")? == [
+        "class <urn:x:knows> is not defined, but used once in the data; it is defined as a property",
+        "property <urn:x:Person> is not defined, but used once in the data; it is defined as a class",
+    ]
+}
+
+test "only namespaces with a definition of the same kind are checked" {
+    assert data_warnings("$ONTOLOGY :a <urn:y:titel> 1 ; a <urn:y:Persn> .")?.is_empty()
+    assert data_warnings(":title a rdf:Property . :a a :Persn .")?.is_empty()
+    assert data_warnings(":Person a rdfs:Class . :a :titel 1 .")?.is_empty()
+    // The standard vocabularies stay quiet even when they are loaded.
+    assert data_warnings("rdfs:label a rdf:Property . rdfs:Class a rdfs:Class . :a rdfs:lable 1 ; a rdfs:Clas .")?.is_empty()
+    let cases: Vec<(str, str, bool)> = [
+        ("http://e.example/a#title", "http://e.example/a#size", true),
+        ("http://e.example/a#title", "http://e.example/b#size", false),
+        ("http://e.example/a#title", "http://e.example/size", false),
+        ("http://e.example/a/title", "http://e.example/a/size", true),
+        ("http://e.example/a/title", "http://e.example/b/size", false),
+        ("urn:a:title", "urn:a:size", true),
+        ("urn:a:title", "urn:b:size", false),
+    ]
+    for item in cases {
+        assert data_warnings("<${item.0}> a rdf:Property . :a <${item.1}> 1 .")?.is_empty() != item.2
+    }
+}
+
+test "a domain or range alone does not make a vocabulary known" {
+    let remark = "<urn:y:knows> rdfs:range :Person . :Person a rdfs:Class . :a <urn:y:name> 1 ; <urn:y:knows> :a ."
+    assert data_warnings(remark)?.is_empty()
+    assert data_warnings("$remark <urn:y:age> a rdf:Property . :a <urn:y:know> 1 .")? == [
+        "property <urn:y:name> is not defined, but used once in the data",
+        "property <urn:y:know> is not defined, but used once in the data; did you mean <urn:y:knows>?",
+    ]
+}
+
+test "queries name classes through paths and subclasses" {
+    let expected = ["class <urn:x:Persn> is not defined, but used once in the query; did you mean <urn:x:Person>?"]
+    for pattern in ["a/rdfs:subClassOf*", "a", "rdfs:subClassOf", "rdfs:subClassOf+", ":knows/a"] {
+        assert warnings("", "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> SELECT * { ?s $pattern :Persn }")? == expected
+    }
+    assert warnings("", "SELECT * { ?s ^a :Persn . ?s a/:knows :Persn }")?.is_empty()
+}
+
+test "shapes use classes and properties" {
+    for name in ["targetClass", "class"] {
+        assert warnings(":s sh:$name :Persn .", "")? ==
+            ["class <urn:x:Persn> is not defined, but used once in the shapes; did you mean <urn:x:Person>?"]
+    }
+    for use_ in [
+        "sh:path :titel", "sh:targetSubjectsOf :titel", "sh:targetObjectsOf :titel", "sh:equals :titel", "sh:disjoint :titel",
+        "sh:lessThan :titel", "sh:lessThanOrEquals :titel", "sh:path [ sh:inversePath :titel ]",
+        "sh:path [ sh:zeroOrOnePath :titel ]", "sh:path [ sh:zeroOrMorePath :titel ]", "sh:path [ sh:oneOrMorePath :titel ]",
+        "sh:path [ sh:alternativePath ( :knows :titel ) ]", "sh:path ( :knows [ sh:inversePath ( :titel :title ) ] )",
+    ] {
+        assert warnings(":s $use_ .", "")? ==
+            ["property <urn:x:titel> is not defined, but used once in the shapes; did you mean <urn:x:title>?"]
+    }
+    // A path may be written wrongly, but must not hang the check.
+    assert warnings(":s sh:path _:p . _:p sh:inversePath _:p .", "")?.is_empty()
+}
+
+test "queries use classes and properties wherever patterns can appear" {
+    for query in [
+        "SELECT * { ?s :titel ?o }",
+        "SELECT * { { ?s :titel ?o } }",
+        "SELECT * { OPTIONAL { ?s :titel ?o } }",
+        "SELECT * { { ?s :title ?o } UNION { ?s :titel ?o } }",
+        "SELECT * { ?s :title ?o MINUS { ?s :titel ?o } }",
+        "SELECT * { GRAPH ?g { ?s :titel ?o } }",
+        "SELECT * { { SELECT ?s { ?s :titel ?o } } }",
+        "SELECT * { ?s :title [ :titel ?o ] }",
+        "SELECT * { ?s :title/:titel ?o }",
+        "SELECT * { ?s :title|^:titel ?o }",
+        "SELECT * { ?s (:title/:titel*)+ ?o }",
+        "SELECT * { ?s !:titel ?o }",
+        "SELECT * { ?s !(:title|^:titel) ?o }",
+        "SELECT * { ?s ?p ?o FILTER NOT EXISTS { ?s :titel ?o } }",
+        "SELECT * { ?s ?p ?o FILTER(?o = 1 || !(?o IN (1, EXISTS { ?s :titel ?o }))) }",
+        "SELECT * { ?s ?p ?o BIND(IF(EXISTS { ?s :titel ?o }, 1, 2) AS ?x) }",
+        "SELECT * { ?s ?p ?o BIND(COALESCE(1 + STRLEN(STR(EXISTS { ?s :titel ?o })), 2) AS ?x) }",
+        "SELECT (EXISTS { ?s :titel ?o } AS ?x) { ?s ?p ?o }",
+        "SELECT * { ?s ?p ?o } ORDER BY (EXISTS { ?s :titel ?o })",
+        "SELECT ?x { ?s ?p ?o } GROUP BY (EXISTS { ?s :titel ?o } AS ?x)",
+        "SELECT (COUNT(EXISTS { ?s :titel ?o }) AS ?x) { ?s ?p ?o }",
+        "SELECT (MAX(EXISTS { ?s :titel ?o }) AS ?x) { ?s ?p ?o }",
+        "SELECT ?s { ?s ?p ?o } GROUP BY ?s HAVING (EXISTS { ?s :titel ?z })",
+        "ASK { ?s :titel ?o }",
+        "CONSTRUCT WHERE { ?s :titel ?o }",
+        "CONSTRUCT { ?s :made ?o } WHERE { ?s :titel ?o }",
+        "DESCRIBE ?s { ?s :titel ?o }",
+    ] {
+        assert warnings("", query)? ==
+            ["property <urn:x:titel> is not defined, but used once in the query; did you mean <urn:x:title>?"]
+    }
+    assert warnings("", "SELECT * { ?s a :Persn, ?t ; ?p :Persn ; :title :Persn }")? ==
+        ["class <urn:x:Persn> is not defined, but used once in the query; did you mean <urn:x:Person>?"]
+}
+
+test "one warning covers every place that uses a term" {
+    let terms = Terms.new(true)
+    terms.add(dataset("$ONTOLOGY :a :titel 1 .")?, .Data)
+    terms.add(dataset(":s sh:path :titel .")?, .Shapes)
+    terms.add_query(semantic.sparql.parse("SELECT * { ?s <urn:x:titel> ?o ; <urn:x:titel> 2 }", "")?)
+    assert terms.warnings() == [
+        "property <urn:x:titel> is not defined, but used once in the data and once in the shapes and 2 times in the query; did you mean <urn:x:title>?",
+    ]
+}
+
+test "a check without definitions says so, and an inactive one says nothing" {
+    let found = data_warnings(":a :title 1 .")?
+    assert found.len() == 1 && found[0].contains("define no classes or properties")
+    let inactive = Terms.new(false)
+    inactive.add(dataset("$ONTOLOGY :a :titel 1 .")?, .Data)
+    assert inactive.warnings().is_empty()
+}
+
+test "N3 facts are checked and rules are not" {
+    let source = semantic.n3.parse_source("$PREFIXES$ONTOLOGY :a :titel ( 1 ) . { ?x :knwos ?y } => { ?y :knwos ?x } .", "")?
+    let terms = Terms.new(true)
+    terms.add_n3(source.document)
+    assert terms.warnings() == ["property <urn:x:titel> is not defined, but used once in the data; did you mean <urn:x:title>?"]
+}

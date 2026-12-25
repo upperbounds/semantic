@@ -50,6 +50,12 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
             <urn:shape> sh:targetClass <urn:schema:Person> ;
                 sh:property [ sh:path <urn:ex:age> ; sh:minCount 1 ] .
             """)?
+        std.sys.write_text("ontology.ttl", """
+            @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+            @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            <urn:ex:title> a rdf:Property ; rdfs:domain <urn:ex:Book> .
+            <urn:ex:Book> a rdfs:Class .
+            """)?
         std.sys.write_text("names.rq", "SELECT ?name { ?s ex:name ?name }")?
         std.sys.write_text("relative.rq", "SELECT * { <a> ?p ?o }")?
         std.sys.Stdio.Capture.feed_text(stdin)
@@ -236,6 +242,58 @@ test "SHACL selects one named graph before validating or applying its shared RDF
     assert empty.status == 1 && empty.out.contains("<urn:ex:name>")
     let syntax = semantic_command(["validate", "graphs.trig", "--graph", "urn:g"], "", false)?
     assert syntax.status == 2 && syntax.err.contains("--graph requires --shapes")
+}
+
+test "--check-terms reports undefined terms without changing results or exit statuses" {
+    let warning = "warning: property <urn:ex:name> is not defined, but used once in the data\n"
+    let shapes_warning = "warning: property <urn:ex:name> is not defined, but used once in the data and once in the shapes\n"
+    let query_warning = "warning: property <urn:ex:name> is not defined, but used once in the data and once in the query\n"
+    let cases: Vec<(Vec<str>, str)> = [
+        (["validate", "people.ttl", "ontology.ttl"], warning),
+        (["validate", "ontology.ttl", "people.ttl", "--shapes", "shapes.ttl"], shapes_warning),
+        // A violation still exits with 1, and a shapes file can hold the definitions.
+        (["validate", "people.ttl", "--shapes", "person-shapes.ttl", "--shapes", "ontology.ttl", "--rdfs", "--schema", "schema.ttl"],
+            "warning: property <urn:ex:age> is not defined, but used once in the shapes\n"),
+        (["query", "people.ttl", "ontology.ttl", "names.rq"], query_warning.clone()),
+        (["query", "people.ttl", "names.rq", "--rdfs", "--schema", "ontology.ttl"], query_warning.clone()),
+        (["query", "people.ttl", "ontology.ttl", "names.rq", "--explain"], query_warning.clone()),
+        (["validate", "people.ttl"], "warning: the loaded files define no classes or properties, so --check-terms had nothing to check against\n"),
+        (["validate", "missing.ttl", "ontology.ttl", "people.ttl"], "warning: --check-terms was skipped, because a file could not be read\n"),
+    ]
+    for item in cases {
+        let plain = semantic_command(item.0, "", false)?
+        let args = item.0.clone()
+        args.push("--check-terms")
+        let checked = semantic_command(args, "", false)?
+        assert checked.status == plain.status && checked.out == plain.out
+        assert checked.err.contains(item.1)
+        assert !plain.err.contains("defined") && !plain.err.contains("--check-terms")
+        args.push("--quiet")
+        assert !semantic_command(args, "", false)?.err.contains("warning")
+    }
+}
+
+test "--check-terms looks at the terms as loaded, in every graph" {
+    // Inference would give each book another type, and count it as another use.
+    let data = """
+        @prefix ex: <urn:ex:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:Novel rdfs:subClassOf ex:Boook .
+        ex:a a ex:Novel .
+        """
+    let inferred = semantic_command(["query", "-", "--from", "turtle", "--rdfs", "--schema", "ontology.ttl", "--check-terms",
+        "-e", "ASK { ?s a ex:Novel }"], data, false)?
+    assert inferred.out == "true\n"
+    assert inferred.err == "warning: class <urn:ex:Boook> is not defined, but used once in the data; did you mean <urn:ex:Book>?\n"
+    // A graph that is not selected can still hold the definitions.
+    let graphs = """
+        <urn:ontology> { <urn:ex:name> a <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> }
+        <urn:people> { <urn:ex:a> <urn:ex:name> "Ann" ; <urn:ex:nmae> "Ann" }
+        """
+    let selected = semantic_command(["validate", "-", "--from", "trig", "--graph", "urn:people", "--shapes", "shapes.ttl",
+        "--check-terms"], graphs, false)?
+    assert selected.status == 0
+    assert selected.err == "warning: property <urn:ex:nmae> is not defined, but used once in the data; did you mean <urn:ex:name>?\n"
 }
 
 test "query and SHACL opt into the same RDFS graph as infer" {
