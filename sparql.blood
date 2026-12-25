@@ -2,7 +2,11 @@ namespace semantic.sparql
 
 priv enum Step {
     Triple([semantic.internal.matching.Slot; 3]),
-    Path { subject: semantic.internal.matching.Slot, path: Path, object: semantic.internal.matching.Slot },
+    // `from_object` says where to start when both ends are known, if the planner chose.
+    Path {
+        subject: semantic.internal.matching.Slot, path: Path, object: semantic.internal.matching.Slot,
+        from_object: Option<bool>,
+    },
     Group(Group),
     Subquery { query: Query, targets: Vec<u64> },
     Union(Vec<Group>),
@@ -276,7 +280,7 @@ subject: semantic.internal.matching.Slot, depth: u64) fails { semantic.syntax.Pa
             match predicate {
                 .Predicate(slot) => add_triple(mut p, mut steps, subject, slot, move object),
                 .Path(path) => {
-                    steps.push(.Path { subject: subject.clone(), path: path.clone(), object: move object })
+                    steps.push(.Path { subject: subject.clone(), path: path.clone(), object: move object, from_object: .None })
                     p.steps += 1
                 },
             }

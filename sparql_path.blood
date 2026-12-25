@@ -214,7 +214,8 @@ mut bindings: Vec<Option<semantic.rdf.Object>>) needs { std.sys.Clock, std.sys.R
 }
 
 priv fn match_paths(mut found: Found, left: Vec<Solution>, dataset: DatasetIndex, graph: GraphIndex, path: Path,
-subject: semantic.internal.matching.Slot, object: semantic.internal.matching.Slot, seed: Vec<Option<semantic.rdf.Object>>)
+subject: semantic.internal.matching.Slot, object: semantic.internal.matching.Slot, from_object: Option<bool>,
+seed: Vec<Option<semantic.rdf.Object>>)
 needs { std.sys.Clock, std.sys.Random } {
     // Only a constant or a substitution from EXISTS can supply a zero-length node outside the graph.
     let from = semantic.internal.matching.bound(subject, seed)
@@ -222,7 +223,17 @@ needs { std.sys.Clock, std.sys.Random } {
     for row in left {
         if is_full(found) { return }
         let bindings = row.bindings.clone()
-        if from is .Some(start) {
+        // With both ends known, either direction gives the same rows, but one can be far shorter.
+        if from_object is .Some(reverse) && semantic.internal.matching.bound(subject, row.bindings) is .Some(first) &&
+            semantic.internal.matching.bound(object, row.bindings) is .Some(last) {
+            if from.is_some() || to.is_some() || has_node(graph, first) {
+                if reverse {
+                    match_path_from(mut found, dataset, graph, path, object, subject, last, true, mut bindings)
+                } else {
+                    match_path_from(mut found, dataset, graph, path, subject, object, first, false, mut bindings)
+                }
+            }
+        } else if from is .Some(start) {
             match_path_from(mut found, dataset, graph, path, subject, object, start, false, mut bindings)
         } else if to is .Some(end) {
             match_path_from(mut found, dataset, graph, path, object, subject, end, true, mut bindings)

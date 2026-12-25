@@ -3,6 +3,9 @@ namespace semantic.sparql
 // How many triples to look at when estimating how often a term repeats.
 priv const SAMPLE: u64 = 1_024
 
+// How many steps a repeated path is assumed to take.
+priv const REPEATS: u64 = 8
+
 // How many triples match one pattern. These numbers must not depend on which endpoint indexes
 // exist, so that a store and a single query put patterns, and so rows, in the same order.
 priv struct Estimate {
@@ -70,62 +73,217 @@ priv fn estimate(graph: GraphIndex, slots: [semantic.internal.matching.Slot; 3])
     }
 }
 
-priv fn is_bound(slot: semantic.internal.matching.Slot, bound: Set<u64>) -> bool {
-    if slot is .Variable(index) { bound.contains(index) } else { false }
+// How many edges with one predicate, or with any, an average walk meets at each end. A walk is more
+// likely to reach a node with many edges, so this counts such nodes more often than a plain average.
+priv fn estimate_link(graph: GraphIndex, link: Option<str>) -> Estimate {
+    let slots: [semantic.internal.matching.Slot; 3] = [
+        .Variable(0), if link is .Some(id) { iri(id) } else { .Variable(1) }, .Variable(2),
+    ]
+    let result = estimate(graph, slots)
+    if result.count < 2.0 { return result }
+    let triples = graph.triples.items_view()
+    let places: Option<[u32]> = .None
+    let length = triples.len()
+    if link is .Some(id) && term_id(graph, .Resource(.Iri(id.clone()))) is .Some(predicate) {
+        let edges = edges_of(graph.predicates, predicate)
+        places = .Some(edges)
+        length = edges.len()
+    }
+    // Spread the sample out, because neighboring triples are often alike.
+    let step = (length + SAMPLE - 1) / SAMPLE
+    let subjects: Map<u32, u64> = Map.new()
+    let objects: Map<u32, u64> = Map.new()
+    let subject_pairs: u64 = 0
+    let object_pairs: u64 = 0
+    let sampled: u64 = 0
+    let at: u64 = 0
+    while at < length {
+        let triple = triples[if places is .Some(edges) { edges[at].to_u64() } else { at }]
+        let same_subject = subjects.get(triple.subject) ?? 0
+        let same_object = objects.get(triple.object) ?? 0
+        subject_pairs += same_subject
+        object_pairs += same_object
+        subjects.insert(triple.subject, same_subject + 1)
+        objects.insert(triple.object, same_object + 1)
+        sampled += 1
+        at += step
+    }
+    // The chance that two edges share an end gives the number of edges that share it.
+    let pairs = (sampled * (sampled - 1) / 2).to_f64()
+    let per_subject = 1.0 + subject_pairs.to_f64() / pairs * (result.count - 1.0)
+    let per_object = 1.0 + object_pairs.to_f64() / pairs * (result.count - 1.0)
+    if per_subject > result.per_subject { result.per_subject = per_subject }
+    if per_object > result.per_object { result.per_object = per_object }
+    result
 }
 
-// How many rows a pattern is likely to give for each row so far.
-priv fn rows_each(slots: [semantic.internal.matching.Slot; 3], estimate: Estimate, bound: Set<u64>) -> f64 {
-    let rows = estimate.count
-    let subject = is_bound(slots[0], bound)
-    let object = is_bound(slots[2], bound)
-    if subject && estimate.per_subject < rows { rows = estimate.per_subject }
-    if object && estimate.per_object < rows { rows = estimate.per_object }
-    if subject && object && rows > 1.0 { rows = 1.0 }
-    rows
+// How many nodes a repeated path reaches, given how many one step reaches.
+priv fn repeated(each: f64, limit: f64) -> f64 {
+    let total = 0.0
+    let layer = 1.0
+    for i in 0..REPEATS {
+        layer *= each
+        total += layer
+        if total >= limit { return limit }
+    }
+    total
 }
 
-priv fn bind_slots(slots: [semantic.internal.matching.Slot; 3], mut bound: Set<u64>) {
-    for i in 0..3 {
-        if slots[i] is .Variable(index) { let _ = bound.insert(index) }
+priv fn estimate_path(graph: GraphIndex, path: Path) -> Estimate {
+    let nodes = graph.terms.len().to_f64()
+    match path {
+        .Link(id) => estimate_link(graph, .Some(id.clone())),
+        .Inverse(inner) => {
+            let forward = estimate_path(graph, inner)
+            Estimate { count: forward.count, per_subject: forward.per_object, per_object: forward.per_subject }
+        },
+        .Negated { .. } => {
+            // Counts the excluded predicates too, and both directions, so this is an upper limit.
+            let any = estimate_link(graph, .None)
+            let most = std.num.max(any.per_subject, any.per_object)
+            Estimate { count: any.count, per_subject: most, per_object: most }
+        },
+        .Sequence(paths) => {
+            let all = Estimate { count: 0.0, per_subject: 1.0, per_object: 1.0 }
+            for i in 0..paths.len() {
+                let part = estimate_path(graph, paths[i])
+                all.count = if i == 0 { part.count } else { all.count * part.per_subject }
+                all.per_subject *= part.per_subject
+                all.per_object *= part.per_object
+            }
+            all
+        },
+        .Alternative(paths) => {
+            let all = Estimate { count: 0.0, per_subject: 0.0, per_object: 0.0 }
+            for inner in paths {
+                let part = estimate_path(graph, inner)
+                all.count += part.count
+                all.per_subject += part.per_subject
+                all.per_object += part.per_object
+            }
+            all
+        },
+        .Repeat { path: inner, include_zero, transitive } => {
+            let all = estimate_path(graph, inner)
+            if transitive && all.count > 0.0 {
+                let limit = std.num.min(all.count, nodes)
+                let once = all.per_subject
+                all.per_subject = repeated(once, limit)
+                all.per_object = repeated(all.per_object, limit)
+                all.count *= all.per_subject / once
+            }
+            if include_zero {
+                all.count += nodes
+                all.per_subject += 1.0
+                all.per_object += 1.0
+            }
+            all
+        },
     }
 }
 
-// Orders the triple patterns from `start` to the end so that the ones that give the fewest rows
-// come first. Keeps the written order unless another pattern should give less than half as many.
-priv fn plan_triples(mut steps: Vec<Step>, start: u64, graph: GraphIndex, mut bound: Set<u64>, mut endpoints: EndpointIndexes) {
-    let patterns: Vec<[semantic.internal.matching.Slot; 3]> = []
-    for i in start..steps.len() {
-        if steps[i] is .Triple(slots) { patterns.push(slots.clone()) }
+// A slot with a value before its pattern runs.
+priv fn is_known(slot: semantic.internal.matching.Slot, bound: Set<u64>) -> bool {
+    if slot is .Variable(index) { bound.contains(index) } else { true }
+}
+
+// The work of matching a pattern for each row so far: roughly the rows it gives, and for a path the
+// nodes it reaches.
+priv fn work_each(step: Step, estimate: Estimate, nodes: f64, bound: Set<u64>) -> f64 {
+    match step {
+        .Triple(slots) => {
+            let rows = estimate.count
+            let subject = slots[0] is .Variable(_) && is_known(slots[0], bound)
+            let object = slots[2] is .Variable(_) && is_known(slots[2], bound)
+            if subject && estimate.per_subject < rows { rows = estimate.per_subject }
+            if object && estimate.per_object < rows { rows = estimate.per_object }
+            if subject && object && rows > 1.0 { rows = 1.0 }
+            rows
+        },
+        .Path { subject, object, .. } => {
+            let from = is_known(subject, bound)
+            let to = is_known(object, bound)
+            if from && to { return std.num.min(estimate.per_subject, estimate.per_object) }
+            if from { return estimate.per_subject }
+            if to { return estimate.per_object }
+            // Without a known end, the path starts once from every node.
+            nodes + estimate.count
+        },
+        _ => 0.0,
     }
-    if patterns.len() < 2 {
-        for slots in patterns { bind_slots(slots, mut bound) }
-        return
+}
+
+priv fn bind_step(step: Step, mut bound: Set<u64>) {
+    match step {
+        .Triple(slots) => {
+            for i in 0..3 {
+                if slots[i] is .Variable(index) { let _ = bound.insert(index) }
+            }
+        },
+        .Path { subject, object, .. } => {
+            if subject is .Variable(index) { let _ = bound.insert(index) }
+            if object is .Variable(index) { let _ = bound.insert(index) }
+        },
+        _ => {},
     }
+}
+
+// Orders the triple patterns and property paths from `start` to the end so that the ones that need
+// the least work come first. Keeps the written order unless another should need less than half as much.
+priv fn plan_patterns(mut steps: Vec<Step>, start: u64, graph: GraphIndex, mut bound: Set<u64>, mut endpoints: EndpointIndexes) {
+    let patterns: Vec<Step> = []
+    for i in start..steps.len() { patterns.push(steps[i].clone()) }
+    if patterns.is_empty() { return }
+    // A pattern on its own has no order to choose, and only a path with two known ends has a direction.
+    if patterns.len() == 1 {
+        let choose = if patterns[0] is .Path { subject, object, .. } { is_known(subject, bound) && is_known(object, bound) } else { false }
+        if !choose {
+            bind_step(patterns[0], mut bound)
+            return
+        }
+    }
+    let nodes = graph.terms.len().to_f64()
     let estimates: Vec<Estimate> = []
-    for slots in patterns { estimates.push(estimate(graph, slots)) }
+    for step in patterns {
+        estimates.push(match step {
+            .Triple(slots) => estimate(graph, slots),
+            .Path { path, .. } => estimate_path(graph, path),
+            _ => Estimate { count: 0.0, per_subject: 0.0, per_object: 0.0 },
+        })
+    }
     let left: Vec<u64> = []
     for i in 0..patterns.len() { left.push(i) }
     let moved = false
     let needed = EndpointIndexes {}
     for at in start..steps.len() {
-        let fewest = rows_each(patterns[left[0]], estimates[left[0]], bound)
+        let least = work_each(patterns[left[0]], estimates[left[0]], nodes, bound)
         for i in left {
-            let rows = rows_each(patterns[i], estimates[i], bound)
-            if rows < fewest { fewest = rows }
+            let work = work_each(patterns[i], estimates[i], nodes, bound)
+            if work < least { least = work }
         }
         let next: u64 = 0
-        while rows_each(patterns[left[next]], estimates[left[next]], bound) > fewest * 2.0 { next += 1 }
+        while work_each(patterns[left[next]], estimates[left[next]], nodes, bound) > least * 2.0 { next += 1 }
         if next > 0 { moved = true }
         let chosen = left[next]
         left.retain { i => i != chosen }
-        let slots = patterns[chosen].clone()
-        if is_bound(slots[0], bound) { needed.outgoing = true }
-        if is_bound(slots[2], bound) { needed.incoming = true }
-        bind_slots(slots, mut bound)
-        steps[at] = .Triple(move slots)
+        steps[at] = match patterns[chosen] {
+            .Triple(slots) => {
+                if slots[0] is .Variable(_) && is_known(slots[0], bound) { needed.outgoing = true }
+                if slots[2] is .Variable(_) && is_known(slots[2], bound) { needed.incoming = true }
+                .Triple(slots.clone())
+            },
+            .Path { subject, path, object, .. } => {
+                let both = is_known(subject, bound) && is_known(object, bound)
+                .Path {
+                    subject: subject.clone(), path: path.clone(), object: object.clone(),
+                    from_object: if both { .Some(estimates[chosen].per_object < estimates[chosen].per_subject) } else { .None },
+                }
+            },
+            _ => patterns[chosen].clone(),
+        }
+        bind_step(patterns[chosen], mut bound)
     }
-    // The parser already asked for the indexes that the written order needs.
+    // The parser already asked for the indexes that the written order needs, and for both for a path.
     if moved {
         endpoints.outgoing = endpoints.outgoing || needed.outgoing
         endpoints.incoming = endpoints.incoming || needed.incoming
@@ -164,17 +322,14 @@ priv fn plan_group(mut p: Planner, move group: Group, graph: GraphIndex, mut bou
     let inner: Set<u64> = Set.new()
     let run: u64 = 0
     for step in move steps {
-        if !(step is .Triple(_)) {
-            plan_triples(mut planned, run, graph, mut bound, mut p.endpoints)
+        if !(step is .Triple(_) | .Path { .. }) {
+            plan_patterns(mut planned, run, graph, mut bound, mut p.endpoints)
             run = planned.len() + 1
         }
         planned.push(match move step {
             .Triple(slots) => .Triple(move slots),
-            .Path { subject, path, object } => {
-                if subject is .Variable(slot) { let _ = bound.insert(slot) }
-                if object is .Variable(slot) { let _ = bound.insert(slot) }
-                .Path { subject: move subject, path: move path, object: move object }
-            },
+            .Path { subject, path, object, from_object } =>
+                .Path { subject: move subject, path: move path, object: move object, from_object },
             .Group(nested) => .Group(plan_group(mut p, move nested, graph, mut inner)),
             .Optional(nested) => .Optional(plan_group(mut p, move nested, graph, mut inner)),
             .Minus(nested) => {
@@ -214,11 +369,11 @@ priv fn plan_group(mut p: Planner, move group: Group, graph: GraphIndex, mut bou
         })
         bound.append(std.mem.take(mut inner))
     }
-    plan_triples(mut planned, run, graph, mut bound, mut p.endpoints)
+    plan_patterns(mut planned, run, graph, mut bound, mut p.endpoints)
     Group { steps: move planned, filters: move filters }
 }
 
-// Returns the query with its triple patterns in the order to match them, and the endpoint indexes
+// Returns the query with its triple patterns and paths in the order to match them, and the endpoint indexes
 // that the order needs.
 priv fn plan(query: Query, index: Index, selection: Option<Selection>) -> Query {
     let planned = query.clone()

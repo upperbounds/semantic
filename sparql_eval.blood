@@ -356,13 +356,13 @@ priv fn evaluate_group(dataset: DatasetIndex, active: GraphIndex, group: Group, 
                 }
                 rows = join(rows, right, [], false, dataset, active)
             },
-            .Path { subject, path, object } => {
+            .Path { subject, path, object, from_object } => {
                 filtered = at + 1 == group.steps.len()
                 let found = Found {
                     rows: [], enough: enough_before(group, at + 1, !filtered && !filters.is_empty(), wanted),
                     filters: if filtered { filters } else { none },
                 }
-                match_paths(mut found, rows, dataset, active, path, subject, object, empty)
+                match_paths(mut found, rows, dataset, active, path, subject, object, from_object, empty)
                 rows = move found.rows
             },
             .Union(branches) => {
