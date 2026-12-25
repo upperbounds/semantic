@@ -1,0 +1,77 @@
+namespace semantic.project
+
+priv struct Attempt {
+    data: Vec<str>,
+    shapes: Vec<str>,
+    message: str,
+}
+
+// Opens a project with these settings in a small folder.
+priv fn attempt(text: str) -> Attempt fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        for path in ["data", "data/deep/er", "data/.hidden", "shapes"] { std.sys.Fs.make_dir_all(path)? }
+        for path in [
+            "ontology.ttl", "notes.txt", "data/b.ttl", "data/a.ttl", "data/c.nt", "shapes/é.nt", "data/.draft.ttl", "data/.hidden/x.ttl",
+            "data/deep/d.ttl", "data/deep/er/e.ttl", "shapes/s1.ttl", "shapes/s10.ttl",
+        ] { std.sys.write_text(path, "")? }
+        std.sys.write_text(NAME, text)?
+        try {
+            let .Some(found) = find()? else { return Attempt { data: [], shapes: [], message: "not found" } }
+            Attempt { data: found.data.clone(), shapes: found.shapes.clone(), message: "" }
+        } catch {
+            Error { message } => Attempt { data: [], shapes: [], message: message.clone() },
+        }
+    }
+}
+
+test "patterns list matching files in order" {
+    let cases: Vec<(str, Vec<str>)> = [
+        ("ontology.ttl", ["ontology.ttl"]),
+        ("*.ttl", ["ontology.ttl"]),
+        ("data/*.ttl", ["data/a.ttl", "data/b.ttl"]),
+        ("data/*", ["data/a.ttl", "data/b.ttl", "data/c.nt"]),
+        ("data/.*.ttl", ["data/.draft.ttl"]),
+        ("data/?.nt", ["data/c.nt"]),
+        ("shapes/?.nt", ["shapes/é.nt"]),
+        ("shapes/??.*", ["shapes/s1.ttl"]),
+        ("data/**/*.ttl", ["data/a.ttl", "data/b.ttl", "data/deep/d.ttl", "data/deep/er/e.ttl"]),
+        ("**/e.ttl", ["data/deep/er/e.ttl"]),
+        ("*/deep/*.ttl", ["data/deep/d.ttl"]),
+        ("d*a/*b.t*l", ["data/b.ttl"]),
+    ]
+    for (wanted, files) in cases {
+        let found = attempt("[] :data \"$wanted\" .")?
+        assert found.message.is_empty()
+        assert found.data == files
+    }
+    let several = attempt("[] :data \"data/b.ttl\", \"data/*.ttl\" ; :shapes \"shapes/s*.ttl\" .")?
+    assert several.data == ["data/b.ttl", "data/a.ttl"]
+    assert several.shapes == ["shapes/s1.ttl", "shapes/s10.ttl"]
+}
+
+test "the settings can be named when the empty prefix means something else" {
+    assert attempt("@prefix : <urn:my:> . [] semantic:data \"ontology.ttl\" .")?.data == ["ontology.ttl"]
+}
+
+test "mistakes in a project file are errors" {
+    let cases: Vec<(str, str)> = [
+        ("[] :data \"data/*.nq\" .", ":data \"data/*.nq\" matches no files"),
+        ("[] :data \"data/z.ttl\" .", ":data \"data/z.ttl\" matches no files"),
+        ("[] :data \"data\" .", ":data \"data\" matches no files"),
+        ("[] :data \"*.ttl\" ; :shapes \"none/*\" .", ":shapes \"none/*\" matches no files"),
+        ("[] :data \"*.ttl\" ; :shape \"shapes/*\" .", ":shape is not a project setting; did you mean :shapes?"),
+        ("[] :data \"*.ttl\" ; :color 1 .", ":color is not a project setting; use :data, :shapes, :check-terms, or :rdfs"),
+        ("@prefix : <urn:my:> . [] :data \"*.ttl\" .", "<urn:my:data> is not a project setting"),
+        ("[] :data \"*.ttl\" ; :rdfs \"yes\" .", ":rdfs must be true or false"),
+        ("[] :data \"*.ttl\" ; :rdfs true, false .", ":rdfs is set more than once"),
+        ("[] :data <urn:x> .", ":data needs a file name in quotes"),
+        ("[] :shapes \"shapes/*\" .", "no data files; list them with :data"),
+        ("", "no data files"),
+        ("[] :data \"*.ttl\"", "semantic.ttl:1:"),
+    ]
+    for (text, expected) in cases {
+        let message = attempt(text)?.message
+        assert message.starts_with("semantic.ttl:")
+        assert message.contains(expected)
+    }
+}

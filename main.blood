@@ -26,7 +26,7 @@ pub enum ValidationFormat {
 
 /// Explore, convert, and query RDF and Notation3 files.
 @derive(cli.Command)
-@cli.Command(name: "semantic", after_help: "The input format comes from the file extension: .ttl, .trig, .jsonld, .n3, .nq, .nt, .rdf, or .owl.\nUse --from for other names, and '-' to read standard input.\n\nExit status: 0 on success, 1 when a file or query fails, 2 for incorrect usage.\n'compare' exits 0 for equal, 1 for different, and 2 on any error.")
+@cli.Command(name: "semantic", after_help: "The input format comes from the file extension: .ttl, .trig, .jsonld, .n3, .nq, .nt, .rdf, or .owl.\nUse --from for other names, and '-' to read standard input.\n\nWithout data files, inspect, query, and validate use the project file, semantic.ttl,\nfrom the current folder or the closest folder above it.\n\nExit status: 0 on success, 1 when a file or query fails, 2 for incorrect usage.\n'compare' exits 0 for equal, 1 for different, and 2 on any error.")
 pub enum Args {
     /// Summarize what a dataset contains
     Inspect {
@@ -197,7 +197,9 @@ priv fn input_format(path: str, from: Option<semantic.format.Format>) -> semanti
 }
 
 priv fn check_inputs(files: Vec<str>) fails { Failed } {
-    if files.is_empty() { fail misused("expected at least one FILE; use '-' for standard input") }
+    if files.is_empty() {
+        fail misused("expected at least one FILE; use '-' for standard input, or list the files in ${semantic.project.NAME}")
+    }
     let stdin = files.filter { file => file == "-" }
     if stdin.len() > 1 { fail misused("standard input can only be read once") }
 }
@@ -237,6 +239,20 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
         dataset: semantic.merge.Merger.finish(move merger), prefixes: move prefixes, base: base.clone() ?? "",
     }
     Combined { document: move document, conflicts: move conflicts }
+}
+
+// The project file, for a command that names no data files.
+priv fn project_for(files: Vec<str>) -> Option<semantic.project.Project> needs { std.sys.Fs } fails { Failed } {
+    if !files.is_empty() { return .None }
+    semantic.project.find() catch { semantic.project.Error { message } => fail misused(message) }
+}
+
+// A project's prefixes settle any conflict between its files.
+priv fn use_prefixes(mut data: Combined, prefixes: Map<str, str>) {
+    let names = prefixes.keys_view()
+    let iris = prefixes.values_view()
+    for i in 0..names.len() { data.document.prefixes.insert(names[i].clone(), iris[i].clone()) }
+    data.conflicts = data.conflicts.filter { name => !prefixes.contains(name) }
 }
 
 priv fn load_selected(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
@@ -499,10 +515,11 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     if inline is .Some(text) {
         return QuerySource { name: "<query>", text: text.clone(), base: base.clone() ?? "", data: files.clone() }
     }
+    if files.is_empty() { fail misused("expected a query file, or -e 'SELECT ...'") }
     check_inputs(files)?
     let path = files[files.len() - 1].clone()
     if path.contains("{") { fail misused("to pass query text instead of a file, use -e: semantic query DATA -e 'SELECT ...'") }
-    if files.len() == 1 || semantic.format.from_path(path).is_some() {
+    if semantic.format.from_path(path).is_some() {
         fail misused("expected a query after the data files; add a query file, or use -e 'SELECT ...'")
     }
     let query_base = if base is .Some(iri) { iri.clone() } else { file_base(path)? }
@@ -568,13 +585,20 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.sparql.M
     (move output, move warnings)
 }
 
-priv fn run_query(files: Vec<str>, inline: Option<str>, format: Option<QueryFormat>, check_terms: bool,
- from: Option<semantic.format.Format>, base: Option<str>, quiet: bool, explain: bool, rdfs: bool, schema: Option<str>)
+priv fn run_query(files: Vec<str>, inline: Option<str>, format: Option<QueryFormat>, move check_terms: bool,
+ from: Option<semantic.format.Format>, base: Option<str>, quiet: bool, explain: bool, move rdfs: bool, schema: Option<str>)
 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
     if explain && format.is_some() { fail misused("--explain prints a report instead of results, so it cannot be used with --format") }
     let source = query_source(files, inline, base)?
-    let terms = semantic.terms.Terms.new(check_terms)
+    let project = project_for(source.data)?
+    if project is .Some(found) {
+        source.data = found.data.clone()
+        check_terms = check_terms || found.check_terms
+        rdfs = rdfs || found.rdfs
+    }
+    let terms = semantic.terms.Terms.new(check_terms && !quiet)
     let data = load_data(source.data, from, base, rdfs, schema, .None, mut terms)?
+    if project is .Some(found) { use_prefixes(mut data, found.prefixes) }
     let query = parse_query(source, data)?
     if format is .Some(chosen) {
         if query.form == .Construct || query.form == .Describe {
@@ -606,11 +630,25 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
     write_text(output)?
 }
 
+priv fn counted(count: u64, noun: str) -> str { if count == 1 { "1 $noun" } else { "$count ${noun}s" } }
+
+priv fn project_summary(path: str, data: Vec<str>, shapes: Vec<str>) -> str {
+    let rules = if shapes.is_empty() { "no shapes" } else { counted(shapes.len(), "shapes file") }
+    "Using $path: ${counted(data.len(), "data file")}, $rules"
+}
+
 priv fn dispatch(args: Args) -> u8
 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
     match args {
         .Inspect { from, base, format, limit, files } => {
-            let document = load_all(files, from, base)?.document
+            let data = if project_for(files)? is .Some(project) {
+                let listed = load_all(project.data, from, base)?
+                use_prefixes(mut listed, project.prefixes)
+                move listed
+            } else {
+                load_all(files, from, base)?
+            }
+            let document = move data.document
             let summary = semantic.inspect.summarize(document.dataset)
             write_text(match format {
                 .Text => semantic.inspect.text(summary, document.prefixes, limit),
@@ -619,7 +657,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             0
         },
         .Query { text, format, from, base, quiet, explain, check_terms, rdfs, schema, files } => {
-            run_query(files, text, format, check_terms && !quiet, from, base, quiet, explain, rdfs, schema)?
+            run_query(files, text, format, check_terms, from, base, quiet, explain, rdfs, schema)?
             0
         },
         .Convert { to, from, base, file } => {
@@ -632,6 +670,16 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             0
         },
         .Validate { from, base, shapes, format, check_terms, rdfs, schema, graph, quiet, files } => {
+            if project_for(files)? is .Some(project) {
+                let rules = if shapes.is_empty() { project.shapes.clone() } else { shapes.clone() }
+                if !quiet { std.sys.Stdio.eprintln(project_summary(project.path, project.data, rules)) }
+                // The same command with the files written out. Plain validation refuses inference.
+                return dispatch(.Validate {
+                    from, base: base.clone(), format, schema: schema.clone(), graph: graph.clone(), quiet,
+                    check_terms: check_terms || project.check_terms, rdfs: rdfs || (project.rdfs && !rules.is_empty()),
+                    files: project.data.clone(), shapes: move rules,
+                })?
+            }
             if !shapes.is_empty() {
                 return validate_shapes(files, shapes, from, check_terms && !quiet, base, format ?? .Text, rdfs, schema, graph, quiet)?
             }
