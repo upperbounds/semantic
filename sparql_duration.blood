@@ -1,0 +1,158 @@
+namespace semantic.sparql
+
+// The sign applies to every part. Seconds are below one day, and the fraction has no trailing zeros.
+priv struct DurationValue {
+    negative: bool,
+    months: i64,
+    days: i64,
+    seconds: i64,
+    fraction: str,
+}
+
+// Reads digits followed by `unit`, or reads nothing and returns `.None`.
+priv fn duration_component(text: str, mut at: u64, unit: u8) -> Option<i64> fails { std.Overflow } {
+    let end = at
+    while end < text.len() && temporal_digit(text.byte(end)) { end += 1 }
+    if end == at || end == text.len() || text.byte(end) != unit { return .None }
+    let number = std.num.parse_i64(text[at..end]) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => fail std.Overflow {},
+    }
+    at = end + 1
+    .Some(number)
+}
+
+priv fn duration_value(literal: semantic.rdf.Literal) -> Option<DurationValue> fails { std.Overflow } {
+    let .Datatype(datatype) = literal.kind else { return .None }
+    let only_months = datatype == "${XSD}yearMonthDuration"
+    let only_days = datatype == "${XSD}dayTimeDuration"
+    if !only_months && !only_days && datatype != "${XSD}duration" { return .None }
+
+    let text = literal.lexical.trim()
+    let at: u64 = 0
+    let negative = temporal_byte(text, mut at, '-')
+    if !temporal_byte(text, mut at, 'P') || at == text.len() { return .None }
+    let years = duration_component(text, mut at, 'Y')?
+    let months = duration_component(text, mut at, 'M')?
+    if only_days && (years.is_some() || months.is_some()) { return .None }
+    if only_months && at != text.len() { return .None }
+    let days = duration_component(text, mut at, 'D')? ?? 0
+    let hours: i64 = 0
+    let minutes: i64 = 0
+    let seconds: i64 = 0
+    let fraction = ""
+    if temporal_byte(text, mut at, 'T') {
+        if at == text.len() { return .None }
+        hours = duration_component(text, mut at, 'H')? ?? 0
+        minutes = duration_component(text, mut at, 'M')? ?? 0
+        if duration_component(text, mut at, '.')? is .Some(whole) {
+            seconds = whole
+            fraction = fraction_digits(text, mut at) ?? return .None
+            if !temporal_byte(text, mut at, 'S') { return .None }
+        } else {
+            seconds = duration_component(text, mut at, 'S')? ?? 0
+        }
+    }
+    if at != text.len() { return .None }
+
+    // Take whole days out of each part first, so that the sum of the remainders cannot overflow.
+    let clock = hours % 24 * 3600 + minutes % 1440 * 60 + seconds % 86400
+    days = std.i64.checked_add(days, hours / 24 + minutes / 1440 + seconds / 86400 + clock / 86400)?
+    .Some(DurationValue {
+        negative, months: std.i64.checked_add(std.i64.checked_mul(years ?? 0, 12)?, months ?? 0)?,
+        days, seconds: clock % 86400, fraction: move fraction,
+    })
+}
+
+priv fn duration_literal(negative: bool, days: i64, seconds: i64, fraction: str) -> semantic.rdf.Literal {
+    let lexical = if negative { "-P" } else { "P" }
+    if days != 0 { lexical.push("${days}D") }
+    if seconds != 0 || !fraction.is_empty() || days == 0 {
+        lexical.push("T")
+        let hours = seconds / 3600
+        let minutes = (seconds % 3600) / 60
+        let rest = seconds % 60
+        if hours != 0 { lexical.push("${hours}H") }
+        if minutes != 0 { lexical.push("${minutes}M") }
+        if !fraction.is_empty() {
+            lexical.push("$rest.${fraction}S")
+        } else if rest != 0 || (seconds == 0 && days == 0) {
+            lexical.push("${rest}S")
+        }
+    }
+    semantic.rdf.Literal { lexical: move lexical, kind: .Datatype("${XSD}dayTimeDuration") }
+}
+
+// Adds or subtracts two times below one day. Returns the days carried, and the time left over.
+priv fn combine_seconds(op: ArithmeticOperator, left: i64, left_fraction: str, right: i64, right_fraction: str)
+-> Option<(i64, i64, str)> {
+    // Start subtraction one day ahead, so that the result is positive.
+    let ahead = if op == .Add { left } else { left + 86400 }
+    let seconds = if op == .Add { left + right } else { ahead - right }
+    let fraction = ""
+    if !left_fraction.is_empty() || !right_fraction.is_empty() {
+        let a = decimal("$ahead.$left_fraction", false) ?? return .None
+        let b = decimal("$right.$right_fraction", false) ?? return .None
+        let total = exact_arithmetic(op, a, b, 2) catch {
+            std.Malformed { .. } => return .None,
+            std.DivByZero { .. } => return .None,
+        }
+        let at: u64 = 0
+        seconds = duration_component(total.lexical, mut at, '.') catch { std.Overflow { .. } => return .None } ?? return .None
+        fraction = fraction_digits(total.lexical, mut at) ?? return .None
+    }
+    let days = seconds / 86400 - (if op == .Add { 0 } else { 1 })
+    .Some((days, seconds % 86400, move fraction))
+}
+
+priv fn add_months(date: CalendarDate, months: i64) -> Option<CalendarDate> fails { std.Overflow } {
+    let index = std.i64.checked_add(date.year * 12 + date.month - 1, months)?
+    let year = std.i64.div_floor(index, 12)
+    if !calendar_year(year) { return .None }
+    let month = std.i64.rem_floor(index, 12) + 1
+    .Some(CalendarDate { year, month, day: std.num.min(date.day, month_days(year, month)) })
+}
+
+// XML Schema adds the months first, shortens the day to fit the month, and then adds the days and time.
+priv fn shift_temporal(literal: semantic.rdf.Literal, kind: TemporalKind, duration: semantic.rdf.Literal, subtract: bool)
+-> Option<semantic.rdf.Literal> fails { std.Overflow } {
+    let parts = temporal_parts(literal.lexical, kind) ?? return .None
+    let change = duration_value(duration)? ?? return .None
+    let backward = change.negative != subtract
+    let start = add_months(local_date(parts), if backward { -change.months } else { change.months })? ?? return .None
+    let op: ArithmeticOperator = if backward { .Subtract } else { .Add }
+    let (carried, seconds, fraction) = combine_seconds(op, parts.seconds % 86400, parts.fraction,
+        change.seconds, change.fraction) ?? return .None
+    let days = std.i64.checked_add(if backward { -change.days } else { change.days }, carried)?
+    let date = date_from_day(std.i64.checked_add(day_number(start), days)?) ?? return .None
+    // For xsd:date, writing the result drops the time of day.
+    let result = TemporalParts { date, seconds, fraction: move fraction, offset: parts.offset }
+    .Some(semantic.rdf.Literal { lexical: temporal_text(result, kind), kind: literal.kind.clone() })
+}
+
+priv fn subtract_temporal(left: semantic.rdf.Literal, right: semantic.rdf.Literal, kind: TemporalKind)
+-> Option<semantic.rdf.Literal> {
+    // As in comparisons, a value without a timezone is in UTC.
+    let a = temporal_value(left.lexical, kind) ?? return .None
+    let b = temporal_value(right.lexical, kind) ?? return .None
+    let negative = compare_temporal(a, b) == .Less
+    let (later, earlier) = if negative { (move b, move a) } else { (move a, move b) }
+    let (carried, seconds, fraction) = combine_seconds(.Subtract, later.seconds, later.fraction,
+        earlier.seconds, earlier.fraction) ?? return .None
+    .Some(duration_literal(negative, later.day - earlier.day + carried, seconds, fraction))
+}
+
+priv fn temporal_arithmetic(op: ArithmeticOperator, left: semantic.rdf.Literal, right: semantic.rdf.Literal)
+-> Option<semantic.rdf.Literal> fails { std.Overflow } {
+    if op != .Add && op != .Subtract { return .None }
+    let .Datatype(a) = left.kind else { return .None }
+    let .Datatype(b) = right.kind else { return .None }
+    if temporal_kind(a) is .Some(kind) && kind != .Time {
+        if op == .Subtract && a == b { return subtract_temporal(left, right, kind) }
+        return shift_temporal(left, kind, right, op == .Subtract)?
+    }
+    if op == .Add && temporal_kind(b) is .Some(kind) && kind != .Time {
+        return shift_temporal(right, kind, left, false)?
+    }
+    .None
+}

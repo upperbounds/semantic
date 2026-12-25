@@ -103,6 +103,31 @@ priv fn day_number(date: CalendarDate) -> i64 {
     era * 146097 + in_era * 365 + in_era / 4 - in_era / 100 + (153 * month_index + 2) / 5 + date.day - 1
 }
 
+priv fn calendar_year(year: i64) -> bool { year > -MAX_CALENDAR_YEAR && year <= MAX_CALENDAR_YEAR }
+
+// The inverse of `day_number`, or `.None` when the year has too many digits.
+priv fn date_from_day(number: i64) -> Option<CalendarDate> {
+    let era = std.i64.div_floor(number, 146097)
+    let day = std.i64.rem_floor(number, 146097)
+    let in_era = (day - day / 1460 + day / 36524 - day / 146096) / 365
+    let in_year = day - (in_era * 365 + in_era / 4 - in_era / 100)
+    let month_index = (5 * in_year + 2) / 153
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 }
+    let year = era * 400 + in_era + (if month <= 2 { 1 } else { 0 })
+    if !calendar_year(year) { return .None }
+    .Some(CalendarDate { year, month, day: in_year - (153 * month_index + 2) / 5 + 1 })
+}
+
+// Reads the digits after a decimal point and drops the trailing zeros.
+priv fn fraction_digits(text: str, mut at: u64) -> Option<str> {
+    let start = at
+    while at < text.len() && temporal_digit(text.byte(at)) { at += 1 }
+    if start == at { return .None }
+    let end = at
+    while end > start && text.byte(end - 1) == '0' { end -= 1 }
+    .Some(text[start..end].clone())
+}
+
 priv fn clock_seconds(text: str, mut at: u64) -> Option<(i64, str)> {
     let .Some(hour) = temporal_pair(text, mut at) else { return .None }
     if hour > 24 || !temporal_byte(text, mut at, ':') { return .None }
@@ -112,12 +137,7 @@ priv fn clock_seconds(text: str, mut at: u64) -> Option<(i64, str)> {
     if second > 59 { return .None }
     let fraction = ""
     if temporal_byte(text, mut at, '.') {
-        let start = at
-        while at < text.len() && temporal_digit(text.byte(at)) { at += 1 }
-        if start == at { return .None }
-        let end = at
-        while end > start && text.byte(end - 1) == '0' { end -= 1 }
-        fraction = text[start..end].clone()
+        fraction = fraction_digits(text, mut at) ?? return .None
     }
     if hour == 24 && (minute != 0 || second != 0 || !fraction.is_empty()) { return .None }
     .Some((hour * 3600 + minute * 60 + second, move fraction))
@@ -242,22 +262,16 @@ priv fn date_time_function(p: Parser, text: str) -> Option<(DateTimePart, str)> 
 }
 
 priv fn timezone_duration(offset: i64) -> semantic.rdf.Object {
-    let lexical = ""
-    if offset < 0 { lexical.push("-") }
-    lexical.push("PT")
-    let absolute = if offset < 0 { -offset } else { offset }
-    let hours = absolute / 3600
-    let minutes = (absolute % 3600) / 60
-    if hours != 0 { lexical.push("${hours}H") }
-    if minutes != 0 { lexical.push("${minutes}M") }
-    if absolute == 0 { lexical.push("0S") }
-    .Value(semantic.rdf.Literal { lexical: move lexical, kind: .Datatype("${XSD}dayTimeDuration") })
+    .Value(duration_literal(offset < 0, 0, if offset < 0 { -offset } else { offset }, ""))
 }
 
 priv fn date_time_part(kind: DateTimePart, value: semantic.rdf.Object) -> Option<semantic.rdf.Object> {
     let .Value(literal) = value else { return .None }
-    if literal.kind != .Datatype("${XSD}dateTime") { return .None }
-    let .Some(parts) = temporal_parts(literal.lexical, .DateTime) else { return .None }
+    let .Datatype(datatype) = literal.kind else { return .None }
+    let .Some(source) = temporal_kind(datatype) else { return .None }
+    let clock = kind is .Hours || kind is .Minutes || kind is .Seconds
+    if source == .Time || (source == .Date && clock) { return .None }
+    let .Some(parts) = temporal_parts(literal.lexical, source) else { return .None }
     let date = local_date(parts)
     let seconds = parts.seconds % 86400
     let integer = match kind {

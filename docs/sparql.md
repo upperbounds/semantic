@@ -33,6 +33,7 @@ The query engine supports:
 - `UUID()`, `STRUUID()`, and `RAND()`
 - XSD casts to `string`, `boolean`, `integer`, `decimal`, `float`, `double`, and `dateTime`
 - `YEAR`, `MONTH`, `DAY`, `HOURS`, `MINUTES`, `SECONDS`, `TZ`, `TIMEZONE`, and `NOW`
+- Extensions to SPARQL 1.1 for dates: `YEAR`, `MONTH`, `DAY`, `TZ`, and `TIMEZONE` of an `xsd:date`; adding a duration to an `xsd:date` or `xsd:dateTime`, or subtracting one; and subtracting two dates or two `dateTime` values
 - `CONCAT`, `CONTAINS`, `STRSTARTS`, `STRENDS`, `STRLEN`, `SUBSTR`, `UCASE`, `LCASE`, `STRBEFORE`, and `STRAFTER` for strings and language-tagged literals
 - `REGEX` and `REPLACE` for pattern matching and substitution
 - Numeric `+`, `-`, `*`, and `/`, including unary signs, and `ABS`, `CEIL`, `FLOOR`, and `ROUND`
@@ -116,6 +117,8 @@ LIMIT 20
 
 Sort keys can use variables that aren't projected. `DISTINCT` is applied before pagination. Include an `ORDER BY` with enough keys to break ties when you need repeatable pages.
 
+`ORDER BY` puts unbound values first, then blank nodes, IRIs, numbers, plain strings, language-tagged text, booleans, `dateTime` values, dates, times, and all other literals. Language-tagged text sorts by its text and then by its tag, ignoring the tag's case. SPARQL leaves the order of different literal types open, so other tools may differ.
+
 `REDUCED` permits duplicate removal; `semantic` currently retains all duplicates. Use `DISTINCT` to guarantee unique rows.
 
 A nested `SELECT` runs independently in the active graph. It applies its own `ORDER BY`, `LIMIT`, and `OFFSET` before joining with the surrounding patterns. Only its projected variables participate in the join.
@@ -158,7 +161,13 @@ With the `xsd:` prefix declared, use `BIND(xsd:integer(?text) AS ?number)` to co
 
 `xsd:dateTime("2024-03-01T00:00:00+02:00")` creates a date-time literal. Comparisons and `ORDER BY` honor timezone offsets for `xsd:dateTime`, `xsd:date`, and `xsd:time` values of the same datatype. The implicit timezone is UTC, and fractional seconds are compared without rounding. Calendar years use XML Schema 1.0 numbering and support up to 16 year digits.
 
-Date/time extractors take an `xsd:dateTime` and use its local components. For example, `GROUP BY (MONTH(?stamp) AS ?month)` groups by local month, and `SECONDS(?stamp)` returns an exact decimal. `TZ` returns the timezone suffix (or `""` if absent); `TIMEZONE` returns an `xsd:dayTimeDuration` and raises an expression error if the offset is absent. `NOW()` returns the same UTC timestamp throughout one query execution, including subqueries.
+Date/time extractors take an `xsd:dateTime` and use its local components. `YEAR`, `MONTH`, `DAY`, `TZ`, and `TIMEZONE` also take an `xsd:date`. For example, `GROUP BY (MONTH(?stamp) AS ?month)` groups by local month, and `SECONDS(?stamp)` returns an exact decimal. `TZ` returns the timezone suffix (or `""` if absent); `TIMEZONE` returns an `xsd:dayTimeDuration` and raises an expression error if the offset is absent. `NOW()` returns the same UTC timestamp throughout one query execution, including subqueries.
+
+`?date + "P14D"^^xsd:duration` gives the date two weeks later. The other operand can be an `xsd:duration`, `xsd:dayTimeDuration`, or `xsd:yearMonthDuration`, and the result keeps the datatype and timezone of the date. Months are added first, and the day moves back to the end of a shorter month: January 31 plus `P1M` is February 28 or 29. Days and time are added after that. An `xsd:date` counts from midnight and the result drops the time of day, so subtracting `PT1H` gives the day before.
+
+`?end - ?start` gives an `xsd:dayTimeDuration` such as `P14D`, `-P1DT2H`, or `PT0S`. Both values must be `xsd:date`, or both `xsd:dateTime`. As in comparisons, a value without a timezone is in UTC. A malformed duration, or a result outside the supported years, is an expression error.
+
+Durations themselves can't be compared with `<` or `>`, or sorted by length. To find gaps longer than two weeks, compare dates: `FILTER(?end > ?start + "P14D"^^xsd:duration)`. Other SPARQL tools may not support any of this date arithmetic.
 
 Use `FILTER LANGMATCHES(LANG(?label), "en")` to match `en` and its regional variants, and `STR(?label)` to extract the literal's text. Use `FILTER NOT EXISTS { ?person ex:email ?email }` to find people without an email. A path such as `?person ex:knows+ ?contact` follows one or more edges in the active graph and returns each reachable endpoint once per starting node.
 
