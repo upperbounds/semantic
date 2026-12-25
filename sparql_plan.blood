@@ -1,0 +1,230 @@
+namespace semantic.sparql
+
+// How many triples to look at when estimating how often a term repeats.
+priv const SAMPLE: u64 = 1_024
+
+// How many triples match one pattern. These numbers must not depend on which endpoint indexes
+// exist, so that a store and a single query put patterns, and so rows, in the same order.
+priv struct Estimate {
+    // Triples that match the pattern's constants.
+    count: f64,
+    // How many of them share a subject or an object, on average.
+    per_subject: f64,
+    per_object: f64,
+}
+
+priv fn estimate(graph: GraphIndex, slots: [semantic.internal.matching.Slot; 3]) -> Estimate {
+    let known: [Option<u32>; 3] = [.None, .None, .None]
+    for i in 0..3 {
+        if slots[i] is .Constant(term) {
+            known[i] = term_id(graph, term)
+            if known[i].is_none() { return Estimate { count: 0.0, per_subject: 0.0, per_object: 0.0 } }
+        }
+    }
+    let triples = graph.triples.items_view()
+    let places: Option<[u32]> = .None
+    let length = triples.len()
+    if known[1] is .Some(predicate) {
+        let edges = edges_of(graph.predicates, predicate)
+        places = .Some(edges)
+        length = edges.len()
+    }
+    if known[0] is .Some(subject) && !graph.outgoing.starts.is_empty() {
+        let edges = edges_of(graph.outgoing, subject)
+        if edges.len() < length {
+            places = .Some(edges)
+            length = edges.len()
+        }
+    }
+    if known[2] is .Some(object) && !graph.incoming.starts.is_empty() {
+        let edges = edges_of(graph.incoming, object)
+        if edges.len() < length {
+            places = .Some(edges)
+            length = edges.len()
+        }
+    }
+    // Every list is in graph order, so the sample is the same whichever one is shortest.
+    let has_endpoint = known[0].is_some() || known[2].is_some()
+    let subjects: Set<u32> = Set.new()
+    let objects: Set<u32> = Set.new()
+    let count: u64 = 0
+    for i in 0..length {
+        if count == SAMPLE && !has_endpoint { break }
+        let triple = ids(triples[if places is .Some(edges) { edges[i].to_u64() } else { i }])
+        let matches = true
+        for part in 0..3 {
+            if known[part] is .Some(id) && triple[part] != id { matches = false }
+        }
+        if !matches { continue }
+        if count < SAMPLE {
+            let _ = subjects.insert(triple[0])
+            let _ = objects.insert(triple[2])
+        }
+        count += 1
+    }
+    if count == 0 { return Estimate { count: 0.0, per_subject: 0.0, per_object: 0.0 } }
+    let sampled = std.num.min(count, SAMPLE).to_f64()
+    Estimate {
+        count: (if has_endpoint { count } else { length }).to_f64(),
+        per_subject: sampled / subjects.len().to_f64(), per_object: sampled / objects.len().to_f64(),
+    }
+}
+
+priv fn is_bound(slot: semantic.internal.matching.Slot, bound: Set<u64>) -> bool {
+    if slot is .Variable(index) { bound.contains(index) } else { false }
+}
+
+// How many rows a pattern is likely to give for each row so far.
+priv fn rows_each(slots: [semantic.internal.matching.Slot; 3], estimate: Estimate, bound: Set<u64>) -> f64 {
+    let rows = estimate.count
+    let subject = is_bound(slots[0], bound)
+    let object = is_bound(slots[2], bound)
+    if subject && estimate.per_subject < rows { rows = estimate.per_subject }
+    if object && estimate.per_object < rows { rows = estimate.per_object }
+    if subject && object && rows > 1.0 { rows = 1.0 }
+    rows
+}
+
+priv fn bind_slots(slots: [semantic.internal.matching.Slot; 3], mut bound: Set<u64>) {
+    for i in 0..3 {
+        if slots[i] is .Variable(index) { let _ = bound.insert(index) }
+    }
+}
+
+// Orders the triple patterns from `start` to the end so that the ones that give the fewest rows
+// come first. Keeps the written order unless another pattern should give less than half as many.
+priv fn plan_triples(mut steps: Vec<Step>, start: u64, graph: GraphIndex, mut bound: Set<u64>, mut endpoints: EndpointIndexes) {
+    let patterns: Vec<[semantic.internal.matching.Slot; 3]> = []
+    for i in start..steps.len() {
+        if steps[i] is .Triple(slots) { patterns.push(slots.clone()) }
+    }
+    if patterns.len() < 2 {
+        for slots in patterns { bind_slots(slots, mut bound) }
+        return
+    }
+    let estimates: Vec<Estimate> = []
+    for slots in patterns { estimates.push(estimate(graph, slots)) }
+    let left: Vec<u64> = []
+    for i in 0..patterns.len() { left.push(i) }
+    let moved = false
+    let needed = EndpointIndexes {}
+    for at in start..steps.len() {
+        let fewest = rows_each(patterns[left[0]], estimates[left[0]], bound)
+        for i in left {
+            let rows = rows_each(patterns[i], estimates[i], bound)
+            if rows < fewest { fewest = rows }
+        }
+        let next: u64 = 0
+        while rows_each(patterns[left[next]], estimates[left[next]], bound) > fewest * 2.0 { next += 1 }
+        if next > 0 { moved = true }
+        let chosen = left[next]
+        left.retain { i => i != chosen }
+        let slots = patterns[chosen].clone()
+        if is_bound(slots[0], bound) { needed.outgoing = true }
+        if is_bound(slots[2], bound) { needed.incoming = true }
+        bind_slots(slots, mut bound)
+        steps[at] = .Triple(move slots)
+    }
+    // The parser already asked for the indexes that the written order needs.
+    if moved {
+        endpoints.outgoing = endpoints.outgoing || needed.outgoing
+        endpoints.incoming = endpoints.incoming || needed.incoming
+    }
+}
+
+// The graph that stands for every graph `GRAPH` can match: the one it names, or else the largest.
+priv fn named_graph(index: Index, selection: Option<Selection>, name: semantic.internal.matching.Slot) -> Option<view GraphIndex>
+from { index } {
+    if name is .Constant(.Resource(node)) { return index.named_graphs.get_view(node) }
+    let largest: Option<view GraphIndex> = .None
+    let triples: u64 = 0
+    for node in index.named_graphs.keys_view() {
+        if selection is .Some(chosen) && !chosen.named_graphs.contains(node) { continue }
+        if index.named_graphs.get_view(node) is .Some(graph) && graph.triples.len() > triples {
+            triples = graph.triples.len()
+            largest = .Some(graph)
+        }
+    }
+    largest
+}
+
+priv struct Planner {
+    index: view Index,
+    selection: view Option<Selection>,
+    endpoints: EndpointIndexes,
+}
+
+// Plans a group and the groups inside it, and adds the variables it can bind. Other kinds of step
+// stay in place, because moving them can change the result. Groups inside expressions, such as
+// `EXISTS`, are not planned.
+priv fn plan_group(mut p: Planner, move group: Group, graph: GraphIndex, mut bound: Set<u64>) -> Group {
+    let Group { steps, filters } = move group
+    let planned: Vec<Step> = []
+    // Nested groups run on their own, so they start with nothing bound.
+    let inner: Set<u64> = Set.new()
+    let run: u64 = 0
+    for step in move steps {
+        if !(step is .Triple(_)) {
+            plan_triples(mut planned, run, graph, mut bound, mut p.endpoints)
+            run = planned.len() + 1
+        }
+        planned.push(match move step {
+            .Triple(slots) => .Triple(move slots),
+            .Path { subject, path, object } => {
+                if subject is .Variable(slot) { let _ = bound.insert(slot) }
+                if object is .Variable(slot) { let _ = bound.insert(slot) }
+                .Path { subject: move subject, path: move path, object: move object }
+            },
+            .Group(nested) => .Group(plan_group(mut p, move nested, graph, mut inner)),
+            .Optional(nested) => .Optional(plan_group(mut p, move nested, graph, mut inner)),
+            .Minus(nested) => {
+                let hidden: Set<u64> = Set.new()
+                .Minus(plan_group(mut p, move nested, graph, mut hidden))
+            },
+            .Union(branches) => {
+                let kept: Vec<Group> = []
+                for branch in move branches {
+                    let own: Set<u64> = Set.new()
+                    kept.push(plan_group(mut p, move branch, graph, mut own))
+                    bound.append(move own)
+                }
+                .Union(move kept)
+            },
+            .Subquery { query, targets } => {
+                for target in targets { let _ = bound.insert(target) }
+                // A subquery numbers its variables separately.
+                let own: Set<u64> = Set.new()
+                query.group = plan_group(mut p, std.mem.take(mut query.group), graph, mut own)
+                .Subquery { query: move query, targets: move targets }
+            },
+            .Named { name, group: nested } => {
+                if name is .Variable(slot) { let _ = bound.insert(slot) }
+                let named = named_graph(p.index, p.selection, name)
+                let kept = if named is .Some(found) { plan_group(mut p, move nested, found, mut inner) } else { move nested }
+                .Named { name: move name, group: move kept }
+            },
+            .Values(table) => {
+                for column in table.columns { let _ = bound.insert(column) }
+                .Values(move table)
+            },
+            .Bind { expression, target } => {
+                let _ = bound.insert(target)
+                .Bind { expression: move expression, target }
+            },
+        })
+        bound.append(std.mem.take(mut inner))
+    }
+    plan_triples(mut planned, run, graph, mut bound, mut p.endpoints)
+    Group { steps: move planned, filters: move filters }
+}
+
+// Returns the query with its triple patterns in the order to match them, and the endpoint indexes
+// that the order needs.
+priv fn plan(query: Query, index: Index, selection: Option<Selection>) -> Query {
+    let planned = query.clone()
+    let p = Planner { index, selection, endpoints: query.endpoints }
+    let bound: Set<u64> = Set.new()
+    planned.group = plan_group(mut p, std.mem.take(mut planned.group), default_graph(index, selection), mut bound)
+    planned.endpoints = p.endpoints
+    move planned
+}

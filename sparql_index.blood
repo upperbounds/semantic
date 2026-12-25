@@ -61,14 +61,23 @@ priv fn index_graph(triples: Vec<semantic.rdf.Triple>, endpoints: EndpointIndexe
             subject: subject.to_u32(), predicate: predicate.to_u32(), object: object.to_u32(),
         })
     }
-    let none = Edges { starts: [], places: [] }
-    let count = terms.len()
-    let predicates = group_edges(unique.items_view(), 1, count)
-    let outgoing = if endpoints.outgoing { group_edges(unique.items_view(), 0, count) } else { none.clone() }
-    let incoming = if endpoints.incoming { group_edges(unique.items_view(), 2, count) } else { move none }
-    GraphIndex {
+    let predicates = group_edges(unique.items_view(), 1, terms.len())
+    let graph = GraphIndex {
         terms: move terms, triples: move unique, predicates: move predicates,
-        outgoing: move outgoing, incoming: move incoming, has_blanks,
+        outgoing: Edges { starts: [], places: [] }, incoming: Edges { starts: [], places: [] }, has_blanks,
+    }
+    add_endpoints(mut graph, endpoints)
+    move graph
+}
+
+// Builds the endpoint indexes that a graph still lacks.
+priv fn add_endpoints(mut graph: GraphIndex, endpoints: EndpointIndexes) {
+    let count = graph.terms.len()
+    if endpoints.outgoing && graph.outgoing.starts.is_empty() {
+        graph.outgoing = group_edges(graph.triples.items_view(), 0, count)
+    }
+    if endpoints.incoming && graph.incoming.starts.is_empty() {
+        graph.incoming = group_edges(graph.triples.items_view(), 2, count)
     }
 }
 

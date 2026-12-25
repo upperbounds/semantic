@@ -55,6 +55,14 @@ Relative IRIs in a query file resolve against that file's own IRI. In `-e` text 
 
 Warnings do not change the results or the exit status. `--quiet` hides them.
 
+## Query speed
+
+You can write triple patterns in any order. `semantic` starts with the ones it expects to match the fewest triples, judging by the data, and keeps your order when there is little difference.
+
+Only neighboring triple patterns are reordered. Property paths, `OPTIONAL`, `MINUS`, `BIND`, `UNION`, and nested groups stay where you write them, and so do patterns inside `EXISTS`. If a query with one of these is slow, try moving its most selective patterns to the start.
+
+Without `ORDER BY`, the order of rows can depend on the data, and with `LIMIT`, so can the choice of rows. The same query over the same data always gives the same result.
+
 ## Query output
 
 By default, `SELECT` prints an aligned table in a terminal and TSV when its output is piped or redirected. `ASK` prints `true` or `false`, and `CONSTRUCT` and `DESCRIBE` write Turtle using the prefixes of the query and its data.

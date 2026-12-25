@@ -1,0 +1,86 @@
+namespace semantic.sparql
+
+// The predicates of a group's triple patterns in the order to match them, with other steps as "|".
+priv fn planned_order(group: Group) -> str {
+    let names: Vec<str> = []
+    for step in group.steps {
+        if step is .Triple(slots) && slots[1] is .Constant(.Resource(.Iri(iri))) {
+            names.push(iri.replace("urn:ex:", ""))
+        } else {
+            names.push("|")
+        }
+    }
+    std.text.join(names, " ")
+}
+
+// The order inside the first group that has triple patterns of its own.
+priv fn innermost_order(group: Group) -> str {
+    match group.steps[0] {
+        .Group(nested) | .Optional(nested) | .Named { group: nested, .. } => innermost_order(nested),
+        .Union(branches) => innermost_order(branches[0]),
+        .Subquery { query, .. } => innermost_order(query.group),
+        _ => planned_order(group),
+    }
+}
+
+// 60 people in 3 teams, one of whom has a badge.
+priv fn people() -> semantic.rdf.Dataset fails { semantic.syntax.ParseError } {
+    let text = "PREFIX : <urn:ex:>\n:p7 :badge 'x' .\n"
+    for i in 0..60 { text.push(":p$i :name 'n$i' ; :team :t${i % 3} .\n") }
+    text.push(":g { :p1 :name 'one' . :p2 :name 'two' . :p3 :name 'three' . :p1 :badge 'x' }\n")
+    semantic.trig.parse(text, "")?
+}
+
+test "SPARQL matches the most selective triple patterns first" {
+    let dataset = people()?
+    let index = Index.new(dataset)
+    let cases: Vec<(str, str)> = [
+        // Starting from the badge avoids listing everyone.
+        ("SELECT * { ?o :name ?n . ?o :team ?t . ?p :team ?t . ?p :badge 'x' }", "badge team team name"),
+        ("SELECT * { ?p :badge 'x' . ?p :team ?t . ?o :team ?t . ?o :name ?n }", "badge team team name"),
+        // A pattern that nothing matches comes first, so the search ends at once.
+        ("SELECT * { ?p :name ?n . ?p :missing ?m }", "missing name"),
+        // Similar patterns keep the written order.
+        ("SELECT * { ?p :team ?t . ?p :name ?n }", "team name"),
+        ("SELECT * { ?p :name ?n . ?p :team ?t }", "name team"),
+        // Patterns do not move past other kinds of step.
+        ("SELECT * { ?p :name ?n OPTIONAL { ?p :nick ?k } ?p :badge 'x' }", "name | badge"),
+        ("SELECT * { ?p :name ?n . BIND(1 AS ?one) ?p :team ?t . ?p :badge 'x' }", "name | team badge"),
+    ]
+    for (text, expected) in cases {
+        let query = parse("PREFIX : <urn:ex:> $text", "")?
+        assert planned_order(plan(query, index, .None).group) == expected
+        // One query on its own chooses the same order, without the endpoint indexes.
+        let (planned, _) = plan_once(query, dataset)
+        assert planned_order(planned.group) == expected
+    }
+}
+
+test "SPARQL plans nested groups against the graph they read" {
+    let dataset = people()?
+    let index = Index.new(dataset)
+    let cases = [
+        "SELECT * { GRAPH :g { ?p :name ?n . ?p :badge 'x' } }",
+        "SELECT * { GRAPH ?g { ?p :name ?n . ?p :badge 'x' } }",
+        "SELECT * { { ?p :name ?n . ?p :badge 'x' } }",
+        "SELECT * { OPTIONAL { ?p :name ?n . ?p :badge 'x' } }",
+        "SELECT * { { ?p :name ?n . ?p :badge 'x' } UNION { ?p :team ?t } }",
+        "SELECT * { { SELECT ?n { ?p :name ?n . ?p :badge 'x' } } }",
+    ]
+    for text in cases {
+        let query = parse("PREFIX : <urn:ex:> $text", "")?
+        assert innermost_order(plan(query, index, .None).group) == "badge name"
+        assert select_fixed(query, dataset)?.rows.len() > 0
+    }
+}
+
+test "a new pattern order builds the indexes it needs" {
+    let dataset = people()?
+    let written = parse("PREFIX : <urn:ex:> SELECT * { ?p :name ?n . :p7 :team ?t . ?p :team ?t }", "")?
+    let (planned, index) = plan_once(written, dataset)
+    assert planned_order(planned.group) == "team team name"
+    assert planned.endpoints.incoming && !index.default_graph.incoming.starts.is_empty()
+    let simple = parse("PREFIX : <urn:ex:> SELECT * { ?p :name ?n }", "")?
+    let (_, small) = plan_once(simple, dataset)
+    assert small.default_graph.incoming.starts.is_empty() && small.default_graph.outgoing.starts.is_empty()
+}

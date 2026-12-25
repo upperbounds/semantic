@@ -107,26 +107,33 @@ pub fn Index.new(dataset: semantic.rdf.Dataset) -> Index {
     build_index(dataset, EndpointIndexes { outgoing: true, incoming: true }, true)
 }
 
-// Builds only what one query needs.
-priv fn index_for(query: Query, dataset: semantic.rdf.Dataset) -> Index {
-    let endpoints = query.endpoints
-    if query.form == .Describe { endpoints.outgoing = true }
+// Plans one query, and builds only the indexes it needs.
+priv fn plan_once(query: Query, dataset: semantic.rdf.Dataset) -> (Query, Index) {
     let template_blanks = if query.template is .Some(template) { !template.blanks.is_empty() } else { false }
-    build_index(dataset, endpoints, query.has_bnode || template_blanks)
+    let index = build_index(dataset, EndpointIndexes {}, query.has_bnode || template_blanks)
+    let planned = plan(query, index, .None)
+    let endpoints = planned.endpoints
+    if query.form == .Describe { endpoints.outgoing = true }
+    add_endpoints(mut index.default_graph, endpoints)
+    let named = index.named_graphs.values_view_mut()
+    for graph in mut named { add_endpoints(mut graph, endpoints) }
+    (move planned, move index)
+}
+
+priv fn default_graph(index: Index, selection: Option<Selection>) -> view GraphIndex from { index } {
+    let .Some(chosen) = selection else { return index.default_graph }
+    if chosen.default_graph is .Some(node) && index.named_graphs.get_view(node) is .Some(graph) { return graph }
+    index.empty_graph
 }
 
 priv fn begin(query: Query, index: Index, move selection: Option<Selection>, limits: Limits) -> DatasetIndex from { index } needs { std.sys.Clock } {
     // Every group and subquery evaluates against this one wall-clock reading.
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
-    let default_graph: view GraphIndex = index.default_graph
+    let graph = default_graph(index, selection)
     let visible: Option<Set<semantic.rdf.Node>> = .None
-    if move selection is .Some(Selection { default_graph: name, named_graphs }) {
-        default_graph = index.empty_graph
-        if name is .Some(node) && index.named_graphs.get_view(node) is .Some(graph) { default_graph = graph }
-        visible = .Some(move named_graphs)
-    }
+    if move selection is .Some(Selection { named_graphs, .. }) { visible = .Some(move named_graphs) }
     DatasetIndex {
-        default_graph, named_graphs: index.named_graphs, visible: move visible,
+        default_graph: graph, named_graphs: index.named_graphs, visible: move visible,
         now: .Value(semantic.rdf.Literal { lexical: move now, kind: .Datatype("${XSD}dateTime") }),
         blank_nodes: BlankNodes {
             prefix: if query.has_bnode { index.blank_prefix.clone() } else { "" },
