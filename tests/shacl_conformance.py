@@ -262,7 +262,7 @@ def check_case(binary, fixture, workspace):
     conforms = query(binary, expected, "ASK { [] a sh:ValidationReport ; sh:conforms true }") == "true\n"
     status = 0 if conforms else 1
 
-    result = command(binary, "validate", graphs["data"], "--shapes", graphs["shapes"], "--format", "turtle")
+    result = command(binary, "validate", "--quiet", graphs["data"], "--shapes", graphs["shapes"], "--format", "turtle")
     if result.returncode != status or result.stderr:
         raise ValueError(f"expected exit {status}, got {result.returncode}: {result.stderr.strip()}")
     actual.write_text(result.stdout, encoding="utf-8")

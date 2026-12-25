@@ -11,7 +11,35 @@ The default report is readable text. `--format turtle` writes an RDF SHACL
 validation report, including when the data does not conform. With `--shapes`,
 exit status `0` means conforms, `1` means violations were found, and `2` means
 validation could not complete. The shapes file is loaded separately using its
-own extension and base IRI.
+own extension and base IRI. Repeat `--shapes` to combine several files.
+
+## What was checked
+
+The first line says how many shapes had a target that matched something, and
+how many different items they checked:
+
+```console
+$ ./semantic validate examples/people.ttl --shapes examples/people-shapes.ttl
+Conforms: 1 shape, 2 items checked
+```
+
+Data can conform because a misspelled name kept a shape from checking anything.
+These cases print a warning on standard error:
+
+- a target class with no items, a target property that the data does not use, or a target node that the data does not contain
+- a property path that has no value in any item its shape checked, unless the shape requires that with `sh:maxCount 0` or already reports the missing value
+- a shape with no target that no other shape uses
+
+A warning is not always a mistake, since an optional property may simply not be
+used yet. Warnings do not change the report or the exit status, and `--quiet`
+hides them. Alternatives inside `sh:or`, `sh:xone`, and `sh:not` do not cause
+warnings.
+
+Each failure names the shape behind it. If that shape is a blank node, as most
+property shapes are, the readable report names the closest shape with an IRI that led to
+it. The Turtle report keeps the exact shape in `sh:sourceShape`.
+
+## Named graphs and inference
 
 To validate one named data graph, pass its absolute IRI:
 

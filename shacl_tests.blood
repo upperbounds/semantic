@@ -361,3 +361,63 @@ test "SHACL report keeps separate the blank nodes of the data graph and shapes g
     assert value is .Some(.Resource(.Blank(_)))
     assert source != value
 }
+
+test "SHACL reports what it checked, and what matched nothing" {
+    let data = semantic.turtle.parse("""
+        @prefix : <urn:ex:> .
+        :a a :Task ; :title "A" ; :parent :b . :b a :Task ; :title "B" .
+        """, "")?
+    let prefix = "@prefix : <urn:ex:> . @prefix sh: <http://www.w3.org/ns/shacl#> . "
+    let cases: Vec<(str, str, Vec<str>)> = [
+        (":S sh:targetClass :Task ; sh:property [ sh:path :title ; sh:minCount 1 ] .", "1 shape, 2 items", []),
+        // Two shapes can check the same item.
+        (":S sh:targetClass :Task . :T sh:targetNode :a .", "2 shapes, 2 items", []),
+        (":S sh:targetClass :Tsk .", "nothing was", ["shape <urn:ex:S>: the data has no items of class <urn:ex:Tsk>"]),
+        // SHACL checks a named target even if the data lacks it.
+        (":S sh:targetNode :z , :a .", "1 shape, 2 items", ["shape <urn:ex:S>: the data does not contain its target <urn:ex:z>"]),
+        (":S sh:targetSubjectsOf :titel ; sh:targetObjectsOf :parent .", "1 shape, 1 item ",
+            ["shape <urn:ex:S>: the data does not use its target property <urn:ex:titel>"]),
+        (":S sh:property [ sh:path :title ] .", "nothing was", ["shape <urn:ex:S>: it has no target, and no other shape uses it"]),
+        (":S sh:targetClass :Task ; sh:property [ sh:path :titel ; sh:maxCount 1 ] .", "1 shape, 2 items",
+            ["shape <urn:ex:S>: no item it checked has a value for <urn:ex:titel>"]),
+        (":S sh:targetClass :Task ; sh:property [ sh:path ( :parent :titel ) ; sh:maxCount 1 ] .", "1 shape, 2 items",
+            ["shape <urn:ex:S>: no item it checked has a value for <urn:ex:parent>/<urn:ex:titel>"]),
+        (":S sh:targetClass :Task ; sh:node :T . :T sh:property [ sh:path :titel ; sh:maxCount 1 ] .", "1 shape, 2 items",
+            ["shape <urn:ex:T>: no item it checked has a value for <urn:ex:titel>"]),
+        // One line for each shape, however many of its properties are unused.
+        (":S sh:targetClass :Task ; sh:property [ sh:path :x ; sh:maxCount 1 ] , [ sh:path :y ; sh:maxCount 1 ] .", "1 shape, 2 items",
+            ["shape <urn:ex:S>: no item it checked has a value for <urn:ex:x>, <urn:ex:y>"]),
+        // Having no value is the point of a maximum of zero, and unused alternatives are normal.
+        (":S sh:targetClass :Task ; sh:property [ sh:path :gone ; sh:maxCount 0 ] .", "1 shape, 2 items", []),
+        (":S sh:targetClass :Task ; sh:or ( [ sh:path :name ; sh:minCount 1 ] [ sh:path :title ; sh:minCount 1 ] ) .", "1 shape, 2 items", []),
+        // The failure already says that the value is missing.
+        (":S sh:targetClass :Task ; sh:property [ sh:path :due ; sh:minCount 1 ] .", "1 shape, 2 items", []),
+        (":S sh:targetClass :Tsk ; sh:deactivated true .", "nothing was", []),
+    ]
+    for (shapes, checked, warnings) in cases {
+        let report = validate(data, semantic.turtle.parse("$prefix$shapes", "")?)?
+        assert text(report).contains(checked)
+        assert report.warnings == warnings
+    }
+}
+
+test "SHACL failures name the closest shape with an IRI" {
+    let data = semantic.turtle.parse("@prefix : <urn:ex:> . :a a :Task . :b a :Bug .", "")?
+    let shapes = semantic.turtle.parse("""
+        @prefix : <urn:ex:> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+        :TaskShape sh:targetClass :Task ; sh:property _:title , :DueShape .
+        :BugShape sh:targetClass :Bug ; sh:property _:title .
+        _:title sh:path :title ; sh:minCount 1 .
+        :DueShape sh:path :due ; sh:minCount 1 .
+        """, "")?
+    let report = validate(data, shapes)?
+    let lines = text(report)
+    assert report.violations.len() == 3
+    // A property shape that two shapes share is named after the one that led to it.
+    assert lines.contains("<urn:ex:a> <urn:ex:title>: expected at least 1 distinct values (shape <urn:ex:TaskShape>)")
+    assert lines.contains("<urn:ex:b> <urn:ex:title>: expected at least 1 distinct values (shape <urn:ex:BugShape>)")
+    assert lines.contains("<urn:ex:a> <urn:ex:due>: expected at least 1 distinct values (shape <urn:ex:DueShape>)")
+    for result in report.violations {
+        if result.path == .Some("urn:ex:title") { assert result.shape is .Blank(_) }
+    }
+}
