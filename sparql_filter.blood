@@ -241,14 +241,24 @@ priv fn expression_primary(mut p: Parser, text: str, depth: u64) -> Expression f
         if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after LANGMATCHES range") }
         return .LangMatches { tag: move tag, range: move range }
     }
-    if take_keyword(mut p, text, "COALESCE") { return .Coalesce(expression_list(mut p, text, depth + 1, "COALESCE")?) }
-    if take_keyword(mut p, text, "IF") { return parse_if(mut p, text, depth + 1)? }
+    if take_keyword(mut p, text, "COALESCE") {
+        let handled = std.mem.replace(mut p.handled, true)
+        let choices = expression_list(mut p, text, depth + 1, "COALESCE")?
+        p.handled = handled
+        return .Coalesce(move choices)
+    }
+    if take_keyword(mut p, text, "IF") {
+        let handled = std.mem.replace(mut p.handled, true)
+        let choice = parse_if(mut p, text, depth + 1)?
+        p.handled = handled
+        return move choice
+    }
     let negated = take_keyword(mut p, text, "NOT")
     if take_keyword(mut p, text, "EXISTS") { return parse_exists(mut p, text, negated)? }
     if negated { fail semantic.internal.reader.error(p.reader, text, "expected EXISTS after NOT") }
     if p.allow_aggregate && aggregate_call(p, text) is .Some((kind, name)) {
         let _ = take_keyword(mut p, text, name)
-        return .Term(.Variable(parse_aggregate_slot(mut p, text, kind)?))
+        return .Term(.Variable(parse_aggregate_slot(mut p, text, kind, name)?))
     }
     let operand: semantic.internal.matching.Slot = if is_variable(p, text) {
         .Variable(variable(mut p, text)?.slot)

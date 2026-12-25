@@ -53,6 +53,15 @@ Relative IRIs in a query file resolve against that file's own IRI. In `-e` text 
 - a variable that nothing in the query binds, with a suggestion when a similar name exists
 - a query over the default graph when all the data is in named graphs
 - a relative IRI in a query file with no `BASE` or `--base`
+- a calculation that fails, such as `MONTH(?due)` when `?due` is the text `"soon"`
+
+SPARQL leaves the result of a failed calculation empty, which looks the same as missing data. `semantic query` prints one warning for each calculation in `SELECT`, `BIND`, or `GROUP BY` that fails, and for each aggregate such as `SUM`. It counts the rows or groups affected, and shows the values from the first failed row:
+
+```text
+<query>: warning: MONTH(?due) gave no value in 2 rows; in the first, ?due is "soon"
+```
+
+There is no warning when a variable in the calculation has no value, as after `OPTIONAL`, or when `COALESCE` or `IF` deals with the failure. Failures in `FILTER`, `HAVING`, and `ORDER BY` are not reported, and neither are any with `--explain`.
 
 Add `--check-terms` to also be warned about classes and properties that the query or data uses but no loaded file defines, which catches most misspellings:
 

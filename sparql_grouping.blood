@@ -24,6 +24,8 @@ priv struct Aggregate {
     input: AggregateInput,
     slot: u64,
     distinct: bool,
+    // Unset when it cannot fail, or when the query deals with that.
+    calculation: Option<u64>,
 }
 
 priv struct Grouping {
@@ -68,7 +70,17 @@ priv fn aggregate_expression(mut p: Parser, text: str) -> Expression fails { sem
     move argument
 }
 
-priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u64 fails { semantic.syntax.ParseError } {
+priv fn failing_input(input: AggregateInput) -> Option<Expression> {
+    match input {
+        // COUNT always has a value.
+        .Count(_) => .None,
+        .Sum(expression) | .Avg(expression) | .Sample(expression) | .Extreme { expression, .. } |
+        .GroupConcat { expression, .. } => .Some(expression.clone()),
+    }
+}
+
+priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind, name: str) -> u64 fails { semantic.syntax.ParseError } {
+    let start = p.reader.at
     if !symbol(mut p, text, "(") { fail semantic.internal.reader.error(p.reader, text, "expected '(' after aggregate name") }
     let distinct = take_keyword(mut p, text, "DISTINCT")
     let input: AggregateInput = match kind {
@@ -95,9 +107,16 @@ priv fn parse_aggregate_slot(mut p: Parser, text: str, kind: AggregateKind) -> u
             }
         }
     }
+    let calculation: Option<u64> = .None
+    if !p.handled && failing_input(input) is .Some(expression) {
+        let number = add_calculation(mut p, text, start, expression)
+        p.calculations[number].text = "$name${p.calculations[number].text}"
+        p.calculations[number].aggregate = true
+        calculation = .Some(number)
+    }
     let slot = p.slots
     p.slots += 1
-    p.aggregates.push(Aggregate { input: move input, slot, distinct })
+    p.aggregates.push(Aggregate { input: move input, slot, distinct, calculation })
     slot
 }
 
@@ -115,7 +134,9 @@ priv fn group_keys(mut p: Parser, text: str) -> (Vec<u64>, Vec<Assignment>) fail
             continue
         }
         let wrapped = symbol(mut p, text, "(")
+        let start = p.reader.at
         let expression = if wrapped { expression_or(mut p, text, 0)? } else { expression_primary(mut p, text, 0)? }
+        let number = add_calculation(mut p, text, start, expression)
         let alias: Option<u64> = if wrapped && take_keyword(mut p, text, "AS") {
             let target = variable(mut p, text)?
             if p.visible.contains(target.slot) {
@@ -142,7 +163,7 @@ priv fn group_keys(mut p: Parser, text: str) -> (Vec<u64>, Vec<Assignment>) fail
             slot
         }
         keys.push(target)
-        assignments.push(Assignment { expression: move expression, target })
+        assignments.push(Assignment { expression: move expression, target, calculation: number })
     }
     if keys.is_empty() { fail semantic.internal.reader.error(p.reader, text, "GROUP BY expects at least one variable or expression") }
     (move keys, move assignments)
@@ -342,6 +363,9 @@ priv fn group_rows(rows: Vec<Solution>, grouping: Grouping,
                 .GroupConcat { expression, separator } =>
                     group_concat(expression, separator, aggregate.distinct, members[i], rows, dataset, active),
                 .Sample(expression) => group_sample(expression, members[i], rows, dataset, active),
+            }
+            if row.bindings[aggregate.slot].is_none() && aggregate.calculation is .Some(number) {
+                note_group_failure(dataset.budget, number, members[i], rows)
             }
         }
         // HAVING uses an implicit SAMPLE for variables that are not grouping keys.

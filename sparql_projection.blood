@@ -3,12 +3,15 @@ namespace semantic.sparql
 priv struct Assignment {
     expression: Expression,
     target: u64,
+    calculation: u64,
 }
 
 priv fn parse_projection(mut p: Parser, text: str) -> (Column, Assignment) fails { semantic.syntax.ParseError } {
     p.allow_aggregate = true
+    let start = p.reader.at
     let expression = expression_or(mut p, text, 0)?
     p.allow_aggregate = false
+    let calculation = add_calculation(mut p, text, start, expression)
     if !take_keyword(mut p, text, "AS") {
         fail semantic.internal.reader.error(p.reader, text, "expected AS after SELECT expression")
     }
@@ -16,7 +19,7 @@ priv fn parse_projection(mut p: Parser, text: str) -> (Column, Assignment) fails
     semantic.internal.reader.skip(mut p.reader, text)
     if !symbol(mut p, text, ")") { fail semantic.internal.reader.error(p.reader, text, "expected ')' after SELECT alias") }
     let target = alias.slot
-    (move alias, Assignment { expression: move expression, target })
+    (move alias, Assignment { expression: move expression, target, calculation })
 }
 
 priv fn validate_select(p: Parser, text: str, keys: Vec<u64>, projections: Vec<Assignment>, columns: Vec<Column>,
@@ -65,6 +68,7 @@ index: DatasetIndex, active: GraphIndex) needs { std.sys.Clock, std.sys.Random }
     for row in mut rows {
         for assignment in assignments {
             let value = evaluate_expression(assignment.expression, row, index, active)
+            if value.is_none() { note_failure(index.budget, assignment.calculation, row) }
             if reserve_value(index.budget, value) { row.bindings[assignment.target] = move value }
         }
     }

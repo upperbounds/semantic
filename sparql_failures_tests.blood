@@ -1,0 +1,60 @@
+namespace semantic.sparql
+
+priv fn failures_of(text: str) -> Vec<str> fails { semantic.syntax.ParseError, MissingGraph } {
+    let dataset = semantic.trig.parse("""
+        PREFIX : <urn:ex:>
+        :a :due "2026-03-04"^^<http://www.w3.org/2001/XMLSchema#date> ; :cost 3 ; :kind "k" .
+        :b :due "soon" ; :cost "4" ; :kind "k" .
+        :c :cost 5 ; :kind "k" .
+        :d :due "later" ; :kind "k" .
+        """, "")?
+    let query = parse("PREFIX : <urn:ex:> $text", "")?
+    let (_, warnings) = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { run_with_warnings(query, dataset)? }
+    move warnings
+}
+
+test "calculations that fail are counted and described" {
+    let cases: Vec<(str, str)> = [
+        ("SELECT (MONTH(?d)\n  AS ?m) { ?s :due ?d }", "MONTH(?d) gave no value in 2 rows; in the first, ?d is \"soon\""),
+        ("SELECT * { ?s :kind ?k OPTIONAL { ?s :due ?d } BIND(MONTH(?d) AS ?m) }",
+            "MONTH(?d) gave no value in 2 rows; in the first, ?d is \"soon\""),
+        ("SELECT (1/0 AS ?z) {}", "1/0 gave no value in 1 row"),
+        ("ASK { :b :cost ?c BIND(?c * 2 AS ?e) }", "?c * 2 gave no value in 1 row; in the first, ?c is \"4\""),
+        ("SELECT (COUNT(*) AS ?n) { ?s :due ?d } GROUP BY (YEAR(?d) AS ?y)", "YEAR(?d) gave no value in 2 rows; in the first, ?d is \"soon\""),
+        ("SELECT * { { SELECT (YEAR(?d) AS ?y) { :b :due ?d } } }", "YEAR(?d) gave no value in 1 row; in the first, ?d is \"soon\""),
+        ("SELECT (SUM(?c) AS ?t) { ?s :cost ?c }", "SUM(?c) gave no value in 1 group"),
+        // Only the aggregate is reported, not the addition that depends on it.
+        ("SELECT (SUM(?c) + 1 AS ?t) { ?s :kind ?k OPTIONAL { ?s :cost ?c } }", "SUM(?c) gave no value in 1 group; some rows have no ?c"),
+    ]
+    for (text, expected) in cases { assert failures_of(text)? == [expected.clone()] }
+}
+
+test "each failure is matched to its own calculation across subqueries" {
+    let text = "SELECT (1/0 AS ?a) { BIND(2/0 AS ?b) { SELECT (3/0 AS ?c) { BIND(4 AS ?ok) { SELECT (5/0 AS ?d) {} } } } BIND(6/0 AS ?e) }"
+    let found = failures_of(text)?
+    found.sort()
+    assert found == [
+        "1/0 gave no value in 1 row", "2/0 gave no value in 1 row", "3/0 gave no value in 1 row",
+        "5/0 gave no value in 1 row", "6/0 gave no value in 1 row",
+    ]
+}
+
+test "expected and handled failures produce no warning" {
+    for text in [
+        "SELECT (MONTH(?d) AS ?m) { :a :due ?d }",
+        "SELECT * { :c :kind ?k OPTIONAL { :c :due ?d } BIND(MONTH(?d) AS ?m) }",
+        "SELECT (COALESCE(MONTH(?d), 0) AS ?m) { ?s :due ?d }",
+        "SELECT (IF(ISNUMERIC(?c), ?c * 2, 0) AS ?m) { ?s :cost ?c }",
+        "SELECT (COALESCE(SUM(?c), 0) AS ?t) { ?s :cost ?c }",
+        "SELECT (IF(COUNT(?c) > 2, 0, SUM(?c)) AS ?t) { ?s :cost ?c }",
+        "SELECT (AVG(?c) AS ?a) (MIN(?c) AS ?m) { ?s :missing ?c }",
+        "SELECT (SAMPLE(?c) AS ?a) { ?s :kind ?k OPTIONAL { ?s :missing ?c } }",
+    ] { assert failures_of(text)?.is_empty() }
+    // Handling one aggregate does not hide the next.
+    assert failures_of("SELECT (COALESCE(SUM(?c), 0) AS ?t) (AVG(?c) AS ?a) { ?s :cost ?c }")? == ["AVG(?c) gave no value in 1 group"]
+}
+
+test "long values are shortened in warnings" {
+    let warnings = failures_of("SELECT (YEAR(?t) AS ?y) { BIND('${"é".repeat(200)}' AS ?t) }")?
+    assert warnings == ["YEAR(?t) gave no value in 1 row; in the first, ?t is \"${"é".repeat(59)}..."]
+}

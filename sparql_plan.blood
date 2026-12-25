@@ -368,9 +368,9 @@ priv fn plan_group(mut p: Planner, move group: Group, graph: GraphIndex, mut bou
                 for column in table.columns { let _ = bound.insert(column) }
                 .Values(move table)
             },
-            .Bind { expression, target } => {
+            .Bind { expression, target, calculation } => {
                 let _ = bound.insert(target)
-                .Bind { expression: move expression, target }
+                .Bind { expression: move expression, target, calculation: calculation }
             },
         })
         bound.append(std.mem.take(mut inner))

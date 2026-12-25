@@ -42,6 +42,21 @@ needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
     move found
 }
 
+/// Runs one query like `run`, and also describes calculations that failed although their inputs had
+/// values. SPARQL leaves the result unbound, which looks the same as missing data.
+pub fn run_with_warnings(query: Query, dataset: semantic.rdf.Dataset) -> (Answer, Vec<str>)
+needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
+    let (planned, index) = if selected_dataset(query, dataset)? is .Some(selected) {
+        plan_once(query, selected)
+    } else {
+        plan_once(query, dataset)
+    }
+    let evaluation = begin(planned, index, .None, Limits {})
+    evaluation.budget.failures = watch_failures(query.calculations)
+    let (found, _) = respond(planned, evaluation, index)
+    (move found, failure_warnings(query.calculations, evaluation.budget))
+}
+
 priv fn answer_indexed(query: Query, dataset: semantic.rdf.Dataset, index: Index, limits: Limits) -> (Answer, Option<Limit>)
 needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
     if query.sources.is_empty() { return answer(plan(query, index, .None), index, .None, limits) }
