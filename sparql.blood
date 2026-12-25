@@ -21,6 +21,11 @@ priv enum Step {
 priv struct Group {
     steps: Vec<Step>,
     filters: Vec<Expression>,
+    // The filters as written.
+    filter_texts: Vec<str> = [],
+    // The number of the first step, or 0 if the group was not planned. The other steps follow, and
+    // then the filters.
+    first: u64 = 0,
 }
 
 priv struct Column {
@@ -79,6 +84,10 @@ pub struct Query {
     having: Vec<Expression>,
     projections: Vec<Assignment>,
     trailing_values: Option<Values>,
+    // The name of the variable in each slot. Empty for blank nodes.
+    variables: Vec<str>,
+    // The number that stands for grouping, sorting, and building the answer, once planned.
+    result_step: u64 = 0,
 }
 
 @derive(Copy)
@@ -350,6 +359,7 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
     let group_start = p.visibility_position
     let steps: Vec<Step> = []
     let filters: Vec<Expression> = []
+    let filter_texts: Vec<str> = []
     while !semantic.internal.reader.consume(mut p.reader, text, '}') {
         if semantic.internal.reader.query_keyword(p.reader, text, "SERVICE") {
             fail semantic.internal.reader.error(p.reader, text, "unsupported SPARQL construct 'SERVICE'")
@@ -374,7 +384,9 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
             p.steps += 1
             group = next_group(mut p)
         } else if take_keyword(mut p, text, "FILTER") {
+            let start = p.reader.at
             filters.push(parse_filter(mut p, text)?)
+            filter_texts.push(std.text.join(std.text.split_whitespace(text[start..p.reader.at]), " "))
         } else if take_keyword(mut p, text, "VALUES") {
             steps.push(.Values(parse_values(mut p, text)?))
             p.steps += 1
@@ -398,7 +410,7 @@ priv fn graph_group(mut p: Parser, text: str, depth: u64) -> Group fails { seman
         let _ = semantic.internal.reader.consume(mut p.reader, text, '.')
         semantic.internal.reader.skip(mut p.reader, text)
     }
-    Group { steps: move steps, filters: move filters }
+    Group { steps: move steps, filters: move filters, filter_texts: move filter_texts }
 }
 
 priv fn order_key(mut p: Parser, text: str) -> SortKey fails { semantic.syntax.ParseError } {
@@ -625,12 +637,16 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
         }
     }
     let warnings = unbound_warnings(p, projections)
+    let variables = Vec.filled<str>(p.slots, "")
+    let names = p.variables.keys_view()
+    let named_slots = p.variables.values_view()
+    for i in 0..names.len() { variables[named_slots[i]] = names[i].clone() }
     Query {
         prefixes: p.reader.prefixes(), warnings: move warnings, used_default_base: p.reader.used_default_base(),
         default_graph_only: !p.has_graph && sources.is_empty() && (p.steps > 0 || is_describe),
         form, template: move template, description: move description, sources: move sources,
         endpoints: p.endpoints, has_bnode: p.has_bnode, columns: move columns, group: move group, slots: p.slots, distinct,
         modifiers: move modifiers, grouping: move grouping, having: move having,
-        projections: move projections, trailing_values: move trailing_values,
+        projections: move projections, trailing_values: move trailing_values, variables: move variables,
     }
 }

@@ -73,6 +73,7 @@ priv fn join_values(left: Vec<Solution>, table: Values, dataset: DatasetIndex) -
         let bindings = input.bindings.clone()
         for row in table.rows {
             if exhausted(dataset.budget) { return move rows }
+            count_checked(dataset.budget, 0, 1)
             let compatible = for i in 0..table.columns.len() {
                 if row[i] is .Some(value) &&
                     !semantic.internal.matching.bind(.Variable(table.columns[i]), value, mut bindings, mut added) {

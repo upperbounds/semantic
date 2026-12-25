@@ -1,0 +1,308 @@
+namespace semantic.sparql
+
+// What one step did while a query was explained.
+priv struct StepProfile {
+    ran: std.cell.Cell<bool>,
+    // Triples, path edges, or pairs of rows that the step looked at.
+    checked: std.cell.Cell<u64>,
+    rows: std.cell.Cell<u64>,
+    // Nanoseconds, without the steps inside this one.
+    time: std.cell.Cell<u64>,
+    // How often a pattern read the whole graph, or a path started from every node.
+    scans: std.cell.Cell<u64>,
+    stopped_early: std.cell.Cell<bool>,
+}
+
+// The planner numbers the steps from 1. Step 0 stands for groups that it does not plan, such as
+// those in EXISTS, and their work counts toward the step that runs them.
+priv struct Profile {
+    // Empty unless the query is being explained.
+    steps: Vec<StepProfile>,
+    current: std.cell.Cell<u64>,
+    since: std.cell.Cell<u64>,
+}
+
+priv fn no_profile() -> Profile {
+    Profile { steps: [], current: std.cell.Cell.new(0u64), since: std.cell.Cell.new(0u64) }
+}
+
+priv fn Profile.new(count: u64) -> Profile needs { std.sys.Clock } {
+    let steps: Vec<StepProfile> = []
+    for _ in 0..count + 1 {
+        steps.push(StepProfile {
+            ran: std.cell.Cell.new(false), checked: std.cell.Cell.new(0u64), rows: std.cell.Cell.new(0u64),
+            time: std.cell.Cell.new(0u64), scans: std.cell.Cell.new(0u64), stopped_early: std.cell.Cell.new(false),
+        })
+    }
+    Profile { steps: move steps, current: std.cell.Cell.new(0u64), since: std.cell.Cell.new(std.sys.Clock.now()) }
+}
+
+// The functions below do nothing unless the query is being explained.
+
+// Charges the time since the last change of step to the step that is running.
+priv fn charge_time(budget: Budget) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let running = budget.profile.current.get()
+    let time = budget.profile.steps[running].time.get()
+    budget.profile.steps[running].time.set(time + now - budget.profile.since.get())
+    budget.profile.since.set(now)
+}
+
+// Charges the time from now on to `step`, and returns the step that was running.
+priv fn enter(budget: Budget, step: u64) -> u64 needs { std.sys.Clock } {
+    if budget.profile.steps.is_empty() { return 0 }
+    let previous = budget.profile.current.get()
+    if step == 0 || step == previous { return previous }
+    charge_time(budget)
+    budget.profile.current.set(step)
+    budget.profile.steps[step].ran.set(true)
+    previous
+}
+
+priv fn count_checked(budget: Budget, step: u64, count: u64) {
+    if budget.profile.steps.is_empty() { return }
+    let at = if step == 0 { budget.profile.current.get() } else { step }
+    budget.profile.steps[at].checked.set(budget.profile.steps[at].checked.get() + count)
+}
+
+priv fn count_scan(budget: Budget, step: u64) {
+    if budget.profile.steps.is_empty() { return }
+    let at = if step == 0 { budget.profile.current.get() } else { step }
+    budget.profile.steps[at].scans.set(budget.profile.steps[at].scans.get() + 1)
+}
+
+priv fn count_rows(budget: Budget, step: u64, count: u64) {
+    if budget.profile.steps.is_empty() { return }
+    if step == 0 { return }
+    budget.profile.steps[step].rows.set(budget.profile.steps[step].rows.get() + count)
+}
+
+priv fn note_enough(budget: Budget, step: u64, found: Found) {
+    if budget.profile.steps.is_empty() { return }
+    if step != 0 && found.enough != std.u64.MAX && is_full(found) { budget.profile.steps[step].stopped_early.set(true) }
+}
+
+priv struct Report {
+    names: semantic.internal.names.Names,
+    profile: Profile,
+    // The step, triples or rows checked, rows produced, milliseconds, and notes.
+    lines: Vec<[str; 5]>,
+}
+
+priv fn milliseconds(nanoseconds: u64) -> str { std.text.fmt_f64_fixed(nanoseconds.to_f64() / 1_000_000.0, 3) }
+
+priv fn report_line(mut r: Report, depth: u64, label: str, step: u64, scan: str, note: str) {
+    let text = ""
+    for _ in 0..depth { text.push("  ") }
+    text.push(label)
+    if step == 0 || !r.profile.steps[step].ran.get() {
+        r.lines.push([move text, "", "", "", "did not run"])
+        return
+    }
+    let notes: Vec<str> = []
+    let scans = r.profile.steps[step].scans.get()
+    if scans == 1 { notes.push(scan.clone()) } else if scans > 1 { notes.push("$scan, $scans times") }
+    if !note.is_empty() { notes.push(note.clone()) }
+    if r.profile.steps[step].stopped_early.get() { notes.push("stopped early") }
+    r.lines.push([
+        move text, "${r.profile.steps[step].checked.get()}", "${r.profile.steps[step].rows.get()}", milliseconds(r.profile.steps[step].time.get()), std.text.join(notes, "; "),
+    ])
+}
+
+priv fn write_slot(mut r: Report, mut out: str, slot: semantic.internal.matching.Slot, variables: Vec<str>) {
+    match slot {
+        .Constant(term) => r.names.write_object(mut out, term),
+        .Variable(index) => out.push(if variables[index].is_empty() { "_:b$index" } else { "?${variables[index]}" }),
+    }
+}
+
+// Writes a path inside another one, with parentheses unless it is as tight as a single IRI.
+priv fn write_inner_path(mut r: Report, mut out: str, path: Path, tight: bool) {
+    if tight {
+        write_path(mut r, mut out, path)
+    } else {
+        out.push("(")
+        write_path(mut r, mut out, path)
+        out.push(")")
+    }
+}
+
+priv fn write_path(mut r: Report, mut out: str, path: Path) {
+    match path {
+        .Link(id) => r.names.write_predicate(mut out, id),
+        .Inverse(inner) => {
+            out.push("^")
+            write_inner_path(mut r, mut out, inner, inner is .Link(_) | .Repeat { .. } | .Negated { .. })
+        },
+        .Sequence(paths) => {
+            for i in 0..paths.len() {
+                if i > 0 { out.push("/") }
+                write_inner_path(mut r, mut out, paths[i], !(paths[i] is .Sequence(_) | .Alternative(_)))
+            }
+        },
+        .Alternative(paths) => {
+            for i in 0..paths.len() {
+                if i > 0 { out.push("|") }
+                write_inner_path(mut r, mut out, paths[i], !(paths[i] is .Alternative(_)))
+            }
+        },
+        .Negated { forward, backward } => {
+            out.push("!(")
+            for i in 0..forward.len() {
+                if i > 0 { out.push("|") }
+                r.names.write_predicate(mut out, forward[i])
+            }
+            for i in 0..backward.len() {
+                out.push(if i > 0 || !forward.is_empty() { "|^" } else { "^" })
+                r.names.write_predicate(mut out, backward[i])
+            }
+            out.push(")")
+        },
+        .Repeat { path: inner, include_zero, transitive } => {
+            write_inner_path(mut r, mut out, inner, inner is .Link(_))
+            out.push(if !transitive { "?" } else if include_zero { "*" } else { "+" })
+        },
+    }
+}
+
+priv fn report_group(mut r: Report, depth: u64, group: Group, variables: Vec<str>) {
+    for i in 0..group.steps.len() {
+        let id = if group.first == 0 { 0 } else { group.first + i }
+        let label = ""
+        match group.steps[i] {
+            .Triple(slots) => {
+                write_slot(mut r, mut label, slots[0], variables)
+                label.push(" ")
+                if slots[1] is .Constant(.Resource(.Iri(predicate))) {
+                    r.names.write_predicate(mut label, predicate)
+                } else {
+                    write_slot(mut r, mut label, slots[1], variables)
+                }
+                label.push(" ")
+                write_slot(mut r, mut label, slots[2], variables)
+                report_line(mut r, depth, label, id, "reads every triple", "")
+            },
+            .Path { subject, path, object, from_object } => {
+                write_slot(mut r, mut label, subject, variables)
+                label.push(" ")
+                write_path(mut r, mut label, path)
+                label.push(" ")
+                write_slot(mut r, mut label, object, variables)
+                let note = if from_object is .Some(reverse) {
+                    if reverse { "starts from the object" } else { "starts from the subject" }
+                } else {
+                    ""
+                }
+                report_line(mut r, depth, label, id, "starts from every node", note)
+            },
+            .Group(nested) => {
+                // The parser wraps each subquery in a group of its own.
+                if nested.steps.len() == 1 && nested.steps[0] is .Subquery { query, .. } {
+                    report_line(mut r, depth, "Subquery", id, "", "")
+                    report_query(mut r, depth + 1, query)
+                } else {
+                    report_line(mut r, depth, "Group", id, "", "")
+                    report_group(mut r, depth + 1, nested, variables)
+                }
+            },
+            .Subquery { query, .. } => {
+                report_line(mut r, depth, "Subquery", id, "", "")
+                report_query(mut r, depth + 1, query)
+            },
+            .Union(branches) => {
+                report_line(mut r, depth, "UNION of ${branches.len()} groups", id, "", "")
+                for branch in branches { report_group(mut r, depth + 1, branch, variables) }
+            },
+            .Values(table) => {
+                label.push("VALUES")
+                for column in table.columns { label.push(" ?${variables[column]}") }
+                report_line(mut r, depth, label, id, "", "")
+            },
+            .Bind { target, .. } => report_line(mut r, depth, "BIND ?${variables[target]}", id, "reads every triple", ""),
+            .Named { name, group: nested } => {
+                label.push("GRAPH ")
+                write_slot(mut r, mut label, name, variables)
+                report_line(mut r, depth, label, id, "", "")
+                report_group(mut r, depth + 1, nested, variables)
+            },
+            .Optional(nested) => {
+                report_line(mut r, depth, "OPTIONAL", id, "", "")
+                report_group(mut r, depth + 1, nested, variables)
+            },
+            .Minus(nested) => {
+                report_line(mut r, depth, "MINUS", id, "", "")
+                report_group(mut r, depth + 1, nested, variables)
+            },
+        }
+    }
+    if !group.filters.is_empty() {
+        let label = "FILTER ${std.text.join(group.filter_texts, " ")}"
+        report_line(mut r, depth, label, if group.first == 0 { 0 } else { group.first + group.steps.len() }, "reads every triple", "")
+    }
+}
+
+priv fn report_query(mut r: Report, depth: u64, query: Query) {
+    report_group(mut r, depth, query.group, query.variables)
+    let parts: Vec<str> = [match query.form {
+        .Select => if query.distinct { "SELECT DISTINCT" } else { "SELECT" },
+        .Ask => "ASK",
+        .Construct => "CONSTRUCT",
+        .Describe => "DESCRIBE",
+    }]
+    if query.grouping is .Some(grouping) && !grouping.keys.is_empty() { parts.push("GROUP BY") }
+    if !query.having.is_empty() { parts.push("HAVING") }
+    if query.trailing_values.is_some() { parts.push("VALUES") }
+    if !query.modifiers.order.is_empty() { parts.push("ORDER BY") }
+    if query.modifiers.limit != std.u64.MAX { parts.push("LIMIT ${query.modifiers.limit}") }
+    if query.modifiers.offset != 0 { parts.push("OFFSET ${query.modifiers.offset}") }
+    report_line(mut r, depth, std.text.join(parts, ", "), query.result_step, "reads every triple", "")
+}
+
+/// Runs a query like `run`, and describes the work of each step in the order they ran, instead of
+/// returning the answer.
+pub fn explain(query: Query, dataset: semantic.rdf.Dataset) -> str
+needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
+    let start = std.sys.Clock.now()
+    let (planned, index) = if selected_dataset(query, dataset)? is .Some(selected) {
+        plan_once(query, selected)
+    } else {
+        plan_once(query, dataset)
+    }
+    let ready = std.sys.Clock.now()
+    let evaluation = begin(planned, index, .None, Limits {})
+    // The result is the last step to be numbered.
+    evaluation.budget.profile = Profile.new(planned.result_step)
+    let (found, _) = respond(planned, evaluation, index)
+    charge_time(evaluation.budget)
+    let end = std.sys.Clock.now()
+    if planned.form != .Select {
+        evaluation.budget.profile.steps[planned.result_step].rows.set(match found {
+            .Graph(triples) => triples.len(),
+            _ => 1,
+        })
+    }
+    let profile = std.mem.replace(mut evaluation.budget.profile, no_profile())
+    let r = Report { names: semantic.internal.names.Names.new(planned.prefixes), profile: move profile, lines: [] }
+    r.lines.push(["Step", "Checked", "Rows", "Time (ms)", "Notes"])
+    report_query(mut r, 0, planned)
+    let widths: [u64; 5] = [0, 0, 0, 0, 0]
+    for line in r.lines {
+        for i in 0..5 { widths[i] = std.num.max(widths[i], display_width(line[i])) }
+    }
+    let out = ""
+    for line in r.lines {
+        let text = ""
+        for i in 0..5 {
+            if i > 0 { text.push("  ") }
+            // Numbers line up on the right.
+            let right = i > 0 && i < 4
+            if !right { text.push(line[i]) }
+            if i < 4 { for _ in display_width(line[i])..widths[i] { text.push(" ") } }
+            if right { text.push(line[i]) }
+        }
+        out.push(text.trim_end())
+        out.push("\n")
+    }
+    out.push("\nIndexing and planning took ${milliseconds(ready - start)} ms, and running took ${milliseconds(end - ready)} ms.\n")
+    move out
+}

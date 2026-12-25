@@ -63,6 +63,29 @@ Patterns do not move past `OPTIONAL`, `MINUS`, `BIND`, `UNION`, `VALUES`, or nes
 
 Without `ORDER BY`, the order of rows can depend on the data, and with `LIMIT`, so can the choice of rows. The same query over the same data always gives the same result.
 
+### Finding out why a query is slow
+
+`--explain` runs the query and prints what each step did, instead of the results:
+
+```console
+$ ./semantic query examples/people.ttl --explain -e 'SELECT ?name { ?person foaf:name ?name FILTER(STRLEN(?name) > 3) } LIMIT 1'
+Step                        Checked  Rows  Time (ms)  Notes
+?person foaf:name ?name           1     1      0.014  stopped early
+FILTER (STRLEN(?name) > 3)        0     1      0.050
+SELECT, LIMIT 1                   0     1      0.001
+
+Indexing and planning took 0.070 ms, and running took 0.115 ms.
+```
+
+Steps are listed in the order they ran, which can differ from the order you wrote. Groups such as `OPTIONAL` come before the steps inside them.
+
+- **Checked** counts the triples or path edges the step looked at. For `OPTIONAL`, `MINUS`, `UNION`, `VALUES`, `GRAPH`, and nested groups, it counts the pairs of rows compared.
+- **Rows** counts what the step produced, over all the times it ran.
+- **Time** leaves out the steps inside a group, which have their own times. Measuring adds to it, so use it to compare steps.
+- **Notes** point out a pattern that read every triple, a path that started from every node, and steps that stopped early or did not run.
+
+The work of an `EXISTS` counts toward the filter that contains it. Reading the data files and applying `--rdfs` are not part of the report.
+
 ## Query output
 
 By default, `SELECT` prints an aligned table in a terminal and TSV when its output is piped or redirected. `ASK` prints `true` or `false`, and `CONSTRUCT` and `DESCRIBE` write Turtle using the prefixes of the query and its data.

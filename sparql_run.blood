@@ -10,7 +10,11 @@ pub enum Answer {
 // The second value is set when a limit stopped the evaluation, and the answer is then incomplete.
 priv fn answer(query: Query, index: Index, move selection: Option<Selection>, limits: Limits) -> (Answer, Option<Limit>)
 needs { std.sys.Clock, std.sys.Random } {
-    let evaluation = begin(query, index, move selection, limits)
+    respond(query, begin(query, index, move selection, limits), index)
+}
+
+priv fn respond(query: Query, evaluation: DatasetIndex, index: Index) -> (Answer, Option<Limit>)
+needs { std.sys.Clock, std.sys.Random } {
     let found: Answer = match query.form {
         .Select => .Rows(select(query, evaluation)),
         .Ask => .Boolean(ask(query, evaluation)),

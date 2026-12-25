@@ -86,6 +86,21 @@ test "queries over several files need their own declaration for a conflicting pr
     assert result.out == "?n\n\"Bob\"\n"
 }
 
+test "query --explain reports each step instead of the results" {
+    let result = semantic_command(["query", "people.ttl", "names.rq", "--explain"], "", true)?
+    assert result.status == 0
+    assert result.err.is_empty()
+    // The test clock stands still.
+    assert result.out == """
+        Step              Checked  Rows  Time (ms)  Notes
+        ?s ex:name ?name        1     1      0.000
+        SELECT                  0     1      0.000
+
+        Indexing and planning took 0.000 ms, and running took 0.000 ms.
+
+        """
+}
+
 test "query warnings go to standard error and can be silenced" {
     let empty = semantic_command(["query", "graphs.trig", "-e", "SELECT * { ?s ?p ?o }"], "", false)?
     assert empty.status == 0
@@ -114,6 +129,7 @@ test "mistakes name the problem and use distinct exit statuses" {
         (["merge", "-", "-", "--from", "ttl", "--to", "nt"], 2, "only be read once"),
         (["compare", "people.ttl", "missing.ttl"], 2, "no such file"),
         (["infer", "people.ttl"], 2, "infer needs N3"),
+        (["query", "people.ttl", "names.rq", "--explain", "--format", "json"], 2, "cannot be used with --format"),
         (["query", "people.ttl", "names.rq", "--schema", "schema.ttl"], 2, "--schema requires --rdfs"),
         (["validate", "people.ttl", "--rdfs"], 2, "--shapes FILE"),
         (["validate", "people.ttl", "--shapes", "shapes.ttl", "--schema", "schema.ttl"], 2, "--schema requires --rdfs"),

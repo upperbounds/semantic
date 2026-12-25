@@ -105,6 +105,7 @@ excluded: Vec<str>, enough: u64) -> Vec<u32> needs { std.sys.Clock } {
     let seen: Set<u32> = Set.new()
     for place in edges {
         if ends.len() >= enough || exhausted(budget) { break }
+        count_checked(budget, 0, 1)
         let triple = graph.triples.items_view()[place.to_u64()]
         let .Resource(.Iri(predicate)) = term_at(graph, triple.predicate) else { continue }
         let end = if reverse { triple.subject } else { triple.object }
@@ -246,6 +247,7 @@ needs { std.sys.Clock, std.sys.Random } {
                 match_path_from(mut found, dataset, graph, path, object, subject, end, true, mut bindings)
             }
         } else {
+            count_scan(dataset.budget, 0)
             // Start once from each subject, then from each object that is never a subject, in graph order.
             let triples = graph.triples.items_view()
             for i in 0..triples.len() {

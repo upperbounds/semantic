@@ -53,6 +53,8 @@ pub enum Args {
         @cli.Command(value_name: "IRI") base: Option<str>,
         /// Do not print warnings
         @cli.Command(short: "q") quiet: bool,
+        /// Run the query and print what each step did, instead of the results
+        explain: bool,
         /// Apply RDFS inference before running the query
         rdfs: bool,
         /// Local RDF schema to merge with the data in RDFS mode
@@ -506,8 +508,9 @@ priv fn query_warnings(query: semantic.sparql.Query, source: QuerySource, datase
     move warnings
 }
 
-priv fn evaluate(query: semantic.sparql.Query, dataset: semantic.rdf.Dataset, format: Option<QueryFormat>) -> str
+priv fn evaluate(query: semantic.sparql.Query, dataset: semantic.rdf.Dataset, format: Option<QueryFormat>, explain: bool) -> str
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.sparql.MissingGraph, semantic.sparql.InvalidXmlCharacter } {
+    if explain { return semantic.sparql.explain(query, dataset)? }
     match semantic.sparql.run(query, dataset)? {
         .Graph(triples) => semantic.turtle.write(triples, query.prefixes),
         .Boolean(answer) => match format {
@@ -530,8 +533,9 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.sparql.M
 }
 
 priv fn run_query(files: Vec<str>, inline: Option<str>, format: Option<QueryFormat>,
- from: Option<semantic.format.Format>, base: Option<str>, quiet: bool, rdfs: bool, schema: Option<str>)
+ from: Option<semantic.format.Format>, base: Option<str>, quiet: bool, explain: bool, rdfs: bool, schema: Option<str>)
 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
+    if explain && format.is_some() { fail misused("--explain prints a report instead of results, so it cannot be used with --format") }
     let source = query_source(files, inline, base)?
     let data = load_data(source.data, from, base, rdfs, schema, .None)?
     let query = parse_query(source, data)?
@@ -549,7 +553,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             std.sys.Stdio.eprintln("${source.name}: warning: $warning")
         }
     }
-    let output = evaluate(query, dataset, format) catch {
+    let output = evaluate(query, dataset, format, explain) catch {
         semantic.sparql.MissingGraph { iri } =>
             fail failed("${source.name}: graph <$iri> is not present in ${std.text.join(source.data, ", ")}"),
         semantic.sparql.InvalidXmlCharacter { codepoint } => {
@@ -572,8 +576,8 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
             })?
             0
         },
-        .Query { text, format, from, base, quiet, rdfs, schema, files } => {
-            run_query(files, text, format, from, base, quiet, rdfs, schema)?
+        .Query { text, format, from, base, quiet, explain, rdfs, schema, files } => {
+            run_query(files, text, format, from, base, quiet, explain, rdfs, schema)?
             0
         },
         .Convert { to, from, base, file } => {
