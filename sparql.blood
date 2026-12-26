@@ -118,6 +118,9 @@ priv struct Parser {
     matched_slots: Set<u64>,
     has_bnode: bool,
     in_template: bool,
+    // Why variables or blank nodes are not allowed here, or empty where they are.
+    no_variables: str = "",
+    no_blanks: str = "",
     // Unlike `visible`, never shrinks when a nested scope closes.
     bindable: Set<u64>,
     warnings: Vec<str>,
@@ -162,6 +165,7 @@ priv fn mark_visible(mut p: Parser, index: u64) {
 }
 
 priv fn visible_slot(mut p: Parser, text: str) -> u64 fails { semantic.syntax.ParseError } {
+    if !p.no_variables.is_empty() { fail semantic.internal.reader.error(p.reader, text, p.no_variables) }
     let index = variable(mut p, text)?.slot
     mark_visible(mut p, index)
     index
@@ -174,6 +178,10 @@ priv fn iri_or_variable(mut p: Parser, text: str) -> semantic.internal.matching.
 
 priv fn iri(value: str) -> semantic.internal.matching.Slot {
     .Constant(.Resource(.Iri(value.clone())))
+}
+
+priv fn refuse_blank(p: Parser, text: str) fails { semantic.syntax.ParseError } {
+    if !p.no_blanks.is_empty() { fail semantic.internal.reader.error(p.reader, text, p.no_blanks) }
 }
 
 priv fn anonymous(mut p: Parser) -> semantic.internal.matching.Slot {
@@ -199,6 +207,7 @@ priv fn collection(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64, d
 -> semantic.internal.matching.Slot fails { semantic.syntax.ParseError } {
     semantic.internal.reader.skip(mut p.reader, text)
     if semantic.internal.reader.consume(mut p.reader, text, ')') { return iri(NIL) }
+    refuse_blank(p, text)?
     let head = anonymous(mut p)
     let cell = head.clone()
     while true {
@@ -221,6 +230,7 @@ priv fn pattern_term(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64,
     if depth > 256 { fail semantic.internal.reader.error(p.reader, text, "SPARQL term nesting exceeds 256 levels") }
     if is_variable(p, text) { return .Variable(visible_slot(mut p, text)?) }
     if semantic.internal.reader.starts(p.reader, text, "_:") {
+        refuse_blank(p, text)?
         let .Blank(label) = semantic.internal.reader.read_blank(mut p.reader, text)? else {
             fail semantic.internal.reader.error(p.reader, text, "expected a query blank node label")
         }
@@ -235,7 +245,9 @@ priv fn pattern_term(mut p: Parser, text: str, mut steps: Vec<Step>, group: u64,
         p.blanks.insert(move label, Blank { slot: index, group })
         return .Variable(index)
     }
-    if semantic.internal.reader.consume(mut p.reader, text, '[') {
+    if semantic.internal.reader.peek(p.reader, text) == '[' {
+        refuse_blank(p, text)?
+        p.reader.at += 1
         semantic.internal.reader.skip(mut p.reader, text)
         let node = anonymous(mut p)
         if !semantic.internal.reader.consume(mut p.reader, text, ']') {
@@ -488,12 +500,21 @@ priv fn Parser.new(move reader: semantic.internal.reader.Reader) -> Parser {
     }
 }
 
+priv fn start_parser(text: str, base: str, prefixes: Map<str, str>) -> Parser fails { semantic.syntax.ParseError } {
+    Parser.new(semantic.internal.reader.Reader.new(base, text)?.with_prefixes(prefixes))
+}
+
+// A parser that continues where `p` is, with its prologue but none of its variables or blank nodes.
+priv fn nested_parser(p: Parser) -> Parser {
+    Parser.new(semantic.internal.reader.Reader.nested(p.reader))
+}
+
 priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { semantic.syntax.ParseError } {
     if p.subquery_depth == 64 {
         fail semantic.internal.reader.error(p.reader, text, "SPARQL subquery nesting exceeds 64 levels")
     }
     // Share the prologue and query limits, but assign variables in a separate scope.
-    let nested = Parser.new(semantic.internal.reader.Reader.nested(p.reader))
+    let nested = nested_parser(p)
     nested.steps = p.steps + 1
     nested.exists_depth = p.exists_depth
     nested.subquery_depth = p.subquery_depth + 1
@@ -521,14 +542,7 @@ priv fn parse_subquery(mut p: Parser, text: str, depth: u64) -> Step fails { sem
     .Subquery { query: move query, targets: move targets }
 }
 
-/// Reads SPARQL queries over the local dataset.
-pub fn parse(text: str, base: str) -> Query fails { semantic.syntax.ParseError } {
-    parse_with_prefixes(text, base, Map.new())?
-}
-
-/// Reads a query that can use `prefixes` without declaring them. Its own PREFIX declarations win.
-pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Query fails { semantic.syntax.ParseError } {
-    let p = Parser.new(semantic.internal.reader.Reader.new(base, text)?.with_prefixes(prefixes))
+priv fn prologue(mut p: Parser, text: str) fails { semantic.syntax.ParseError } {
     semantic.internal.reader.skip(mut p.reader, text)
     while semantic.internal.reader.query_keyword(p.reader, text, "PREFIX") ||
         semantic.internal.reader.query_keyword(p.reader, text, "BASE") {
@@ -536,6 +550,17 @@ pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Que
             fail semantic.internal.reader.error(p.reader, text, "invalid SPARQL prefix or base declaration")
         }
     }
+}
+
+/// Reads SPARQL queries over the local dataset.
+pub fn parse(text: str, base: str) -> Query fails { semantic.syntax.ParseError } {
+    parse_with_prefixes(text, base, Map.new())?
+}
+
+/// Reads a query that can use `prefixes` without declaring them. Its own PREFIX declarations win.
+pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Query fails { semantic.syntax.ParseError } {
+    let p = start_parser(text, base, prefixes)?
+    prologue(mut p, text)?
     let form: QueryForm = if take_keyword(mut p, text, "SELECT") {
         .Select
     } else if take_keyword(mut p, text, "ASK") {
@@ -548,6 +573,15 @@ pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Que
         fail semantic.internal.reader.error(p.reader, text, "expected a SPARQL SELECT, ASK, CONSTRUCT, or DESCRIBE query")
     }
     parse_query_body(mut p, text, 0, form)?
+}
+
+// The name of the variable in each slot. Empty for blank nodes.
+priv fn variable_names(p: Parser) -> Vec<str> {
+    let variables = Vec.filled<str>(p.slots, "")
+    let names = p.variables.keys_view()
+    let slots = p.variables.values_view()
+    for i in 0..names.len() { variables[slots[i]] = names[i].clone() }
+    move variables
 }
 
 priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
@@ -647,10 +681,7 @@ priv fn parse_query_body(mut p: Parser, text: str, depth: u64, form: QueryForm)
         }
     }
     let warnings = unbound_warnings(p, projections)
-    let variables = Vec.filled<str>(p.slots, "")
-    let names = p.variables.keys_view()
-    let named_slots = p.variables.values_view()
-    for i in 0..names.len() { variables[named_slots[i]] = names[i].clone() }
+    let variables = variable_names(p)
     Query {
         prefixes: p.reader.prefixes(), warnings: move warnings, used_default_base: p.reader.used_default_base(),
         default_graph_only: !p.has_graph && sources.is_empty() && (p.steps > 0 || is_describe),

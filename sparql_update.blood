@@ -1,0 +1,324 @@
+namespace semantic.sparql
+
+/// A parsed update request: operations that run in order, each on the result of the one before.
+pub struct Update {
+    /// The prefixes in effect at the end, including any supplied by the caller.
+    pub prefixes: Map<str, str>,
+    /// Likely mistakes that still leave the update valid.
+    pub warnings: Vec<str>,
+    /// A relative IRI was resolved against the caller's base rather than a BASE declaration.
+    pub used_default_base: bool,
+    operations: Vec<Operation>,
+    // Where each operation starts in `text`.
+    starts: Vec<u64>,
+    text: str,
+}
+
+priv enum Operation {
+    // Finds every match of `pattern`, then deletes, then inserts. Without a pattern, it runs once.
+    Modify {
+        delete: Vec<QuadBlock>,
+        insert: Vec<QuadBlock>,
+        // The slots of blank nodes in `insert`, which stand for a new node in each match.
+        blanks: Vec<u64>,
+        pattern: Option<Query>,
+        // The graph from WITH, which is the pattern's default graph unless USING chooses another.
+        with: Option<semantic.rdf.Node>,
+    },
+    // `drop` also removes the named graphs themselves.
+    Clear { target: Target, drop: bool, silent: bool },
+    Create { graph: semantic.rdf.Node, silent: bool },
+    // `.None` stands for the default graph.
+    Transfer { from: Option<semantic.rdf.Node>, to: Option<semantic.rdf.Node>, kind: TransferKind, silent: bool },
+}
+
+// Triples for one graph, where `.None` is the default graph.
+priv struct QuadBlock {
+    graph: Option<semantic.internal.matching.Slot>,
+    triples: Vec<[semantic.internal.matching.Slot; 3]>,
+}
+
+priv enum Target {
+    Default,
+    Named,
+    All,
+    Graph(semantic.rdf.Node),
+}
+
+@derive(Copy, Eq)
+priv enum TransferKind {
+    Copy,
+    Move,
+    Add,
+}
+
+priv const NO_DATA_VARIABLES: str = "INSERT DATA and DELETE DATA cannot contain variables; use INSERT { ... } WHERE { ... } or DELETE WHERE { ... }"
+priv const NO_DELETED_BLANKS: str = "a blank node cannot be deleted by label, because it would stand for a new node; match it with a variable in WHERE"
+
+priv fn update_error(p: Parser, text: str, message: str) -> semantic.syntax.ParseError {
+    semantic.internal.reader.error(p.reader, text, message)
+}
+
+/// Reads a SPARQL update request. Operations are separated by `;`.
+pub fn parse_update(text: str, base: str) -> Update fails { semantic.syntax.ParseError } {
+    parse_update_with_prefixes(text, base, Map.new())?
+}
+
+/// Reads an update that can use `prefixes` without declaring them. Its own PREFIX declarations win.
+pub fn parse_update_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Update fails { semantic.syntax.ParseError } {
+    let p = start_parser(text, base, prefixes)?
+    let operations: Vec<Operation> = []
+    let starts: Vec<u64> = []
+    let warnings: Vec<str> = []
+    // Labels used by INSERT DATA. A second one would look like the same node, but be another.
+    let labels: Set<str> = Set.new()
+    while true {
+        prologue(mut p, text)?
+        if p.reader.at == text.len() { break }
+        let start = p.reader.at
+        // Every operation has its own variables and blank nodes, but they share the prologue.
+        let nested = nested_parser(p)
+        let operation = parse_operation(mut nested, text)?
+        semantic.internal.reader.skip(mut nested.reader, text)
+        if operation is .Modify { pattern: .None, .. } {
+            for label in nested.reader.blank_labels() {
+                if !labels.insert(label.clone()) {
+                    fail semantic.internal.reader.error_at(text, start,
+                        "blank node label '_:$label' is already used by an earlier INSERT DATA; put both in one operation or use another label")
+                }
+            }
+        }
+        for warning in nested.warnings { warnings.push(warning.clone()) }
+        semantic.internal.reader.Reader.resume(mut p.reader, nested.reader)
+        operations.push(move operation)
+        starts.push(start)
+        if !symbol(mut p, text, ";") {
+            if p.reader.at == text.len() { break }
+            fail update_error(p, text, "expected ';' between update operations")
+        }
+    }
+    Update {
+        prefixes: p.reader.prefixes(), warnings: move warnings, used_default_base: p.reader.used_default_base(),
+        operations: move operations, starts: move starts, text: text.clone(),
+    }
+}
+
+priv fn parse_operation(mut p: Parser, text: str) -> Operation fails { semantic.syntax.ParseError } {
+    if take_keyword(mut p, text, "INSERT") {
+        if take_keyword(mut p, text, "DATA") { return parse_data(mut p, text, true)? }
+        return parse_modify(mut p, text, .None, false)?
+    }
+    if take_keyword(mut p, text, "DELETE") {
+        if take_keyword(mut p, text, "DATA") { return parse_data(mut p, text, false)? }
+        if take_keyword(mut p, text, "WHERE") { return parse_delete_where(mut p, text)? }
+        return parse_modify(mut p, text, .None, true)?
+    }
+    if take_keyword(mut p, text, "WITH") {
+        let graph = graph_iri(mut p, text)?
+        let deletes = take_keyword(mut p, text, "DELETE")
+        if !deletes && !take_keyword(mut p, text, "INSERT") {
+            fail update_error(p, text, "expected DELETE or INSERT after WITH")
+        }
+        if semantic.internal.reader.peek(p.reader, text) != '{' {
+            fail update_error(p, text, "WITH needs a braced template; name the graph with GRAPH inside DATA or DELETE WHERE")
+        }
+        return parse_modify(mut p, text, .Some(move graph), deletes)?
+    }
+    let drop = take_keyword(mut p, text, "DROP")
+    if drop || take_keyword(mut p, text, "CLEAR") {
+        let silent = take_keyword(mut p, text, "SILENT")
+        let target: Target = if take_keyword(mut p, text, "DEFAULT") {
+            .Default
+        } else if take_keyword(mut p, text, "NAMED") {
+            .Named
+        } else if take_keyword(mut p, text, "ALL") {
+            .All
+        } else if take_keyword(mut p, text, "GRAPH") {
+            .Graph(graph_iri(mut p, text)?)
+        } else {
+            fail update_error(p, text, "expected GRAPH <iri>, DEFAULT, NAMED, or ALL")
+        }
+        return .Clear { target: move target, drop, silent }
+    }
+    if take_keyword(mut p, text, "CREATE") {
+        let silent = take_keyword(mut p, text, "SILENT")
+        if !take_keyword(mut p, text, "GRAPH") { fail update_error(p, text, "expected GRAPH <iri> after CREATE") }
+        return .Create { graph: graph_iri(mut p, text)?, silent }
+    }
+    if take_keyword(mut p, text, "COPY") { return parse_transfer(mut p, text, .Copy)? }
+    if take_keyword(mut p, text, "MOVE") { return parse_transfer(mut p, text, .Move)? }
+    if take_keyword(mut p, text, "ADD") { return parse_transfer(mut p, text, .Add)? }
+    if semantic.internal.reader.query_keyword(p.reader, text, "LOAD") {
+        fail update_error(p, text, "LOAD is not supported, because it would read files or URLs; supply the file as data instead")
+    }
+    for word in ["SELECT", "ASK", "CONSTRUCT", "DESCRIBE"] {
+        if semantic.internal.reader.query_keyword(p.reader, text, word) {
+            fail update_error(p, text, "this is a query, not an update")
+        }
+    }
+    fail update_error(p, text, "expected an update: INSERT, DELETE, WITH, CLEAR, DROP, CREATE, COPY, MOVE, or ADD")
+}
+
+priv fn graph_iri(mut p: Parser, text: str) -> semantic.rdf.Node fails { semantic.syntax.ParseError } {
+    let graph: semantic.rdf.Node = .Iri(semantic.internal.reader.read_iri(mut p.reader, text)?)
+    semantic.internal.reader.skip(mut p.reader, text)
+    move graph
+}
+
+priv fn transfer_end(mut p: Parser, text: str) -> Option<semantic.rdf.Node> fails { semantic.syntax.ParseError } {
+    if take_keyword(mut p, text, "DEFAULT") { return .None }
+    // GRAPH is optional here.
+    let _ = take_keyword(mut p, text, "GRAPH")
+    .Some(graph_iri(mut p, text)?)
+}
+
+priv fn parse_transfer(mut p: Parser, text: str, kind: TransferKind) -> Operation fails { semantic.syntax.ParseError } {
+    let silent = take_keyword(mut p, text, "SILENT")
+    let from = transfer_end(mut p, text)?
+    if !take_keyword(mut p, text, "TO") { fail update_error(p, text, "expected TO and the graph to change") }
+    .Transfer { from: move from, to: transfer_end(mut p, text)?, kind, silent }
+}
+
+// Reads triples up to the closing brace or, outside a GRAPH block, the next one.
+priv fn quad_triples(mut p: Parser, text: str, group: u64, nested: bool) -> Vec<[semantic.internal.matching.Slot; 3]>
+fails { semantic.syntax.ParseError } {
+    let steps: Vec<Step> = []
+    while semantic.internal.reader.peek(p.reader, text) != '}' {
+        if semantic.internal.reader.query_keyword(p.reader, text, "GRAPH") {
+            if nested { fail update_error(p, text, "GRAPH blocks cannot be nested") }
+            break
+        }
+        let start = p.reader.at
+        let before = steps.len()
+        triples(mut p, text, mut steps, group)?
+        for i in before..steps.len() {
+            if steps[i] is .Triple(slots) && slots[0] is .Constant(.Value(_)) {
+                fail semantic.internal.reader.error_at(text, start, "a literal cannot be the subject of a triple")
+            }
+        }
+        if !symbol(mut p, text, ".") && !pattern_end(p, text) {
+            fail update_error(p, text, "expected '.' between triples or '}' after them")
+        }
+    }
+    let found: Vec<[semantic.internal.matching.Slot; 3]> = []
+    for step in move steps {
+        if move step is .Triple(slots) { found.push(move slots) }
+    }
+    move found
+}
+
+// Reads a braced list of triples and GRAPH blocks. `outer` is the graph of triples outside GRAPH.
+priv fn quads(mut p: Parser, text: str, outer: Option<semantic.rdf.Node>) -> Vec<QuadBlock> fails { semantic.syntax.ParseError } {
+    if !symbol(mut p, text, "{") { fail update_error(p, text, "expected '{' before the triples") }
+    p.in_template = true
+    // A blank node label means the same node throughout the braces.
+    let group = next_group(mut p)
+    let blocks: Vec<QuadBlock> = []
+    while !symbol(mut p, text, "}") {
+        if take_keyword(mut p, text, "GRAPH") {
+            let name = iri_or_variable(mut p, text)?
+            semantic.internal.reader.skip(mut p.reader, text)
+            if !symbol(mut p, text, "{") { fail update_error(p, text, "expected '{' after the graph name") }
+            let triples = quad_triples(mut p, text, group, true)?
+            if !symbol(mut p, text, "}") { fail update_error(p, text, "expected '}' after the GRAPH block") }
+            let _ = symbol(mut p, text, ".")
+            p.has_graph = true
+            blocks.push(QuadBlock { graph: .Some(move name), triples: move triples })
+            continue
+        }
+        let triples = quad_triples(mut p, text, group, false)?
+        if triples.is_empty() { fail update_error(p, text, "expected triples, a GRAPH block, or '}'") }
+        let graph: Option<semantic.internal.matching.Slot> = if outer is .Some(node) {
+            .Some(.Constant(.Resource(node.clone())))
+        } else {
+            .None
+        }
+        blocks.push(QuadBlock { graph: move graph, triples: move triples })
+    }
+    p.in_template = false
+    move blocks
+}
+
+// The slots from `first` on that belong to blank nodes rather than variables.
+priv fn blank_slots(p: Parser, first: u64) -> Vec<u64> {
+    let blanks: Vec<u64> = []
+    for slot in first..p.slots {
+        if !p.visible.contains(slot) { blanks.push(slot) }
+    }
+    move blanks
+}
+
+priv fn parse_data(mut p: Parser, text: str, inserts: bool) -> Operation fails { semantic.syntax.ParseError } {
+    p.no_variables = NO_DATA_VARIABLES.clone()
+    if !inserts { p.no_blanks = NO_DELETED_BLANKS.clone() }
+    let blocks = quads(mut p, text, .None)?
+    let blanks = blank_slots(p, 0)
+    if inserts {
+        .Modify { delete: [], insert: move blocks, blanks: move blanks, pattern: .None, with: .None }
+    } else {
+        .Modify { delete: move blocks, insert: [], blanks: [], pattern: .None, with: .None }
+    }
+}
+
+// The braces are both the template and the pattern.
+priv fn parse_delete_where(mut p: Parser, text: str) -> Operation fails { semantic.syntax.ParseError } {
+    p.no_blanks = NO_DELETED_BLANKS.clone()
+    let blocks = quads(mut p, text, .None)?
+    let steps: Vec<Step> = []
+    for block in blocks {
+        let matched: Vec<Step> = []
+        for slots in block.triples { matched.push(.Triple(slots.clone())) }
+        if block.graph is .Some(name) {
+            steps.push(.Named { name: name.clone(), group: Group { steps: move matched, filters: [] } })
+            p.steps += 1
+        } else {
+            steps.append_move(move matched)
+        }
+    }
+    let pattern = update_pattern(mut p, text, Group { steps: move steps, filters: [] }, [])?
+    .Modify { delete: move blocks, insert: [], blanks: [], pattern: .Some(move pattern), with: .None }
+}
+
+priv fn parse_modify(mut p: Parser, text: str, move with: Option<semantic.rdf.Node>, deletes: bool) -> Operation
+fails { semantic.syntax.ParseError } {
+    let delete: Vec<QuadBlock> = []
+    let inserts = !deletes
+    if deletes {
+        p.no_blanks = NO_DELETED_BLANKS.clone()
+        delete = quads(mut p, text, with)?
+        p.no_blanks = ""
+        inserts = take_keyword(mut p, text, "INSERT")
+    }
+    let first = p.slots
+    let insert = if inserts { quads(mut p, text, with)? } else { [] }
+    let blanks = blank_slots(p, first)
+    let sources: Vec<DatasetSource> = []
+    while take_keyword(mut p, text, "USING") {
+        let named = take_keyword(mut p, text, "NAMED")
+        let iri = semantic.internal.reader.read_iri(mut p.reader, text)?
+        semantic.internal.reader.skip(mut p.reader, text)
+        sources.push(DatasetSource { iri: move iri, named })
+    }
+    if !take_keyword(mut p, text, "WHERE") {
+        fail update_error(p, text, "expected WHERE; to change fixed triples without a pattern, use INSERT DATA or DELETE DATA")
+    }
+    leave_template(mut p)
+    let group = graph_group(mut p, text, 0)?
+    let pattern = update_pattern(mut p, text, move group, move sources)?
+    .Modify { delete: move delete, insert: move insert, blanks: move blanks, pattern: .Some(move pattern), with: move with }
+}
+
+// The query that finds an operation's matches.
+priv fn update_pattern(mut p: Parser, text: str, move group: Group, move sources: Vec<DatasetSource>) -> Query
+fails { semantic.syntax.ParseError } {
+    if p.steps > 256 { fail update_error(p, text, "SPARQL update pattern exceeds 256 graph matching steps") }
+    p.warnings = unbound_warnings(p, [])
+    Query {
+        form: .Select, prefixes: Map.new(), warnings: [], used_default_base: false,
+        default_graph_only: !p.has_graph && sources.is_empty() && p.steps > 0,
+        template: .None, description: .None, sources: move sources, endpoints: p.endpoints, has_bnode: p.has_bnode,
+        columns: [], group: move group, slots: p.slots, distinct: false,
+        modifiers: Modifiers { order: [], offset: 0, limit: std.u64.MAX }, grouping: .None, having: [], projections: [],
+        trailing_values: .None, variables: variable_names(p), calculations: std.mem.take(mut p.calculations),
+    }
+}
