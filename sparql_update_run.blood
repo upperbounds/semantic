@@ -1,0 +1,334 @@
+namespace semantic.sparql
+
+/// The data after an update, and what changed.
+pub struct Updated {
+    pub dataset: semantic.rdf.Dataset,
+    /// Triples added and removed, summed over the operations. Replacing a triple with itself counts
+    /// as neither.
+    pub added: u64,
+    pub removed: u64,
+    /// Calculations that failed although their inputs had values.
+    pub warnings: Vec<str>,
+}
+
+// The data partway through a request. Sets keep the order of the triples.
+priv struct Working {
+    default_graph: Set<semantic.rdf.Triple>,
+    named_graphs: Map<semantic.rdf.Node, Set<semantic.rdf.Triple>>,
+    budget: Budget,
+    // Blank node labels in the original data, collected when a new node first needs a label.
+    reserved: Option<Set<str>>,
+    next_blank: u64,
+    added: u64,
+    removed: u64,
+    warnings: Vec<str>,
+}
+
+// Triples to add or remove, by graph.
+priv struct Changes {
+    graphs: Map<Option<semantic.rdf.Node>, Set<semantic.rdf.Triple>>,
+}
+
+/// Applies the whole request to a copy of `dataset`, so an error leaves nothing half changed.
+///
+/// Fails when an operation without SILENT needs a graph that is absent, or creates one that is
+/// present. The limits cover all operations together.
+pub fn Update.apply(update: Update, dataset: semantic.rdf.Dataset, limits: Limits) -> Updated
+needs { std.sys.Clock, std.sys.Random } fails { semantic.load.Error, LimitExceeded } {
+    let work = Working {
+        default_graph: triple_set(dataset.default_graph), named_graphs: Map.new(), budget: start_budget(limits),
+        reserved: .None, next_blank: 0, added: 0, removed: 0, warnings: [],
+    }
+    let names = dataset.named_graphs.keys_view()
+    let original = dataset.named_graphs.values_view()
+    for i in 0..names.len() { work.named_graphs.insert(names[i].clone(), triple_set(original[i])) }
+    for i in 0..update.operations.len() {
+        run_operation(mut work, update.operations[i], dataset) catch {
+            Refused { message } => {
+                let at = semantic.internal.reader.error_at(update.text, update.starts[i], "")
+                fail semantic.load.Error {
+                    position: .Some(semantic.load.Position { line: at.line, column: at.column }), message: move message,
+                }
+            },
+        }
+        if work.budget.stopped.get() is .Some(limit) { fail LimitExceeded { limit } }
+    }
+    let Working { default_graph, named_graphs, added, removed, warnings, .. } = move work
+    let graphs = (move named_graphs).map_values({ move graph => graph.items() })
+    Updated {
+        dataset: semantic.rdf.Dataset { default_graph: default_graph.items(), named_graphs: move graphs },
+        added, removed, warnings: move warnings,
+    }
+}
+
+// Why an operation could not run.
+priv struct Refused {
+    message: str,
+}
+
+priv fn triple_set(triples: Vec<semantic.rdf.Triple>) -> Set<semantic.rdf.Triple> {
+    let set: Set<semantic.rdf.Triple> = Set.with_capacity(triples.len())
+    for triple in triples { let _ = set.insert(triple.clone()) }
+    move set
+}
+
+priv fn run_operation(mut work: Working, operation: Operation, original: semantic.rdf.Dataset)
+needs { std.sys.Clock, std.sys.Random } fails { Refused } {
+    match operation {
+        .Modify { delete, insert, blanks, pattern, with } => {
+            // Rows are freed after the operation, but the triples it adds stay.
+            let used = work.budget.used.get()
+            let rows: Vec<Vec<Option<semantic.rdf.Object>>> = if pattern is .Some(query) {
+                matches(mut work, query, with)?
+            } else {
+                [Vec.filled<Option<semantic.rdf.Object>>(blanks.len(), .None)]
+            }
+            if !blanks.is_empty() && work.reserved.is_none() { work.reserved = .Some(dataset_blanks(original)) }
+            let gone = Changes { graphs: Map.new() }
+            let new = Changes { graphs: Map.new() }
+            let bytes: u64 = 0
+            for row in mut rows {
+                if exhausted(work.budget) { return }
+                let _ = collect(mut gone, delete, row, work.budget)
+                if work.reserved is .Some(reserved) {
+                    for slot in blanks { row[slot] = .Some(fresh_update_blank(mut work.next_blank, reserved)) }
+                }
+                bytes += collect(mut new, insert, row, work.budget)
+            }
+            if work.budget.stopped.get().is_some() { return }
+            remove_triples(mut work, gone, new)
+            add_triples(mut work, new)
+            work.budget.used.set(used + bytes)
+        },
+        .Clear { target, drop, silent } => clear_graphs(mut work, target, drop, silent)?,
+        .Create { graph, silent } => {
+            if !work.named_graphs.contains(graph) {
+                work.named_graphs.insert(graph.clone(), Set.new())
+            } else if !silent {
+                fail Refused { message: "graph ${graph_name(graph)} already exists; add SILENT to allow this" }
+            }
+        },
+        .Transfer { from, to, kind, silent } => transfer(mut work, from, to, kind, silent)?,
+    }
+}
+
+priv fn graph_name(graph: semantic.rdf.Node) -> str {
+    match graph {
+        .Iri(iri) => "<$iri>",
+        .Blank(label) => "_:$label",
+    }
+}
+
+priv fn missing(graph: semantic.rdf.Node) -> Refused {
+    Refused { message: "graph ${graph_name(graph)} does not exist; add SILENT to allow this" }
+}
+
+priv fn fresh_update_blank(mut next: u64, reserved: Set<str>) -> semantic.rdf.Object {
+    let label = "new$next"
+    next += 1
+    while reserved.contains(label) {
+        label = "new$next"
+        next += 1
+    }
+    .Resource(.Blank(move label))
+}
+
+// Fills in a template for one match, and returns the bytes added. As in CONSTRUCT, a triple with an
+// unbound variable or a term in the wrong place is left out.
+priv fn collect(mut changes: Changes, template: Vec<QuadBlock>, row: Vec<Option<semantic.rdf.Object>>, budget: Budget) -> u64 {
+    let bytes: u64 = 0
+    for block in template {
+        let graph: Option<semantic.rdf.Node> = .None
+        if block.graph is .Some(slot) {
+            let .Some(.Resource(node)) = semantic.internal.matching.bound(slot, row) else { continue }
+            graph = .Some(move node)
+        }
+        for slots in block.triples {
+            let .Some(triple) = instantiate(slots, row) else { continue }
+            let size = triple_bytes(triple)
+            let at = changes.graphs.ensure(graph.clone(), Set.new())
+            let sets = changes.graphs.values_view_mut()
+            if sets[at].insert(move triple) {
+                if !reserve(budget, size) { return bytes }
+                bytes += size
+            }
+        }
+    }
+    bytes
+}
+
+// Removes the `gone` triples except those in `kept`, in order, and returns how many there were.
+priv fn remove_from(mut graph: Set<semantic.rdf.Triple>, gone: Set<semantic.rdf.Triple>, kept: Set<semantic.rdf.Triple>) -> u64 {
+    let before = graph.len()
+    // Most updates name few triples, and rebuilding a large graph that has none of them is slow.
+    if !(gone.items_view().any { triple => graph.contains(triple) && !kept.contains(triple) }) { return 0 }
+    graph.retain { triple => !gone.contains(triple) || kept.contains(triple) }
+    before - graph.len()
+}
+
+priv fn add_to(mut graph: Set<semantic.rdf.Triple>, triples: Set<semantic.rdf.Triple>) -> u64 {
+    let before = graph.len()
+    for triple in triples.items_view() { let _ = graph.insert(triple.clone()) }
+    graph.len() - before
+}
+
+priv fn remove_triples(mut work: Working, gone: Changes, new: Changes) {
+    let graphs = gone.graphs.keys_view()
+    let sets = gone.graphs.values_view()
+    let none: Set<semantic.rdf.Triple> = Set.new()
+    for i in 0..graphs.len() {
+        let kept: view Set<semantic.rdf.Triple> = if new.graphs.get_view(graphs[i]) is .Some(added) { added } else { none }
+        if graphs[i] is .Some(name) {
+            let .Some(at) = work.named_graphs.index_of_opt(name) else { continue }
+            let named = work.named_graphs.values_view_mut()
+            work.removed += remove_from(mut named[at], sets[i], kept)
+        } else {
+            work.removed += remove_from(mut work.default_graph, sets[i], kept)
+        }
+    }
+}
+
+priv fn add_triples(mut work: Working, new: Changes) {
+    let graphs = new.graphs.keys_view()
+    let sets = new.graphs.values_view()
+    for i in 0..graphs.len() {
+        if graphs[i] is .Some(name) {
+            let at = work.named_graphs.ensure(name.clone(), Set.new())
+            let named = work.named_graphs.values_view_mut()
+            work.added += add_to(mut named[at], sets[i])
+        } else {
+            work.added += add_to(mut work.default_graph, sets[i])
+        }
+    }
+}
+
+// Every match of an operation's pattern in the current data.
+priv fn matches(mut work: Working, query: Query, with: Option<semantic.rdf.Node>) -> Vec<Vec<Option<semantic.rdf.Object>>>
+needs { std.sys.Clock, std.sys.Random } fails { Refused } {
+    let index = working_index(work, query, with)?
+    let planned = plan_with(query, mut index)
+    let evaluation = begin(planned, index, .None, std.mem.replace(mut work.budget, start_budget(Limits {})))
+    evaluation.budget.failures = watch_failures(query.calculations)
+    let rows = query_rows(planned, evaluation, evaluation.default_graph, std.u64.MAX)
+    work.warnings.append_move(failure_warnings(query.calculations, evaluation.budget))
+    work.budget = std.mem.replace(mut evaluation.budget, start_budget(Limits {}))
+    [row.bindings.clone() for row in rows]
+}
+
+// Indexes the graphs that a pattern can see. Unlike FROM in a query, USING keeps blank nodes the
+// same as in the data, so that templates can refer to them.
+priv fn working_index(work: Working, query: Query, with: Option<semantic.rdf.Node>) -> Index fails { Refused } {
+    let none = EndpointIndexes {}
+    let named: Map<semantic.rdf.Node, GraphIndex> = Map.new()
+    let default_graph = if !query.sources.is_empty() {
+        let merged: Vec<semantic.rdf.Triple> = []
+        for source in query.sources {
+            let name: semantic.rdf.Node = .Iri(source.iri.clone())
+            let .Some(graph) = work.named_graphs.get_view(name) else {
+                fail Refused { message: "graph <${source.iri}> in USING does not exist" }
+            }
+            if source.named {
+                if !named.contains(name) { named.insert(move name, index_graph(graph.items_view(), none)) }
+            } else {
+                for triple in graph.items_view() { merged.push(triple.clone()) }
+            }
+        }
+        index_graph(merged, none)
+    } else {
+        if !query.default_graph_only {
+            for name in work.named_graphs.keys_view() {
+                if work.named_graphs.get_view(name) is .Some(graph) {
+                    named.insert(name.clone(), index_graph(graph.items_view(), none))
+                }
+            }
+        }
+        if with is .Some(name) {
+            // The graph can be new, so a missing one is empty.
+            if work.named_graphs.get_view(name) is .Some(graph) { index_graph(graph.items_view(), none) } else { index_graph([], none) }
+        } else {
+            index_graph(work.default_graph.items_view(), none)
+        }
+    }
+    let blanks: Set<str> = Set.new()
+    if query.has_bnode {
+        reserve_graph_blanks(mut blanks, work.default_graph.items_view())
+        for name in work.named_graphs.keys_view() { reserve_blank(mut blanks, name) }
+        for graph in work.named_graphs.values_view() { reserve_graph_blanks(mut blanks, graph.items_view()) }
+    }
+    let prefix = blank_prefix(blanks)
+    Index {
+        default_graph: move default_graph, named_graphs: move named, empty_graph: index_graph([], none),
+        blanks: move blanks, blank_prefix: move prefix,
+    }
+}
+
+priv fn clear_graphs(mut work: Working, target: Target, drop: bool, silent: bool) fails { Refused } {
+    if target is .Default | .All {
+        work.removed += work.default_graph.len()
+        work.default_graph.clear()
+    }
+    if target is .Named | .All {
+        let graphs = work.named_graphs.values_view_mut()
+        for graph in mut graphs {
+            work.removed += graph.len()
+            graph.clear()
+        }
+        if drop { work.named_graphs = Map.new() }
+    }
+    if target is .Graph(name) {
+        let .Some(at) = work.named_graphs.index_of_opt(name) else {
+            if silent { return }
+            fail missing(name)
+        }
+        work.removed += work.named_graphs.values_view()[at].len()
+        if drop {
+            let _ = work.named_graphs.shift_remove(name)
+        } else {
+            let graphs = work.named_graphs.values_view_mut()
+            graphs[at].clear()
+        }
+    }
+}
+
+priv fn transfer(mut work: Working, from: Option<semantic.rdf.Node>, to: Option<semantic.rdf.Node>, kind: TransferKind, silent: bool)
+fails { Refused } {
+    if from is .Some(name) && !work.named_graphs.contains(name) {
+        if silent { return }
+        fail missing(name)
+    }
+    if from == to { return }
+    let source: Set<semantic.rdf.Triple> = if from is .Some(name) {
+        if work.named_graphs.get_view(name) is .Some(graph) { graph.to_owned() } else { Set.new() }
+    } else {
+        work.default_graph.clone()
+    }
+    for triple in source.items_view() {
+        if !reserve(work.budget, triple_bytes(triple)) { return }
+    }
+    let target: Set<semantic.rdf.Triple> = if to is .Some(name) {
+        let at = work.named_graphs.ensure(name.clone(), Set.new())
+        let graphs = work.named_graphs.values_view_mut()
+        std.mem.replace(mut graphs[at], Set.new())
+    } else {
+        std.mem.replace(mut work.default_graph, Set.new())
+    }
+    if kind != .Add {
+        let before = target.len()
+        target.retain { triple => source.contains(triple) }
+        work.removed += before - target.len()
+    }
+    if kind == .Move {
+        work.removed += source.len()
+        if from is .Some(name) {
+            let _ = work.named_graphs.shift_remove(name)
+        } else {
+            work.default_graph.clear()
+        }
+    }
+    work.added += add_to(mut target, source)
+    if to is .Some(name) {
+        work.named_graphs.insert(name.clone(), move target)
+    } else {
+        work.default_graph = move target
+    }
+}

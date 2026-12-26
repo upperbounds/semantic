@@ -10,7 +10,7 @@ pub enum Answer {
 // The second value is set when a limit stopped the evaluation, and the answer is then incomplete.
 priv fn answer(query: Query, index: Index, move selection: Option<Selection>, limits: Limits) -> (Answer, Option<Limit>)
 needs { std.sys.Clock, std.sys.Random } {
-    respond(query, begin(query, index, move selection, limits), index)
+    respond(query, begin(query, index, move selection, start_budget(limits)), index)
 }
 
 priv fn respond(query: Query, evaluation: DatasetIndex, index: Index) -> (Answer, Option<Limit>)
@@ -51,7 +51,7 @@ needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
     } else {
         plan_once(query, dataset)
     }
-    let evaluation = begin(planned, index, .None, Limits {})
+    let evaluation = begin(planned, index, .None, start_budget(Limits {}))
     evaluation.budget.failures = watch_failures(query.calculations)
     let (found, _) = respond(planned, evaluation, index)
     (move found, failure_warnings(query.calculations, evaluation.budget))

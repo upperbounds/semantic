@@ -1,0 +1,121 @@
+namespace semantic.sparql
+
+priv const BEFORE: str = "@prefix : <urn:x:> . :a :p 1, 2 . :b :p 2 . _:n :q :a . :g { :a :p 3 } :h { :a :p 3 . :c :p 4 }"
+
+// Applies an update to `data` and returns the result as TriG with the counts, or the error.
+priv fn updated(data: str, text: str, limits: Limits) -> (semantic.rdf.Dataset, str) fails { semantic.load.Error } {
+    let document = semantic.load.parse(data, .Trig, "")?
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(1))
+        try {
+            let update = parse_update_with_prefixes(text, "", document.prefixes)?
+            let changed = update.apply(document.dataset, limits)?
+            (move changed.dataset, "+${changed.added} -${changed.removed}")
+        } catch {
+            semantic.syntax.ParseError { message, .. } => (move document.dataset, move message),
+            semantic.load.Error { position, message } =>
+                (move document.dataset, semantic.load.Error { position, message: move message }.describe("update")),
+            LimitExceeded { limit } => (move document.dataset, if limit == .Time { "time" } else { "memory" }),
+        }
+    }
+}
+
+// Whether an update gives the counts or error in `outcome` and exactly the data in `after`.
+priv fn gives(text: str, outcome: str, after: str) -> bool fails { semantic.load.Error } {
+    let (dataset, found) = updated(BEFORE, text, Limits {})?
+    let expected = semantic.load.parse("@prefix : <urn:x:> . $after", .Trig, "")?.dataset
+    found == outcome && dataset.named_graphs.len() == expected.named_graphs.len() && semantic.compare.isomorphic(dataset, expected)
+}
+
+test "data operations add and remove fixed triples" {
+    let named = ":g { :a :p 3 } :h { :a :p 3 . :c :p 4 }"
+    // Existing triples do not count, and neither do absent ones.
+    assert gives("INSERT DATA { :a :p 1, 5 }", "+1 -0", ":a :p 1, 2, 5 . :b :p 2 . _:n :q :a . $named")?
+    assert gives("DELETE DATA { :a :p 1, 9 . GRAPH :none { :a :p 1 } }", "+0 -1", ":a :p 2 . :b :p 2 . _:n :q :a . $named")?
+    assert gives("INSERT DATA { GRAPH :new { :a :p 1 } GRAPH :empty { } }", "+1 -0",
+        ":a :p 1, 2 . :b :p 2 . _:n :q :a . $named :new { :a :p 1 }")?
+}
+
+test "patterns choose the triples to change" {
+    let named = ":g { :a :p 3 } :h { :a :p 3 . :c :p 4 }"
+    assert gives("DELETE WHERE { ?s :p 2 }", "+0 -2", ":a :p 1 . _:n :q :a . $named")?
+    // Matches come from the data before the change.
+    assert gives("DELETE { ?s :p ?o } INSERT { ?s :p ?next } WHERE { ?s :p ?o BIND(?o + 1 AS ?next) }", "+2 -2",
+        ":a :p 2, 3 . :b :p 3 . _:n :q :a . $named")?
+    // A blank node in the data can be matched and removed.
+    assert gives("DELETE { ?n :q ?o } WHERE { ?n :q ?o }", "+0 -1", ":a :p 1, 2 . :b :p 2 . $named")?
+    // Triples that would not be valid RDF are left out.
+    assert gives("INSERT { ?o :r ?s . ?s :r ?none } WHERE { ?s :p ?o }", "+0 -0", ":a :p 1, 2 . :b :p 2 . _:n :q :a . $named")?
+}
+
+test "WITH, USING, and GRAPH choose the graphs" {
+    let rest = ":a :p 1, 2 . :b :p 2 . _:n :q :a ."
+    assert gives("WITH :h DELETE { ?s ?p ?o } WHERE { ?s ?p ?o }", "+0 -2", "$rest :g { :a :p 3 } :h { }")?
+    assert gives("WITH :new INSERT { ?s :r ?g } WHERE { GRAPH ?g { ?s :p 4 } }", "+1 -0",
+        "$rest :g { :a :p 3 } :h { :a :p 3 . :c :p 4 } :new { :c :r :h }")?
+    // USING replaces WITH for matching only, and hides the graphs it does not name.
+    assert gives("WITH :g DELETE { ?s ?p ?o } USING :h WHERE { ?s ?p ?o }", "+0 -1", "$rest :g { } :h { :a :p 3 . :c :p 4 }")?
+    assert gives("DELETE { ?s ?p ?o } USING NAMED :g WHERE { ?s ?p ?o }", "+0 -0", "$rest :g { :a :p 3 } :h { :a :p 3 . :c :p 4 }")?
+    assert gives("DELETE { GRAPH ?g { ?s ?p ?o } } WHERE { GRAPH ?g { ?s ?p ?o FILTER(?o = 3) } }", "+0 -2", "$rest :g { } :h { :c :p 4 }")?
+    assert gives("DELETE WHERE { ?s :p 2 GRAPH ?g { ?s :p 3 } }", "+0 -3", ":a :p 1 . :b :p 2 . _:n :q :a . :g { } :h { :c :p 4 }")?
+    assert gives("DELETE { ?s ?p ?o } USING :none WHERE { ?s ?p ?o }", "update:1:1: graph <urn:x:none> in USING does not exist",
+        "$rest :g { :a :p 3 } :h { :a :p 3 . :c :p 4 }")?
+}
+
+test "several USING graphs keep the data's blank nodes" {
+    let data = "@prefix : <urn:x:> . :g { _:n :p 1 } :h { _:n :q 2 }"
+    let (dataset, found) = updated(data, "DELETE { GRAPH :g { ?n :p ?o } } USING :g USING :h WHERE { ?n :p ?o ; :q 2 }", Limits {})?
+    assert found == "+0 -1" && dataset.named_graphs.values_view()[0].is_empty()
+}
+
+test "whole graphs can be cleared, created, and moved" {
+    let rest = ":a :p 1, 2 . :b :p 2 . _:n :q :a ."
+    let h = ":h { :a :p 3 . :c :p 4 }"
+    assert gives("CLEAR DEFAULT", "+0 -4", ":g { :a :p 3 } $h")?
+    assert gives("CLEAR NAMED", "+0 -3", "$rest :g { } :h { }")?
+    assert gives("DROP NAMED", "+0 -3", rest)?
+    assert gives("DROP ALL", "+0 -7", "")?
+    assert gives("DROP GRAPH :g ; CREATE GRAPH :g", "+0 -1", "$rest :g { } $h")?
+    assert gives("COPY :h TO :g", "+1 -0", "$rest :g { :a :p 3 . :c :p 4 } $h")?
+    assert gives("COPY :g TO :h", "+0 -1", "$rest :g { :a :p 3 } :h { :a :p 3 }")?
+    assert gives("MOVE :h TO DEFAULT", "+2 -6", ":a :p 3 . :c :p 4 . :g { :a :p 3 }")?
+    assert gives("MOVE DEFAULT TO :g", "+4 -5", ":g { :a :p 1, 2 . :b :p 2 . _:n :q :a } $h")?
+    assert gives("ADD :h TO DEFAULT", "+2 -0", "$rest :a :p 3 . :c :p 4 . :g { :a :p 3 } $h")?
+    assert gives("MOVE :g TO :g", "+0 -0", "$rest :g { :a :p 3 } $h")?
+}
+
+test "an error partway through changes nothing" {
+    let same = ":a :p 1, 2 . :b :p 2 . _:n :q :a . :g { :a :p 3 } :h { :a :p 3 . :c :p 4 }"
+    assert gives("CLEAR ALL ;\nDROP GRAPH :none", "update:2:1: graph <urn:x:none> does not exist; add SILENT to allow this", same)?
+    assert gives("CREATE GRAPH :g", "update:1:1: graph <urn:x:g> already exists; add SILENT to allow this", same)?
+    assert gives("ADD :none TO :g", "update:1:1: graph <urn:x:none> does not exist; add SILENT to allow this", same)?
+    assert gives("CLEAR SILENT GRAPH :none ; CREATE SILENT GRAPH :g ; COPY SILENT :none TO :g ; DROP SILENT GRAPH :none", "+0 -0", same)?
+}
+
+test "inserted blank nodes are new" {
+    // The data already uses the first label an update would choose.
+    let document = semantic.load.parse("@prefix : <urn:x:> . :a :p 1, 2 .", .Turtle, "")?
+    document.dataset.default_graph.push(semantic.rdf.Triple { subject: .Blank("new0"), predicate: "urn:x:q", object: .Resource(.Iri("urn:x:a")) })
+    let text = "INSERT DATA { _:n :q _:n GRAPH :g { _:n :q 1 } } ; INSERT { [] :r ?o } WHERE { :a :p ?o } ; INSERT { ?b :s ?b } WHERE { BIND(BNODE() AS ?b) }"
+    let update = parse_update_with_prefixes(text, "", document.prefixes)?
+    let changed = provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } { update.apply(document.dataset, Limits {}) catch { _ => assert false } }
+    let after = changed.dataset
+    let expected = semantic.load.parse("""
+        @prefix : <urn:x:> .
+        :a :p 1, 2 . _:old :q :a . _:n :q _:n . _:one :r 1 . _:two :r 2 . _:b :s _:b .
+        :g { _:n :q 1 }
+        """, .Trig, "")?.dataset
+    assert semantic.compare.isomorphic(after, expected)
+}
+
+test "limits cover the whole request" {
+    let cross = "INSERT { ?a :r ?d } WHERE { ?a ?b ?c . ?d ?e ?f . ?g ?h ?i . ?j ?k ?l . ?m ?n ?o }"
+    let (_, time) = updated(BEFORE, cross, Limits { time_ms: .Some(1) })?
+    assert time == "time"
+    let (_, memory) = updated(BEFORE, cross, Limits { memory: .Some(20_000) })?
+    assert memory == "memory"
+    // Each copy is small, but together they pass the limit.
+    let copies = std.text.join(["COPY DEFAULT TO :copy$i" for i in 0..200], " ; ")
+    let (_, total) = updated(BEFORE, copies, Limits { memory: .Some(20_000) })?
+    assert total == "memory"
+}

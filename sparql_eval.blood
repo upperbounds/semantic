@@ -120,13 +120,19 @@ pub fn Index.new(dataset: semantic.rdf.Dataset) -> Index {
 priv fn plan_once(query: Query, dataset: semantic.rdf.Dataset) -> (Query, Index) {
     let template_blanks = if query.template is .Some(template) { !template.blanks.is_empty() } else { false }
     let index = build_index(dataset, EndpointIndexes {}, query.has_bnode || template_blanks)
+    let planned = plan_with(query, mut index)
+    (move planned, move index)
+}
+
+// Plans a query, and adds the indexes it needs.
+priv fn plan_with(query: Query, mut index: Index) -> Query {
     let planned = plan(query, index, .None)
     let endpoints = planned.endpoints
     if query.form == .Describe { endpoints.outgoing = true }
     add_endpoints(mut index.default_graph, endpoints)
     let named = index.named_graphs.values_view_mut()
     for graph in mut named { add_endpoints(mut graph, endpoints) }
-    (move planned, move index)
+    move planned
 }
 
 priv fn default_graph(index: Index, selection: Option<Selection>) -> view GraphIndex from { index } {
@@ -135,7 +141,7 @@ priv fn default_graph(index: Index, selection: Option<Selection>) -> view GraphI
     index.empty_graph
 }
 
-priv fn begin(query: Query, index: Index, move selection: Option<Selection>, limits: Limits) -> DatasetIndex from { index } needs { std.sys.Clock } {
+priv fn begin(query: Query, index: Index, move selection: Option<Selection>, move budget: Budget) -> DatasetIndex from { index } needs { std.sys.Clock } {
     // Every group and subquery evaluates against this one wall-clock reading.
     let now = std.time.format_rfc3339(std.sys.Clock.wall())
     let graph = default_graph(index, selection)
@@ -148,7 +154,7 @@ priv fn begin(query: Query, index: Index, move selection: Option<Selection>, lim
             prefix: if query.has_bnode { index.blank_prefix.clone() } else { "" },
             next: std.cell.Cell.new(0u64),
         },
-        budget: start_budget(limits),
+        budget: move budget,
     }
 }
 

@@ -1,6 +1,6 @@
 # SPARQL reference
 
-`semantic query` evaluates read-only queries over local files. For everyday use, start with the [README](../README.md).
+`semantic query` evaluates read-only queries over local files, and [`semantic update`](#updates) shows what a SPARQL update would change. For everyday use, start with the [README](../README.md).
 
 Add [`--rdfs`](inference.md#rdfs) to query asserted and inferred triples together
 in a single graph. An optional `--schema FILE` supplies the RDF schema.
@@ -119,6 +119,25 @@ Use `--format json` for W3C SPARQL Results JSON from `SELECT` or `ASK`. JSON pre
 Use `--format xml` for W3C SPARQL Results XML (`.srx`) from `SELECT` or `ASK`. It preserves the same RDF term details as JSON. If a result contains a character XML 1.0 cannot represent, the command reports the code point and writes no partial document. Use JSON to preserve those values.
 
 Use `--format csv` for `SELECT` results with an unprefixed header and CRLF record endings. CSV uses bare IRIs and literal text, drops datatype and language information, and represents both unbound variables and empty strings as empty fields. `--format tsv` selects TSV even in a terminal. For graph queries, omit `--format`.
+
+## Updates
+
+`semantic update` applies a SPARQL update in memory and prints the changed data as TriG. It never changes your files:
+
+```console
+$ ./semantic update examples/people.ttl -e 'DELETE { ?p foaf:name ?n } INSERT { ?p ex:alias ?n } WHERE { ?p foaf:name ?n }' > changed.trig
+added 3 triples, removed 3 triples
+```
+
+To keep the result, save it to a new file. Do not redirect the output to an input file, because the shell empties that file first. Comments and layout are not kept.
+
+- **Supported:** `INSERT DATA`, `DELETE DATA`, `DELETE WHERE`, `DELETE` and `INSERT` with `WHERE`, `WITH`, `USING`, `CLEAR`, `DROP`, `CREATE`, `COPY`, `MOVE`, and `ADD`. `LOAD` is not, because it would read other files or URLs; list those files as data instead.
+- **Several operations:** separate them with `;`. Each one sees the changes made by those before it. If any fails, nothing is printed except the error.
+- **Missing graphs:** `CLEAR`, `DROP`, `COPY`, `MOVE`, and `ADD` fail if the graph they read or clear does not exist, and `CREATE` fails if it does. With `SILENT`, that operation changes nothing instead. `USING` always needs a graph that exists.
+- **Empty graphs:** removing the last triple from a named graph leaves an empty graph. Use `DROP` to remove the graph itself.
+- **Blank nodes:** one in `INSERT` or `INSERT DATA` is always a new node. To delete triples that have blank nodes, match them with variables.
+- **Skipped triples:** when a match leaves a variable unbound, or puts a literal where RDF does not allow one, that triple is left out. `update` warns about a variable that nothing can bind.
+- **Counts:** these add up the changes of every operation. Replacing a triple with itself does not count.
 
 ## Writing queries
 
@@ -239,4 +258,4 @@ Use `GROUP BY (DATATYPE(?value) AS ?type)` to group by datatype. A key alias is 
 
 Value comparisons support strings, booleans, temporal literals as described above, and `xsd:integer`, `xsd:decimal`, `xsd:float`, and `xsd:double`. Derived integer types such as `xsd:short` and `xsd:unsignedLong` participate in numeric operations after their ranges are checked. Integer and decimal arithmetic is exact except for repeating quotients, which round to 34 significant digits, ties to even. Integer division returns a decimal. Dividing integers or decimals by zero is an expression error; floating-point division follows IEEE rules.
 
-The conformance runner covers local query evaluation and selected syntax cases. `SERVICE`, updates, arbitrary IRI-named extension functions, and the SPARQL hash functions are unsupported. Supply the dataset as local files or standard input. Positive syntax fixtures with `FROM` may require graphs absent from the fixture's dataset; the CLI checks that those graphs exist as part of evaluation.
+The conformance runner covers local query evaluation and selected syntax cases. It also runs the W3C update tests. `SERVICE`, `LOAD`, arbitrary IRI-named extension functions, and the SPARQL hash functions are unsupported. Supply the dataset as local files or standard input. Positive syntax fixtures with `FROM` may require graphs absent from the fixture's dataset; the CLI checks that those graphs exist as part of evaluation.

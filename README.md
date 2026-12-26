@@ -15,6 +15,7 @@
 Query, convert, validate, and reason over RDF from the command line. `semantic` works directly on local files, with no database to set up. It is written in [Blood](https://github.com/anomalyco/blood), and its modules can also be used as a library.
 
 - **Query** files with SPARQL, including property paths, aggregates, and subqueries.
+- **Update** data with SPARQL and see the result, without changing the files.
 - **Convert** between Turtle, TriG, JSON-LD, N-Quads, N-Triples, and Notation3, and from RDF/XML.
 - **Compare and merge** datasets without tripping over blank node labels.
 - **Infer** new facts from N3 rules or an RDFS schema, and see why each fact was derived.
@@ -133,13 +134,14 @@ $ ./semantic infer examples/rules.n3
 | --- | --- |
 | `inspect FILE...` | Count triples and list the main graphs, classes, predicates, and prefixes |
 | `query DATA... QUERY.rq` | Run a SPARQL query from a file, or from `-e 'QUERY'` |
+| `update DATA... CHANGE.ru` | Print the data as a SPARQL update would leave it, from a file or `-e 'UPDATE'` |
 | `convert FILE --to FORMAT` | Convert a file to another format |
 | `merge FILE... --to FORMAT` | Combine files, keeping their blank nodes apart |
 | `validate FILE...` | Check that files parse, or validate an RDF graph with `--shapes FILE` |
 | `compare LEFT RIGHT` | Test whether two datasets are equal, ignoring blank node labels |
 | `infer FILE` | Derive new facts from N3 rules, or materialize an RDF graph with `--rdfs` |
 
-To avoid listing files each time, describe a folder in a [project file](docs/cli.md#project-files). `inspect`, `query`, and `validate` then need no data files.
+To avoid listing files each time, describe a folder in a [project file](docs/cli.md#project-files). `inspect`, `query`, `update`, and `validate` then need no data files.
 
 Run `./semantic COMMAND --help` for every option. The [SPARQL reference](docs/sparql.md) covers supported query features and result formats.
 
@@ -163,7 +165,7 @@ The input format comes from the file extension. Use `--from FORMAT` for other na
 
 | Page | Contents |
 | --- | --- |
-| [SPARQL reference](docs/sparql.md) | Supported query features, result formats, and examples |
+| [SPARQL reference](docs/sparql.md) | Supported query and update features, result formats, and examples |
 | [Formats and scripting](docs/cli.md) | Conversion rules, project files, standard input, output formats, and exit statuses |
 | [SPARQL endpoint](docs/server.md) | Running `semantic-serve`, its limits, and access |
 | [Validation](docs/validation.md) | The supported SHACL subset and reports |
@@ -176,7 +178,7 @@ The input format comes from the file extension. Use `--from FORMAT` for other na
 
 JSON-LD support is limited to expanded documents and a subset of JSON-LD 1.1 with inline contexts. Remote contexts and features including `@reverse`, `@nest`, `@direction`, protected contexts, and several container modes are not implemented. N3-to-RDF conversion rejects variables, quoted formulas, literal subjects, non-IRI predicates, and other constructs that have no RDF dataset representation. RDF/XML input accepts entities declared inside the document, but never loads external ones, and rejects entities that contain markup.
 
-SHACL and RDFS support are also partial; [Validation](docs/validation.md) and [Inference](docs/inference.md) list what each covers. SPARQL updates and `SERVICE` are not supported.
+SHACL and RDFS support are also partial; [Validation](docs/validation.md) and [Inference](docs/inference.md) list what each covers. SPARQL `SERVICE` and `LOAD` are not supported, and `semantic-serve` does not accept updates.
 
 ## Contributing
 
