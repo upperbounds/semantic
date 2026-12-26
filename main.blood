@@ -26,7 +26,7 @@ pub enum ValidationFormat {
 
 /// Explore, convert, and query RDF and Notation3 files.
 @derive(cli.Command)
-@cli.Command(name: "semantic", after_help: "The input format comes from the file extension: .ttl, .trig, .jsonld, .n3, .nq, .nt, .rdf, or .owl.\nUse --from for other names, and '-' to read standard input.\n\nWithout data files, inspect, query, and validate use the project file, semantic.ttl,\nfrom the current folder or the closest folder above it.\n\nExit status: 0 on success, 1 when a file or query fails, 2 for incorrect usage.\n'compare' exits 0 for equal, 1 for different, and 2 on any error.")
+@cli.Command(name: "semantic", after_help: "The input format comes from the file extension: .ttl, .trig, .jsonld, .n3, .nq, .nt, .rdf, or .owl.\nUse --from for other names, and '-' to read standard input.\n\nWithout data files, inspect, query, update, and validate use the project file, semantic.ttl,\nfrom the current folder or the closest folder above it.\n\nExit status: 0 on success, 1 when a file or query fails, 2 for incorrect usage.\n'compare' exits 0 for equal, 1 for different, and 2 on any error.")
 pub enum Args {
     /// Summarize what a dataset contains
     Inspect {
@@ -62,6 +62,19 @@ pub enum Args {
         /// Local RDF schema to merge with the data in RDFS mode
         @cli.Command(value_name: "FILE") schema: Option<str>,
         /// Data files, then the query file unless --query is given
+        @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
+    },
+    /// Apply a SPARQL update and print the changed data, leaving the files as they are
+    Update {
+        /// Update text, instead of an update file
+        @cli.Command(short: "e", long: "update", value_name: "SPARQL") text: Option<str>,
+        /// Data format, instead of using the file extension
+        @cli.Command(value_name: "FORMAT") from: Option<semantic.format.Format>,
+        /// Base IRI for relative IRIs in the data and the update
+        @cli.Command(value_name: "IRI") base: Option<str>,
+        /// Do not print warnings or the number of changes
+        @cli.Command(short: "q") quiet: bool,
+        /// Data files, then the update file unless --update is given
         @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
     },
     /// Convert a file to another format
@@ -509,18 +522,20 @@ priv struct QuerySource {
     data: Vec<str>,
 }
 
-// Splits the file arguments into data files and the query.
-priv fn query_source(files: Vec<str>, inline: Option<str>, base: Option<str>) -> QuerySource
+// Splits the file arguments into data files and the query or update. `command` is the subcommand,
+// and `example` starts a request it accepts.
+priv fn query_source(files: Vec<str>, inline: Option<str>, base: Option<str>, command: str, example: str) -> QuerySource
 needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     if inline is .Some(text) {
-        return QuerySource { name: "<query>", text: text.clone(), base: base.clone() ?? "", data: files.clone() }
+        return QuerySource { name: "<$command>", text: text.clone(), base: base.clone() ?? "", data: files.clone() }
     }
-    if files.is_empty() { fail misused("expected a query file, or -e 'SELECT ...'") }
+    let wanted = if command == "query" { "a query" } else { "an update" }
+    if files.is_empty() { fail misused("expected $wanted file, or -e '$example ...'") }
     check_inputs(files)?
     let path = files[files.len() - 1].clone()
-    if path.contains("{") { fail misused("to pass query text instead of a file, use -e: semantic query DATA -e 'SELECT ...'") }
+    if path.contains("{") { fail misused("to pass $command text instead of a file, use -e: semantic $command DATA -e '$example ...'") }
     if semantic.format.from_path(path).is_some() {
-        fail misused("expected a query after the data files; add a query file, or use -e 'SELECT ...'")
+        fail misused("expected $wanted after the data files; add $wanted file, or use -e '$example ...'")
     }
     let query_base = if base is .Some(iri) { iri.clone() } else { file_base(path)? }
     QuerySource {
@@ -528,31 +543,40 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     }
 }
 
-priv fn parse_query(source: QuerySource, data: Combined) -> semantic.sparql.Query fails { Failed } {
+// The base and prefixes that a query or update can use without declaring them.
+priv fn query_context(source: QuerySource, data: Combined) -> (str, Map<str, str>) {
     let prefixes = data.document.prefixes.clone()
     // Guessing between two meanings could silently match nothing.
     for name in data.conflicts { let _ = prefixes.remove(name) }
     // Query text has no location of its own, so its relative IRIs follow the data's base.
     let base = if source.base.is_empty() { data.document.base.clone() } else { source.base.clone() }
-    semantic.sparql.parse_with_prefixes(source.text, base, prefixes) catch {
-        semantic.syntax.ParseError { line, column, message } => {
-            let hint = ""
-            for name in data.conflicts {
-                if message == "undefined prefix '$name'" {
-                    hint = "; the data files define it differently, so declare it in the query"
-                }
-            }
-            fail failed("${source.name}:$line:$column: $message$hint")
-        },
+    (move base, move prefixes)
+}
+
+priv fn query_error(source: QuerySource, data: Combined, error: semantic.syntax.ParseError) -> Failed {
+    let hint = ""
+    for name in data.conflicts {
+        if error.message == "undefined prefix '$name'" {
+            hint = "; the data files define it differently, so declare it here"
+        }
     }
+    failed("${source.name}:${error.line}:${error.column}: ${error.message}$hint")
+}
+
+priv fn parse_query(source: QuerySource, data: Combined) -> semantic.sparql.Query fails { Failed } {
+    let (base, prefixes) = query_context(source, data)
+    semantic.sparql.parse_with_prefixes(source.text, base, prefixes) catch { error => fail query_error(source, data, error) }
+}
+
+priv fn base_warning(source: QuerySource, used_default_base: bool, explicit_base: bool) -> Option<str> {
+    if !used_default_base || explicit_base || source.base.is_empty() { return .None }
+    .Some("relative IRIs resolve against the request's own location, <${source.base}>; declare BASE or pass --base")
 }
 
 priv fn query_warnings(query: semantic.sparql.Query, source: QuerySource, dataset: semantic.rdf.Dataset, explicit_base: bool)
 -> Vec<str> {
     let warnings = query.warnings.clone()
-    if query.used_default_base && !explicit_base && !source.base.is_empty() {
-        warnings.push("relative IRIs resolve against the query's own location, <${source.base}>; declare BASE or pass --base")
-    }
+    if base_warning(source, query.used_default_base, explicit_base) is .Some(warning) { warnings.push(warning.clone()) }
     if query.default_graph_only && dataset.default_graph.is_empty() && !dataset.named_graphs.is_empty() {
         warnings.push("the default graph is empty; this data is in named graphs, so match it with GRAPH ?g { ... }")
     }
@@ -589,7 +613,7 @@ priv fn run_query(files: Vec<str>, inline: Option<str>, format: Option<QueryForm
  from: Option<semantic.format.Format>, base: Option<str>, quiet: bool, explain: bool, move rdfs: bool, schema: Option<str>)
 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
     if explain && format.is_some() { fail misused("--explain prints a report instead of results, so it cannot be used with --format") }
-    let source = query_source(files, inline, base)?
+    let source = query_source(files, inline, base, "query", "SELECT")?
     let project = project_for(source.data)?
     if project is .Some(found) {
         source.data = found.data.clone()
@@ -632,6 +656,34 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
 
 priv fn counted(count: u64, noun: str) -> str { if count == 1 { "1 $noun" } else { "$count ${noun}s" } }
 
+priv fn run_update(files: Vec<str>, inline: Option<str>, from: Option<semantic.format.Format>, base: Option<str>, quiet: bool)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
+    let source = query_source(files, inline, base, "update", "INSERT DATA")?
+    let project = project_for(source.data)?
+    if project is .Some(found) { source.data = found.data.clone() }
+    let data = load_all(source.data, from, base)?
+    if project is .Some(found) { use_prefixes(mut data, found.prefixes) }
+    let (update_base, prefixes) = query_context(source, data)
+    let update = semantic.sparql.parse_update_with_prefixes(source.text, update_base, prefixes) catch {
+        error => fail query_error(source, data, error),
+    }
+    let warnings = update.warnings.clone()
+    if base_warning(source, update.used_default_base, base.is_some()) is .Some(warning) { warnings.push(warning.clone()) }
+    let changed = update.apply(data.document.dataset, semantic.sparql.Limits {}) catch {
+        semantic.load.Error { position, message } =>
+            fail failed(semantic.load.Error { position, message: move message }.describe(source.name)),
+        semantic.sparql.LimitExceeded { .. } => fail failed("${source.name}: the update passed a limit"),
+    }
+    warnings.append_move(std.mem.take(mut changed.warnings))
+    if !quiet {
+        for warning in warnings { std.sys.Stdio.eprintln("${source.name}: warning: $warning") }
+        std.sys.Stdio.eprintln("added ${counted(changed.added, "triple")}, removed ${counted(changed.removed, "triple")}")
+    }
+    let shown = move data.document.prefixes
+    let _ = semantic.load.merge_prefixes(mut shown, update.prefixes)
+    write_text(semantic.trig.write(changed.dataset, shown))?
+}
+
 priv fn project_summary(path: str, data: Vec<str>, shapes: Vec<str>) -> str {
     let rules = if shapes.is_empty() { "no shapes" } else { counted(shapes.len(), "shapes file") }
     "Using $path: ${counted(data.len(), "data file")}, $rules"
@@ -658,6 +710,10 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
         },
         .Query { text, format, from, base, quiet, explain, check_terms, rdfs, schema, files } => {
             run_query(files, text, format, check_terms, from, base, quiet, explain, rdfs, schema)?
+            0
+        },
+        .Update { text, from, base, quiet, files } => {
+            run_update(files, text, from, base, quiet)?
             0
         },
         .Convert { to, from, base, file } => {

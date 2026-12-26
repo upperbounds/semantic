@@ -22,6 +22,18 @@ priv fn names(text: str) -> Vec<str> needs { std.sys.Clock, std.sys.Random } fai
 - A store is read-only, so several threads can query it at once.
 - A query that merges several graphs into its default graph, such as one with two `FROM` clauses, builds a new index each time it runs. So does one that combines `FROM` and `FROM NAMED` when the `FROM` graph has blank nodes. Other queries reuse the store's indexes.
 
+To change data, parse an update and apply it to a dataset. The dataset you pass stays as it was, and an error returns no changes:
+
+```blood
+priv fn renamed(data: semantic.rdf.Dataset, text: str) -> semantic.rdf.Dataset
+needs { std.sys.Clock, std.sys.Random } fails { semantic.syntax.ParseError, semantic.load.Error, semantic.sparql.LimitExceeded } {
+    let changed = semantic.sparql.parse_update(text, "")?.apply(data, semantic.sparql.Limits {})?
+    move changed.dataset
+}
+```
+
+The result also counts the triples added and removed. Open a new `Store` to query it.
+
 To create data, use the checked constructors:
 
 ```blood
@@ -57,7 +69,7 @@ Turtle, TriG, N3, N-Quads, N-Triples, RDF/XML, and SPARQL report syntax errors a
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
 | `inspect.blood` | Dataset summaries |
 | `shacl.blood` | SHACL validation and RDF reports |
-| `sparql*.blood` | SPARQL parsing, evaluation, and result formats |
+| `sparql*.blood` | SPARQL parsing, evaluation, updates, and result formats |
 | `main.blood` | Command-line interface |
 | `internal/` | Code shared between modules, such as the tokenizer |
 | `server/` | The `semantic-serve` package. It is separate so that the library does not depend on networking |

@@ -60,7 +60,7 @@ CI runs the full SHACL Core manifest on both platforms and the other four suites
 
 Use `--selected` to run a smaller SHACL regression selection locally.
 
-Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout at the required revision. The N3, JSON-LD, and RDF/XML runners accept `--jobs N`. The SPARQL runner accepts `--compare-rdflib` to also compare RDFLib's evaluator against the W3C results. The RDF/XML runner covers every case in its manifest. For the selected JSON-LD and SPARQL cases, see `tests/jsonld_cases.json` and `tests/sparql_cases.json`.
+Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout at the required revision. The N3, JSON-LD, and RDF/XML runners accept `--jobs N`. The SPARQL runner accepts `--compare-rdflib` to also compare RDFLib's evaluator against the W3C results. The RDF/XML runner covers every case in its manifest. The SPARQL runner also covers every update test except the nine that need `LOAD`. For the selected JSON-LD and SPARQL query cases, see `tests/jsonld_cases.json` and `tests/sparql_cases.json`.
 
 ## SPARQL benchmark
 

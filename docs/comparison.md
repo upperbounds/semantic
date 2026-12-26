@@ -5,7 +5,7 @@ How `semantic` compares with two established open source RDF tools in speed, mem
 - **`semantic` is the fastest of the three for one-off commands on files**, on every query here.
 - **As a server it is as fast or faster on lookups, joins, and paths.** Oxigraph is faster at grouping.
 - **Memory is its weak point.** On the largest data here, its server uses about 4 times as much as Oxigraph's, which keeps data on disk.
-- **The others have more features**, including updates and storage on disk.
+- **The others have more features**, including updates over HTTP and storage on disk.
 
 ## One-off commands
 
@@ -87,7 +87,8 @@ What the other two offer that `semantic` does not, from their documentation:
 | Reading `.gz` files | Not checked | Yes |
 | Explaining how a query runs | Yes | Yes |
 | [Dataset canonicalization](https://www.w3.org/TR/rdf-canon/) | Yes | Not checked |
-| SPARQL updates and `SERVICE` | Yes | Updates; `SERVICE` not checked |
+| Saving SPARQL updates, or accepting them over HTTP | Yes | Yes |
+| SPARQL `SERVICE` | Yes | Not checked |
 | Storage on disk | Yes | Yes |
 | SHACL constraints written in SPARQL | SHACL not listed | Yes |
 | OWL reasoning | Not listed | Partial |

@@ -269,7 +269,7 @@ needs { std.sys.Clock, std.sys.Random } fails { MissingGraph } {
         plan_once(query, dataset)
     }
     let ready = std.sys.Clock.now()
-    let evaluation = begin(planned, index, .None, Limits {})
+    let evaluation = begin(planned, index, .None, start_budget(Limits {}))
     // The result is the last step to be numbered.
     evaluation.budget.profile = Profile.new(planned.result_step)
     let (found, _) = respond(planned, evaluation, index)

@@ -33,6 +33,17 @@ BASE = "https://w3c.github.io/rdf-tests/sparql/"
 MF = rdf.Namespace("http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#")
 QT = rdf.Namespace("http://www.w3.org/2001/sw/DataAccess/tests/test-query#")
 RS = rdf.Namespace("http://www.w3.org/2001/sw/DataAccess/tests/result-set#")
+UT = rdf.Namespace("http://www.w3.org/2009/sparql/tests/test-update#")
+UPDATE_FOLDERS = (
+    "add", "basic-update", "clear", "copy", "delete", "delete-data", "delete-insert", "delete-where", "drop", "move",
+    "syntax-update-1", "syntax-update-2", "update-silent",
+)
+# These need LOAD, which semantic leaves out. The last two would pass, but only for that reason.
+SKIPPED_UPDATES = {
+    "syntax-update-1/syntax-update-01.ru", "syntax-update-1/syntax-update-02.ru", "syntax-update-1/syntax-update-03.ru",
+    "syntax-update-1/syntax-update-04.ru", "syntax-update-1/syntax-update-37.ru", "update-silent/load-silent.ru",
+    "update-silent/load-silent-into.ru", "syntax-update-1/syntax-update-bad-01.ru", "syntax-update-1/syntax-update-bad-09.ru",
+}
 PROJECT = Path(__file__).resolve().parent.parent
 
 
@@ -288,6 +299,58 @@ def check_case(
     return "passed", None
 
 
+def update_dataset(manifest, node, suite, base):
+    dataset = rdf.Dataset(default_union=False)
+    for url in manifest.objects(node, UT.data):
+        dataset.default_graph.parse(suite / str(url).removeprefix(base), publicID=str(url))
+    for entry in manifest.objects(node, UT.graphData):
+        url = str(manifest.value(entry, UT.graph))
+        name = rdf.URIRef(str(manifest.value(entry, rdf.RDFS.label)))
+        dataset.graph(name).parse(suite / url.removeprefix(base), publicID=url)
+    return dataset
+
+
+def graphs_by_name(dataset):
+    # The tests do not say whether an emptied graph still exists.
+    return {str(graph.identifier): graph for graph in dataset.graphs() if len(graph)}
+
+
+def check_update(binary, manifest, case, suite, base, workspace):
+    action = manifest.value(case, MF.action)
+    types = set(manifest.objects(case, rdf.RDF.type))
+    negative = bool(types & {MF.NegativeUpdateSyntaxTest11, MF.NegativeSyntaxTest11})
+    syntax = negative or MF.PositiveUpdateSyntaxTest11 in types
+    if not syntax and MF.UpdateEvaluationTest not in types and UT.UpdateEvaluationTest not in types:
+        raise ValueError(f"unknown update test type for {case}")
+    url = str(action if syntax else manifest.value(action, UT.request))
+    request = (suite / url.removeprefix(base)).read_text(encoding="utf-8")
+    update_path, data_path = workspace / "update.ru", workspace / "data.trig"
+    update_path.write_text(f"BASE <{url}>\n{request}", encoding="utf-8")
+    write_dataset(data_path, rdf.Dataset() if syntax else update_dataset(manifest, action, suite, base))
+    result = command(binary, "update", data_path, update_path)
+    if negative:
+        if result.returncode == 1 and not result.stdout and result.stderr:
+            return "passed", None
+        return "failed", f"expected an update diagnostic with no output, got exit {result.returncode}"
+    # Some syntax tests name graphs that no data supplies. Running those fails, but only after parsing.
+    if syntax and result.returncode == 1 and "does not exist" in result.stderr:
+        return "passed", None
+    if result.returncode:
+        return "failed", result.stderr.strip() or f"exit {result.returncode}"
+    if syntax:
+        return "passed", None
+    actual = rdf.Dataset(default_union=False)
+    actual.parse(data=result.stdout, format="trig")
+    actual = graphs_by_name(actual)
+    expected = graphs_by_name(update_dataset(manifest, manifest.value(case, MF.result), suite, base))
+    if actual.keys() != expected.keys():
+        return "failed", f"graphs {sorted(actual)} did not match {sorted(expected)}"
+    for name, graph in expected.items():
+        if not isomorphic(actual[name], graph):
+            return "failed", f"graph {name} did not match the W3C result"
+    return "passed", None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=PROJECT / "semantic", help="built semantic executable")
@@ -302,7 +365,7 @@ def main():
     logging.getLogger("rdflib.term").setLevel(logging.ERROR)
     rdf_sparql.SPARQL_LOAD_GRAPHS = False
     selected = json.loads(Path(__file__).with_name("sparql_cases.json").read_text(encoding="utf-8"))
-    counts = Counter()
+    counts, updates = Counter(), Counter()
     try:
         with TemporaryDirectory(prefix="semantic-sparql-") as directory:
             workspace = Path(directory)
@@ -325,11 +388,28 @@ def main():
                     counts[status] += 1
                     if detail:
                         print(f"{status}: {folder}/{case_id}: {detail}")
+            skipped = 0
+            for folder in UPDATE_FOLDERS:
+                suite, base = root / "sparql11" / folder, f"{BASE}sparql11/{folder}/"
+                manifest = rdf.Graph().parse(suite / "manifest.ttl", publicID=base + "manifest.ttl")
+                for case in sorted(manifest.subjects(MF.action)):
+                    action = manifest.value(case, MF.action)
+                    request = str(manifest.value(action, UT.request) or action).removeprefix(f"{BASE}sparql11/")
+                    if request in SKIPPED_UPDATES:
+                        skipped += 1
+                        continue
+                    status, detail = check_update(binary, manifest, case, suite, base, workspace)
+                    updates[status] += 1
+                    if detail:
+                        print(f"{status}: {request}: {detail}")
+            if skipped != len(SKIPPED_UPDATES):
+                raise ValueError(f"skipped {skipped} update tests instead of {len(SKIPPED_UPDATES)}")
     except (OSError, ValueError, csv.Error, subprocess.SubprocessError) as error:
         parser.exit(1, f"SPARQL conformance: {error}\n")
     print(f"W3C SPARQL {SUITE_REVISION[:12]}: {counts['passed'] + counts['peer difference']} passed, "
           f"{counts['failed']} regressions, {counts['peer difference']} RDFLib differences")
-    return int(counts["failed"] != 0)
+    print(f"W3C SPARQL Update: {updates['passed']} passed, {updates['failed']} regressions, {skipped} skipped because they need LOAD")
+    return int(counts["failed"] + updates["failed"] != 0)
 
 
 if __name__ == "__main__":

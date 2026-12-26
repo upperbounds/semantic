@@ -569,6 +569,9 @@ pub fn parse_with_prefixes(text: str, base: str, prefixes: Map<str, str>) -> Que
         .Construct
     } else if take_keyword(mut p, text, "DESCRIBE") {
         .Describe
+    } else if semantic.internal.reader.query_keyword(p.reader, text, "INSERT") ||
+        semantic.internal.reader.query_keyword(p.reader, text, "DELETE") {
+        fail semantic.internal.reader.error(p.reader, text, "this is an update, not a query")
     } else {
         fail semantic.internal.reader.error(p.reader, text, "expected a SPARQL SELECT, ASK, CONSTRUCT, or DESCRIBE query")
     }

@@ -48,7 +48,7 @@ priv fn group_edges(triples: [Row], position: u64, terms: u64) -> Edges {
     Edges { starts: move starts, places: move places }
 }
 
-priv fn index_graph(triples: Vec<semantic.rdf.Triple>, endpoints: EndpointIndexes) -> GraphIndex {
+priv fn index_graph(triples: [semantic.rdf.Triple], endpoints: EndpointIndexes) -> GraphIndex {
     let terms: Map<semantic.rdf.Object, ()> = Map.new()
     let unique: Set<Row> = Set.with_capacity(triples.len())
     let has_blanks = false

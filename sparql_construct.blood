@@ -13,6 +13,7 @@ priv fn leave_template(mut p: Parser) {
     p.matched_slots.clear()
     p.endpoints = EndpointIndexes {}
     p.steps = 0
+    p.has_graph = false
 }
 
 priv fn parse_construct(mut p: Parser, text: str, shorthand: bool) -> (Template, Group) fails { semantic.syntax.ParseError } {
@@ -50,7 +51,7 @@ priv fn reserve_blank(mut reserved: Set<str>, node: semantic.rdf.Node) {
     if node is .Blank(label) { let _ = reserved.insert(label.clone()) }
 }
 
-priv fn reserve_graph_blanks(mut reserved: Set<str>, triples: Vec<semantic.rdf.Triple>) {
+priv fn reserve_graph_blanks(mut reserved: Set<str>, triples: [semantic.rdf.Triple]) {
     for triple in triples {
         reserve_blank(mut reserved, triple.subject)
         if triple.object is .Resource(node) { reserve_blank(mut reserved, node) }
