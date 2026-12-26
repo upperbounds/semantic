@@ -1,0 +1,68 @@
+namespace semantic.sparql
+
+// How a request parses: `ok`, or its error.
+priv fn update_outcome(text: str) -> str {
+    try {
+        let _ = parse_update(text, "http://example.org/")?
+        "ok"
+    } catch {
+        semantic.syntax.ParseError { line, column, message } => "$line:$column: $message",
+    }
+}
+
+test "every kind of update parses" {
+    for text in [
+        "", "BASE <http://example.org/>", "PREFIX : <urn:x:> # nothing else",
+        "INSERT DATA { }", "INSERT DATA { GRAPH <g> { } }", "insert data { <s> <p> 'a', 'b' ; <q> 1 . GRAPH <g> { <s> <p> <o> } <s> <p> <o> }",
+        "INSERT DATA { <s> <p> <o> . GRAPH <g> { <s> <p> <o> } . }",
+        "INSERT DATA { _:b <p> [ <q> (1 2) ] GRAPH <g> { _:b <p> 1 } }", "DELETE DATA { GRAPH <g> { <s> <p> () } }",
+        "DELETE WHERE { ?s ?p ?o . GRAPH ?g { ?s ?p ?o } }",
+        "DELETE { ?s ?p ?o } WHERE { ?s ?p ?o }", "INSERT { ?s ?p [] } WHERE { ?s <a>/<b> ?o ; ?p [] }",
+        "WITH <g> DELETE { ?s ?p ?o } INSERT { GRAPH ?o { ?s ?p _:x } } USING <a> USING NAMED <b> WHERE { ?s ?p ?o }",
+        "CLEAR DEFAULT; CLEAR SILENT NAMED; DROP ALL; DROP GRAPH <g>; CREATE SILENT GRAPH <g>;",
+        "COPY DEFAULT TO <g>; MOVE SILENT GRAPH <g> TO DEFAULT; ADD <g> TO GRAPH <h>",
+        "PREFIX a: <urn:a:> INSERT DATA { a:s a:p a:o } ; PREFIX b: <urn:b:> INSERT DATA { a:s b:p b:o }",
+    ] {
+        assert update_outcome(text) == "ok"
+    }
+}
+
+test "invalid updates explain what to change" {
+    for (text, expected) in [
+        ("INSERT DATA { ?s <p> <o> }", "1:15: INSERT DATA and DELETE DATA cannot contain variables"),
+        ("DELETE DATA { GRAPH ?g { <s> <p> <o> } }", "1:21: INSERT DATA and DELETE DATA cannot contain variables"),
+        ("INSERT DATA { <s> ?p <o> }", "1:19: INSERT DATA and DELETE DATA cannot contain variables"),
+        ("DELETE DATA { _:a <p> <o> }", "1:15: a blank node cannot be deleted by label"),
+        ("DELETE WHERE { <s> <p> [] }", "1:24: a blank node cannot be deleted by label"),
+        ("DELETE { <s> <p> (1) } WHERE { }", "a blank node cannot be deleted by label"),
+        ("INSERT DATA { 'a' <p> <o> }", "1:15: a literal cannot be the subject of a triple"),
+        ("INSERT DATA { GRAPH <g> { GRAPH <h> { } } }", "1:27: GRAPH blocks cannot be nested"),
+        ("INSERT DATA { <s> <p>/<q> <o> }", "1:22: "),
+        ("INSERT DATA { <s> <p> <o> ", "1:27: "),
+        ("INSERT WHERE { ?s ?p ?o }", "1:8: expected '{' before the triples"),
+        ("INSERT { <s> <p> <o> }", "1:23: expected WHERE; to change fixed triples"),
+        ("WITH <g> DELETE WHERE { ?s ?p ?o }", "1:17: WITH needs a braced template"),
+        ("WITH <g> CLEAR ALL", "1:10: expected DELETE or INSERT after WITH"),
+        ("CREATE GRAPH <g>\nCLEAR ALL", "2:1: expected ';' between update operations"),
+        ("CREATE GRAPH <g> ;; CLEAR ALL", "1:19: expected an update"),
+        ("CLEAR <g>", "1:7: expected GRAPH <iri>, DEFAULT, NAMED, or ALL"),
+        ("COPY <a> <b>", "1:10: expected TO"),
+        ("LOAD <file.ttl>", "1:1: LOAD is not supported"),
+        ("INSERT { ?s ?p ?o } WHERE { SERVICE <x> { ?s ?p ?o } }", "unsupported SPARQL construct 'SERVICE'"),
+        ("SELECT * { ?s ?p ?o }", "1:1: this is a query, not an update"),
+        ("INSERT DATA { _:b <p> 1 } ;\nINSERT DATA { _:b <p> 2 }", "2:1: blank node label '_:b' is already used"),
+    ] {
+        assert update_outcome(text).contains(expected)
+    }
+}
+
+test "an update keeps its variables, graphs, and prefixes" {
+    let update = parse_update("PREFIX : <urn:x:> WITH :g DELETE { ?s :p ?o } INSERT { ?s :q ?o . GRAPH :h { _:n :r ?missing } } WHERE { ?s :p ?o }", "")?
+    assert update.prefixes.lookup("") == .Some("urn:x:")
+    assert update.warnings.len() == 1 && update.warnings[0].contains("?missing")
+    let .Modify { delete, insert, blanks, with, .. } = update.operations[0] else { assert false }
+    assert with == .Some(.Iri("urn:x:g"))
+    // Triples outside GRAPH belong to the WITH graph.
+    assert delete.len() == 1 && delete[0].graph is .Some(.Constant(.Resource(.Iri(_))))
+    assert insert.len() == 2 && blanks.len() == 1
+}

@@ -53,6 +53,11 @@ pub fn Reader.base_iri(p: Reader) -> str {
     p.base.clone()
 }
 
+/// The blank node labels read so far, as written.
+pub fn Reader.blank_labels(p: Reader) -> Vec<str> {
+    p.labels.keys_view().to_vec()
+}
+
 pub fn Reader.nested(p: Reader) -> Reader {
     Reader {
         at: p.at, base: p.base.clone(), prefixes: p.prefixes.clone(), labels: Map.new(),

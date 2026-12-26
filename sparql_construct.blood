@@ -5,6 +5,16 @@ priv struct Template {
     blanks: Vec<u64>,
 }
 
+// An explicit template shares variable slots with WHERE, but has its own blank nodes and scope.
+priv fn leave_template(mut p: Parser) {
+    p.blanks.clear()
+    p.visible.clear()
+    p.bindable.clear()
+    p.matched_slots.clear()
+    p.endpoints = EndpointIndexes {}
+    p.steps = 0
+}
+
 priv fn parse_construct(mut p: Parser, text: str, shorthand: bool) -> (Template, Group) fails { semantic.syntax.ParseError } {
     if !symbol(mut p, text, "{") {
         fail semantic.internal.reader.error(p.reader, text, "expected a braced CONSTRUCT triple template")
@@ -31,13 +41,7 @@ priv fn parse_construct(mut p: Parser, text: str, shorthand: bool) -> (Template,
     }
     p.in_template = false
     if !shorthand {
-        // An explicit template shares variable slots with WHERE, but has its own blank nodes and scope.
-        p.blanks.clear()
-        p.visible.clear()
-        p.bindable.clear()
-        p.matched_slots.clear()
-        p.endpoints = EndpointIndexes {}
-        p.steps = 0
+        leave_template(mut p)
     }
     (Template { triples: move triples, blanks: move blanks }, Group { steps: move steps, filters: [] })
 }
