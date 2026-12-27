@@ -56,6 +56,7 @@ Turtle, TriG, N3, N-Quads, N-Triples, RDF/XML, and SPARQL report syntax errors a
 
 | File or folder | Purpose |
 | --- | --- |
+| `files.blood` | Loading files from disk by name |
 | `load.blood`, `format.blood`, `syntax.blood` | Reading any supported format, with its prefixes, base, and errors |
 | `store.blood` | A read-only dataset, indexed for repeated queries |
 | `rdf/` | RDF triple and dataset types, and checked constructors |

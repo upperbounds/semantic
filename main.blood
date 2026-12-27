@@ -146,122 +146,23 @@ pub enum Args {
     },
 }
 
-/// Ends a command with a message on standard error.
-pub struct Failed {
-    pub message: str,
-    pub status: u8,
-}
+priv fn failed(message: str) -> semantic.Failed { semantic.Failed { message: message.clone(), status: 1 } }
+priv fn misused(message: str) -> semantic.Failed { semantic.Failed { message: message.clone(), status: 2 } }
 
-priv fn failed(message: str) -> Failed { Failed { message: message.clone(), status: 1 } }
-priv fn misused(message: str) -> Failed { Failed { message: message.clone(), status: 2 } }
-
-priv fn io_message(path: str, kind: std.sys.IoKind) -> str {
-    match kind {
-        .NotFound => "$path: no such file",
-        .IsDir => "$path: is a directory",
-        .Denied => "$path: permission denied",
-        _ => "$path: ${kind.message()}",
-    }
-}
-
-priv fn source_name(path: str) -> str { if path == "-" { "<stdin>" } else { path.clone() } }
-
-priv fn read_text(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    try {
-        if path != "-" { return std.sys.Fs.read_text(path)? }
-        let input = std.bytes.Bytes.new()
-        while std.sys.Stdio.read_in(mut input)? > 0 {}
-        input.to_str()?
-    } catch {
-        std.Malformed { .. } => fail failed("${source_name(path)}: invalid UTF-8"),
-        std.sys.IoError { kind, .. } => fail failed(io_message(source_name(path), kind)),
-    }
-}
-
-priv fn write_text(text: str) needs { std.sys.Stdio } fails { Failed } {
+priv fn write_text(text: str) needs { std.sys.Stdio } fails { semantic.Failed } {
     std.sys.Stdio.write_out(text) catch {
-        std.sys.IoError { kind, .. } => fail failed(io_message("<stdout>", kind)),
+        std.sys.IoError { kind, .. } => fail failed(semantic.internal.files.io_message("<stdout>", kind)),
     }
-}
-
-priv fn file_base(path: str) -> str needs { std.sys.Fs } fails { Failed } {
-    if path == "-" { return "" }
-    let absolute = std.sys.Fs.resolve(path) catch {
-        std.sys.IoError { kind, .. } => fail failed(io_message(path, kind)),
-    }
-    let encoded: Vec<str> = []
-    for part in absolute.split("/") {
-        let segment = ""
-        std.url.encode_component(mut segment, part)
-        encoded.push(move segment)
-    }
-    "file://${std.text.join(encoded, "/")}"
-}
-
-priv fn input_format(path: str, from: Option<semantic.format.Format>) -> semantic.format.Format fails { Failed } {
-    if from is .Some(format) { return format }
-    if path == "-" { fail misused("standard input needs --from FORMAT, such as --from turtle") }
-    if semantic.format.from_path(path) is .Some(format) { return format }
-    match semantic.format.extension(path) {
-        "xml" => fail misused("$path: pass --from rdfxml if this is RDF/XML"),
-        "json" => fail misused("$path: pass --from jsonld if this is JSON-LD"),
-        _ => fail misused("$path: cannot tell the format from the file name; pass --from FORMAT, such as --from turtle"),
-    }
-}
-
-priv fn check_inputs(files: Vec<str>) fails { Failed } {
-    if files.is_empty() {
-        fail misused("expected at least one FILE; use '-' for standard input, or list the files in ${semantic.project.NAME}")
-    }
-    let stdin = files.filter { file => file == "-" }
-    if stdin.len() > 1 { fail misused("standard input can only be read once") }
-}
-
-priv fn load(path: str, from: Option<semantic.format.Format>, base: Option<str>) -> semantic.load.Document
-needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    let format = input_format(path, from)?
-    let text = read_text(path)?
-    let document_base = if !format.has_base() { "" } else if base is .Some(iri) { iri.clone() } else { file_base(path)? }
-    semantic.load.parse(text, format, document_base) catch {
-        error => fail failed(error.describe(source_name(path))),
-    }
-}
-
-priv struct Combined {
-    document: semantic.load.Document,
-    // Prefixes that the files define differently.
-    conflicts: Vec<str>,
-}
-
-// Loads one file as it is, or merges several with separate blank nodes.
-priv fn load_all(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>) -> Combined
-needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    check_inputs(files)?
-    if files.len() == 1 { return Combined { document: load(files[0], from, base)?, conflicts: [] } }
-    let merger = semantic.merge.Merger.new()
-    let prefixes: Map<str, str> = Map.new()
-    let conflicts: Vec<str> = []
-    for file in files {
-        let document = load(file, from, base)?
-        for name in semantic.load.merge_prefixes(mut prefixes, document.prefixes) {
-            if !conflicts.contains(name) { conflicts.push(name.clone()) }
-        }
-        merger.append(document.dataset)
-    }
-    let document = semantic.load.Document {
-        dataset: semantic.merge.Merger.finish(move merger), prefixes: move prefixes, base: base.clone() ?? "",
-    }
-    Combined { document: move document, conflicts: move conflicts }
 }
 
 // The project file, for a command that names no data files.
-priv fn project_for(files: Vec<str>) -> Option<semantic.project.Project> needs { std.sys.Fs } fails { Failed } {
+priv fn project_for(files: Vec<str>) -> Option<semantic.project.Project> needs { std.sys.Fs } fails { semantic.Failed } {
     if !files.is_empty() { return .None }
     semantic.project.find() catch { semantic.project.Error { message } => fail misused(message) }
 }
 
 // A project's prefixes settle any conflict between its files.
-priv fn use_prefixes(mut data: Combined, prefixes: Map<str, str>) {
+priv fn use_prefixes(mut data: semantic.internal.files.Combined, prefixes: Map<str, str>) {
     let names = prefixes.keys_view()
     let iris = prefixes.values_view()
     for i in 0..names.len() { data.document.prefixes.insert(names[i].clone(), iris[i].clone()) }
@@ -269,16 +170,16 @@ priv fn use_prefixes(mut data: Combined, prefixes: Map<str, str>) {
 }
 
 priv fn load_selected(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
- graph: Option<str>, mut terms: semantic.terms.Terms) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+ graph: Option<str>, mut terms: semantic.terms.Terms) -> semantic.internal.files.Combined needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
     let .Some(iri) = graph else {
-        let data = load_all(files, from, base)?
+        let data = semantic.internal.files.load_all(files, from, base)?
         terms.add(data.document.dataset, .Data)
         return move data
     }
     let name = semantic.rdf.Node.iri(iri) catch {
         semantic.rdf.InvalidTerm { .. } => fail misused("--graph requires an absolute graph IRI"),
     }
-    let data = load_all(files, from, base)?
+    let data = semantic.internal.files.load_all(files, from, base)?
     terms.add(data.document.dataset, .Data)
     let .Some(triples) = data.document.dataset.named_graphs.lookup(name) else {
         fail failed("named graph <$iri> is not present in the data")
@@ -288,15 +189,15 @@ priv fn load_selected(files: Vec<str>, from: Option<semantic.format.Format>, bas
 }
 
 priv fn load_rdfs_input(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
- schema: Option<str>, graph: Option<str>, mut terms: semantic.terms.Terms) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+ schema: Option<str>, graph: Option<str>, mut terms: semantic.terms.Terms) -> semantic.internal.files.Combined needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
     if schema is .Some(path) && path == "-" { fail misused("--schema requires a local RDF file") }
     let data = load_selected(files, from, base, graph, mut terms)?
     if !data.document.dataset.named_graphs.is_empty() {
-        let names = files.map { file => source_name(file) }
+        let names = files.map { file => semantic.internal.files.source_name(file) }
         fail failed("${std.text.join(names, ", ")}: RDFS inference requires a single RDF graph; named graphs are not supported")
     }
     if schema is .Some(path) {
-        let vocabulary = load(path, .None, .None)?
+        let vocabulary = semantic.internal.files.load(path, .None, .None)?
         if !vocabulary.dataset.named_graphs.is_empty() {
             fail failed("$path: RDFS inference requires a single schema graph; named graphs are not supported")
         }
@@ -312,7 +213,7 @@ priv fn load_rdfs_input(files: Vec<str>, from: Option<semantic.format.Format>, b
 
 // Builds the graph used by query and SHACL, with optional RDFS materialization.
 priv fn load_data(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>,
- rdfs: bool, schema: Option<str>, graph: Option<str>, mut terms: semantic.terms.Terms) -> Combined needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+ rdfs: bool, schema: Option<str>, graph: Option<str>, mut terms: semantic.terms.Terms) -> semantic.internal.files.Combined needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
     if !rdfs {
         if schema.is_some() { fail misused("--schema requires --rdfs") }
         return load_selected(files, from, base, graph, mut terms)?
@@ -322,30 +223,21 @@ priv fn load_data(files: Vec<str>, from: Option<semantic.format.Format>, base: O
     move data
 }
 
-/// Loads files into one document. A prefix that the files define differently is left out,
-/// because either meaning could silently match nothing.
-pub fn load_files(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>) -> semantic.load.Document
-needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    let Combined { document, conflicts } = load_all(files, from, base)?
-    for name in conflicts { let _ = document.prefixes.remove(name) }
-    move document
-}
-
-priv fn read_n3(path: str, base: Option<str>) -> semantic.n3.Source needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    let text = read_text(path)?
-    let document_base = if base is .Some(iri) { iri.clone() } else { file_base(path)? }
+priv fn read_n3(path: str, base: Option<str>) -> semantic.n3.Source needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    let text = semantic.internal.files.read_text(path)?
+    let document_base = if base is .Some(iri) { iri.clone() } else { semantic.internal.files.file_base(path)? }
     semantic.n3.parse_source(text, document_base) catch {
         semantic.syntax.ParseError { line, column, message } =>
-            fail failed("${source_name(path)}:$line:$column: $message"),
+            fail failed("${semantic.internal.files.source_name(path)}:$line:$column: $message"),
     }
 }
 
-priv fn check_output(to: semantic.format.Format) fails { Failed } {
+priv fn check_output(to: semantic.format.Format) fails { semantic.Failed } {
     if !to.is_writable() { fail misused("--to ${to.name()}: RDF/XML can be read but not written; use another format, such as --to turtle") }
 }
 
 priv fn write_document(document: semantic.load.Document, to: semantic.format.Format, context: str)
-needs { std.sys.Stdio } fails { Failed } {
+needs { std.sys.Stdio } fails { semantic.Failed } {
     let dataset = document.dataset
     if !dataset.named_graphs.is_empty() && !to.has_named_graphs() {
         fail failed("$context: cannot convert named graphs to ${to.name()}; use --to trig, --to jsonld, or --to nquads")
@@ -363,16 +255,16 @@ needs { std.sys.Stdio } fails { Failed } {
     })?
 }
 
-priv fn check_base(path: str, format: semantic.format.Format, base: Option<str>) fails { Failed } {
+priv fn check_base(path: str, format: semantic.format.Format, base: Option<str>) fails { semantic.Failed } {
     if base is .Some(iri) && (iri.is_empty() || !format.has_base()) {
         fail misused("$path: --base needs a nonempty IRI and an input format with relative IRIs, not ${format.name()}")
     }
 }
 
 priv fn convert(path: str, to: semantic.format.Format, from: Option<semantic.format.Format>, base: Option<str>)
-needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
     check_output(to)?
-    let format = input_format(path, from)?
+    let format = semantic.internal.files.input_format(path, from)?
     check_base(path, format, base)?
     // N3 to N3 keeps rules and formulas that RDF cannot represent.
     if format == .N3 && to == .N3 {
@@ -380,7 +272,7 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
         write_text(semantic.n3.write(source.document, source.prefixes))?
         return
     }
-    write_document(load(path, from, base)?, to, source_name(path))?
+    write_document(semantic.internal.files.load(path, from, base)?, to, semantic.internal.files.source_name(path))?
 }
 
 priv fn warn_terms(terms: semantic.terms.Terms) needs { std.sys.Stdio } {
@@ -388,33 +280,33 @@ priv fn warn_terms(terms: semantic.terms.Terms) needs { std.sys.Stdio } {
 }
 
 priv fn validate_file(path: str, from: Option<semantic.format.Format>, base: Option<str>, mut terms: semantic.terms.Terms) -> str
-needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    let format = input_format(path, from)?
+needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    let format = semantic.internal.files.input_format(path, from)?
     check_base(path, format, base)?
     let (count, unit) = if format == .N3 {
         let document = read_n3(path, base)?.document
         terms.add_n3(document)
         (document.statements.len(), "statement")
     } else {
-        let dataset = load(path, from, base)?.dataset
+        let dataset = semantic.internal.files.load(path, from, base)?.dataset
         terms.add(dataset, .Data)
         let triples = dataset.default_graph.len()
         for graph in dataset.named_graphs.values_view() { triples += graph.len() }
         (triples, "triple")
     }
     let plural = if count == 1 { "" } else { "s" }
-    "${source_name(path)}: valid ${format.name()}, $count $unit$plural\n"
+    "${semantic.internal.files.source_name(path)}: valid ${format.name()}, $count $unit$plural\n"
 }
 
 priv fn validate(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>, check_terms: bool) -> u8
-needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    check_inputs(files)?
+needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    semantic.internal.files.check_inputs(files)?
     let status: u8 = 0
     let terms = semantic.terms.Terms.new(check_terms)
     for file in files {
         // Report every file, and end with the most serious status.
         let report = validate_file(file, from, base, mut terms) catch {
-            Failed { message, status: code } => {
+            semantic.Failed { message, status: code } => {
                 std.sys.Stdio.eprintln(message)
                 status = std.num.max(status, code)
                 continue
@@ -433,12 +325,12 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
 
 priv fn validate_shapes(files: Vec<str>, shapes: Vec<str>, from: Option<semantic.format.Format>, check_terms: bool,
  base: Option<str>, format: ValidationFormat, rdfs: bool, schema: Option<str>, graph: Option<str>, quiet: bool) -> u8
- needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+ needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
     try {
         if shapes.contains("-") { fail misused("--shapes requires a local RDF file") }
         let terms = semantic.terms.Terms.new(check_terms)
         let data = load_data(files, from, base, rdfs, schema, graph, mut terms)?.document.dataset
-        let shapes_graph = load_all(shapes, .None, .None)?.document.dataset
+        let shapes_graph = semantic.internal.files.load_all(shapes, .None, .None)?.document.dataset
         let shapes_name = std.text.join(shapes, ", ")
         if !data.named_graphs.is_empty() {
             fail misused("SHACL validation requires one data graph; use --graph IRI to select from named graphs")
@@ -465,28 +357,28 @@ priv fn validate_shapes(files: Vec<str>, shapes: Vec<str>, from: Option<semantic
         write_text(output)?
         if report.violations.is_empty() { 0 } else { 1 }
     } catch {
-        Failed { message, .. } => fail misused(message),
+        semantic.Failed { message, .. } => fail misused(message),
     }
 }
 
 priv fn compare(left: str, right: str, from: Option<semantic.format.Format>) -> u8
-needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
     try {
-        check_inputs([left.clone(), right.clone()])?
-        let first = load(left, from, .None)?
-        let second = load(right, from, .None)?
+        semantic.internal.files.check_inputs([left.clone(), right.clone()])?
+        let first = semantic.internal.files.load(left, from, .None)?
+        let second = semantic.internal.files.load(right, from, .None)?
         let equal = semantic.compare.isomorphic(first.dataset, second.dataset)
         write_text(if equal { "equal\n" } else { "different\n" })?
         if equal { 0 } else { 1 }
     } catch {
         // Status 1 already means that the datasets differ.
-        Failed { message, .. } => fail misused(message),
+        semantic.Failed { message, .. } => fail misused(message),
     }
 }
 
 priv fn infer(path: str, explain: bool, from: Option<semantic.format.Format>, base: Option<str>)
-needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    if input_format(path, from)? != .N3 { fail misused("$path: infer needs N3 input, because rules are N3 syntax") }
+needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    if semantic.internal.files.input_format(path, from)? != .N3 { fail misused("$path: infer needs N3 input, because rules are N3 syntax") }
     let source = read_n3(path, base)?
     let output = try {
         if explain {
@@ -495,14 +387,14 @@ needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
             semantic.n3.write(semantic.reasoner.infer(source.document)?, source.prefixes)
         }
     } catch {
-        semantic.reasoner.Error { message } => fail failed("${source_name(path)}: $message"),
+        semantic.reasoner.Error { message } => fail failed("${semantic.internal.files.source_name(path)}: $message"),
     }
     write_text(output)?
 }
 
 priv fn infer_rdfs(path: str, explain: bool, schema: Option<str>, from: Option<semantic.format.Format>, base: Option<str>)
- needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
-    let format = input_format(path, from)?
+ needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    let format = semantic.internal.files.input_format(path, from)?
     check_base(path, format, base)?
     let unchecked = semantic.terms.Terms.new(false)
     let document = load_rdfs_input([path.clone()], from, base, schema, .None, mut unchecked)?.document
@@ -525,26 +417,26 @@ priv struct QuerySource {
 // Splits the file arguments into data files and the query or update. `command` is the subcommand,
 // and `example` starts a request it accepts.
 priv fn query_source(files: Vec<str>, inline: Option<str>, base: Option<str>, command: str, example: str) -> QuerySource
-needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
     if inline is .Some(text) {
         return QuerySource { name: "<$command>", text: text.clone(), base: base.clone() ?? "", data: files.clone() }
     }
     let wanted = if command == "query" { "a query" } else { "an update" }
     if files.is_empty() { fail misused("expected $wanted file, or -e '$example ...'") }
-    check_inputs(files)?
+    semantic.internal.files.check_inputs(files)?
     let path = files[files.len() - 1].clone()
     if path.contains("{") { fail misused("to pass $command text instead of a file, use -e: semantic $command DATA -e '$example ...'") }
     if semantic.format.from_path(path).is_some() {
         fail misused("expected $wanted after the data files; add $wanted file, or use -e '$example ...'")
     }
-    let query_base = if base is .Some(iri) { iri.clone() } else { file_base(path)? }
+    let query_base = if base is .Some(iri) { iri.clone() } else { semantic.internal.files.file_base(path)? }
     QuerySource {
-        name: source_name(path), text: read_text(path)?, base: move query_base, data: files.slice(0, files.len() - 1),
+        name: semantic.internal.files.source_name(path), text: semantic.internal.files.read_text(path)?, base: move query_base, data: files.slice(0, files.len() - 1),
     }
 }
 
 // The base and prefixes that a query or update can use without declaring them.
-priv fn query_context(source: QuerySource, data: Combined) -> (str, Map<str, str>) {
+priv fn query_context(source: QuerySource, data: semantic.internal.files.Combined) -> (str, Map<str, str>) {
     let prefixes = data.document.prefixes.clone()
     // Guessing between two meanings could silently match nothing.
     for name in data.conflicts { let _ = prefixes.remove(name) }
@@ -553,7 +445,7 @@ priv fn query_context(source: QuerySource, data: Combined) -> (str, Map<str, str
     (move base, move prefixes)
 }
 
-priv fn query_error(source: QuerySource, data: Combined, error: semantic.syntax.ParseError) -> Failed {
+priv fn query_error(source: QuerySource, data: semantic.internal.files.Combined, error: semantic.syntax.ParseError) -> semantic.Failed {
     let hint = ""
     for name in data.conflicts {
         if error.message == "undefined prefix '$name'" {
@@ -563,7 +455,7 @@ priv fn query_error(source: QuerySource, data: Combined, error: semantic.syntax.
     failed("${source.name}:${error.line}:${error.column}: ${error.message}$hint")
 }
 
-priv fn parse_query(source: QuerySource, data: Combined) -> semantic.sparql.Query fails { Failed } {
+priv fn parse_query(source: QuerySource, data: semantic.internal.files.Combined) -> semantic.sparql.Query fails { semantic.Failed } {
     let (base, prefixes) = query_context(source, data)
     semantic.sparql.parse_with_prefixes(source.text, base, prefixes) catch { error => fail query_error(source, data, error) }
 }
@@ -611,7 +503,7 @@ needs { std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.sparql.M
 
 priv fn run_query(files: Vec<str>, inline: Option<str>, format: Option<QueryFormat>, move check_terms: bool,
  from: Option<semantic.format.Format>, base: Option<str>, quiet: bool, explain: bool, move rdfs: bool, schema: Option<str>)
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.Failed } {
     if explain && format.is_some() { fail misused("--explain prints a report instead of results, so it cannot be used with --format") }
     let source = query_source(files, inline, base, "query", "SELECT")?
     let project = project_for(source.data)?
@@ -657,11 +549,11 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
 priv fn counted(count: u64, noun: str) -> str { if count == 1 { "1 $noun" } else { "$count ${noun}s" } }
 
 priv fn run_update(files: Vec<str>, inline: Option<str>, from: Option<semantic.format.Format>, base: Option<str>, quiet: bool)
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.Failed } {
     let source = query_source(files, inline, base, "update", "INSERT DATA")?
     let project = project_for(source.data)?
     if project is .Some(found) { source.data = found.data.clone() }
-    let data = load_all(source.data, from, base)?
+    let data = semantic.internal.files.load_all(source.data, from, base)?
     if project is .Some(found) { use_prefixes(mut data, found.prefixes) }
     let (update_base, prefixes) = query_context(source, data)
     let update = semantic.sparql.parse_update_with_prefixes(source.text, update_base, prefixes) catch {
@@ -690,15 +582,15 @@ priv fn project_summary(path: str, data: Vec<str>, shapes: Vec<str>) -> str {
 }
 
 priv fn dispatch(args: Args) -> u8
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Failed } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { semantic.Failed } {
     match args {
         .Inspect { from, base, format, limit, files } => {
             let data = if project_for(files)? is .Some(project) {
-                let listed = load_all(project.data, from, base)?
+                let listed = semantic.internal.files.load_all(project.data, from, base)?
                 use_prefixes(mut listed, project.prefixes)
                 move listed
             } else {
-                load_all(files, from, base)?
+                semantic.internal.files.load_all(files, from, base)?
             }
             let document = move data.document
             let summary = semantic.inspect.summarize(document.dataset)
@@ -722,7 +614,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
         },
         .Merge { to, from, base, files } => {
             check_output(to)?
-            write_document(load_all(files, from, base)?.document, to, "merge")?
+            write_document(semantic.internal.files.load_all(files, from, base)?.document, to, "merge")?
             0
         },
         .Validate { from, base, shapes, format, check_terms, rdfs, schema, graph, quiet, files } => {
@@ -760,7 +652,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Faile
 priv fn run_command() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     cli.run_as<Args>("semantic", "0.6.0") { args =>
         dispatch(args) catch {
-            Failed { message, status } => {
+            semantic.Failed { message, status } => {
                 std.sys.Stdio.eprintln(message)
                 status
             },

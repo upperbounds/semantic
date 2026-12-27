@@ -1,0 +1,97 @@
+namespace semantic.internal.files
+
+priv fn failed(message: str) -> semantic.Failed { semantic.Failed { message: message.clone(), status: 1 } }
+priv fn misused(message: str) -> semantic.Failed { semantic.Failed { message: message.clone(), status: 2 } }
+
+pub fn io_message(path: str, kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "$path: no such file",
+        .IsDir => "$path: is a directory",
+        .Denied => "$path: permission denied",
+        _ => "$path: ${kind.message()}",
+    }
+}
+
+pub fn source_name(path: str) -> str { if path == "-" { "<stdin>" } else { path.clone() } }
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    try {
+        if path != "-" { return std.sys.Fs.read_text(path)? }
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        input.to_str()?
+    } catch {
+        std.Malformed { .. } => fail failed("${source_name(path)}: invalid UTF-8"),
+        std.sys.IoError { kind, .. } => fail failed(io_message(source_name(path), kind)),
+    }
+}
+
+pub fn file_base(path: str) -> str needs { std.sys.Fs } fails { semantic.Failed } {
+    if path == "-" { return "" }
+    let absolute = std.sys.Fs.resolve(path) catch {
+        std.sys.IoError { kind, .. } => fail failed(io_message(path, kind)),
+    }
+    let encoded: Vec<str> = []
+    for part in absolute.split("/") {
+        let segment = ""
+        std.url.encode_component(mut segment, part)
+        encoded.push(move segment)
+    }
+    "file://${std.text.join(encoded, "/")}"
+}
+
+pub fn input_format(path: str, from: Option<semantic.format.Format>) -> semantic.format.Format fails { semantic.Failed } {
+    if from is .Some(format) { return format }
+    if path == "-" { fail misused("standard input needs --from FORMAT, such as --from turtle") }
+    if semantic.format.from_path(path) is .Some(format) { return format }
+    match semantic.format.extension(path) {
+        "xml" => fail misused("$path: pass --from rdfxml if this is RDF/XML"),
+        "json" => fail misused("$path: pass --from jsonld if this is JSON-LD"),
+        _ => fail misused("$path: cannot tell the format from the file name; pass --from FORMAT, such as --from turtle"),
+    }
+}
+
+pub fn check_inputs(files: Vec<str>) fails { semantic.Failed } {
+    if files.is_empty() {
+        fail misused("expected at least one FILE; use '-' for standard input, or list the files in ${semantic.project.NAME}")
+    }
+    let stdin = files.filter { file => file == "-" }
+    if stdin.len() > 1 { fail misused("standard input can only be read once") }
+}
+
+pub fn load(path: str, from: Option<semantic.format.Format>, base: Option<str>) -> semantic.load.Document
+needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    let format = input_format(path, from)?
+    let text = read_text(path)?
+    let document_base = if !format.has_base() { "" } else if base is .Some(iri) { iri.clone() } else { file_base(path)? }
+    semantic.load.parse(text, format, document_base) catch {
+        error => fail failed(error.describe(source_name(path))),
+    }
+}
+
+pub struct Combined {
+    pub document: semantic.load.Document,
+    /// Prefixes that the files define differently.
+    pub conflicts: Vec<str>,
+}
+
+/// Loads one file as it is, or merges several with separate blank nodes.
+pub fn load_all(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>) -> Combined
+needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    check_inputs(files)?
+    if files.len() == 1 { return Combined { document: load(files[0], from, base)?, conflicts: [] } }
+    let merger = semantic.merge.Merger.new()
+    let prefixes: Map<str, str> = Map.new()
+    let conflicts: Vec<str> = []
+    for file in files {
+        let document = load(file, from, base)?
+        for name in semantic.load.merge_prefixes(mut prefixes, document.prefixes) {
+            if !conflicts.contains(name) { conflicts.push(name.clone()) }
+        }
+        merger.append(document.dataset)
+    }
+    let document = semantic.load.Document {
+        dataset: semantic.merge.Merger.finish(move merger), prefixes: move prefixes, base: base.clone() ?? "",
+    }
+    Combined { document: move document, conflicts: move conflicts }
+}
