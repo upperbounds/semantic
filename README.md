@@ -56,7 +56,7 @@ Both archives also contain `semantic-serve`, the [SPARQL endpoint](docs/server.m
 You need a [Blood toolchain](https://github.com/anomalyco/blood) and Clang 16 or newer. The package is tested with Blood 0.0.25. Blood is pre-alpha, so other versions may need source changes.
 
 ```sh
-blood build semantic.main -o semantic
+blood build semantic_cli.main -o semantic
 ./semantic --help
 ```
 

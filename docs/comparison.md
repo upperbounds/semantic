@@ -102,8 +102,8 @@ Sources: [Oxigraph](https://github.com/oxigraph/oxigraph), Jena's [input and out
 Download [Oxigraph](https://github.com/oxigraph/oxigraph/releases), and [Apache Jena and Fuseki](https://jena.apache.org/download/). Jena 6 needs Java 21 or later. Then build both executables and run each mode on an otherwise idle machine:
 
 ```sh
-blood build semantic.main -o semantic
-blood build semantic_server.main -o semantic-serve
+blood build semantic_cli.main -o semantic
+blood build semantic_serve.main -o semantic-serve
 python3 tests/compare_tools.py commands --oxigraph PATH --java PATH/bin/java \
   --jena apache-jena-6.4.0 --fuseki apache-jena-fuseki-6.4.0
 ```

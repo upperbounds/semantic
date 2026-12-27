@@ -1,4 +1,4 @@
-namespace semantic
+namespace semantic_cli
 
 /// Output formats of `semantic query`.
 @derive(cli.Value, Copy, Eq)

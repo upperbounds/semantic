@@ -50,6 +50,8 @@ They reject relative or malformed IRIs, blank node labels, and language tags. `L
 
 ## Modules
 
+The library is the package in `pkg/semantic`. Paths below start there.
+
 Everything under `semantic.internal` can change without notice, so do not call it from another project. Blood has no visibility level for this, so the compiler does not stop you.
 
 Turtle, TriG, N3, N-Quads, N-Triples, RDF/XML, and SPARQL report syntax errors as `semantic.syntax.ParseError`, with a line and column.
@@ -71,8 +73,6 @@ Turtle, TriG, N3, N-Quads, N-Triples, RDF/XML, and SPARQL report syntax errors a
 | `inspect.blood` | Dataset summaries |
 | `shacl.blood` | SHACL validation and RDF reports |
 | `sparql/` | SPARQL parsing, evaluation, updates, and result formats |
-| `main.blood` | Command-line interface |
-| `internal/` | Code shared between modules, such as the tokenizer |
-| `server/` | The `semantic-serve` package. It is separate so that the library does not depend on networking |
+| `internal/` | Code shared between modules and with the programs in `apps/`, such as the tokenizer |
 
 Use `blood map --docs` for public signatures, or `blood show --docs SYMBOL` for one definition.

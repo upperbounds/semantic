@@ -1,4 +1,4 @@
-namespace semantic_server.accept
+namespace semantic_serve.accept
 
 // The quality of one `type/subtype;q=...` range, in thousandths.
 priv fn quality(range: str) -> u64 {
