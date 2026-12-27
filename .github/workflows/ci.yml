@@ -23,13 +23,13 @@ jobs:
           - name: Linux
             runner: ubuntu-24.04
             platform: linux-x86_64
-            blood_sha256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+            blood_sha256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
           - name: macOS
             runner: macos-15
             platform: macos-arm64
-            blood_sha256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+            blood_sha256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
     env:
-      BLOOD_VERSION: '0.0.23'
+      BLOOD_VERSION: '0.0.25'
       BLOOD_ARCHIVE_SHA256: ${{ matrix.blood_sha256 }}
       BLOOD_CPU: generic
       PLATFORM: ${{ matrix.platform }}
