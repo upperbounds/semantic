@@ -54,14 +54,14 @@ Everything under `semantic.internal` can change without notice, so do not call i
 
 Turtle, TriG, N3, N-Quads, N-Triples, RDF/XML, and SPARQL report syntax errors as `semantic.syntax.ParseError`, with a line and column.
 
-| File | Purpose |
+| File or folder | Purpose |
 | --- | --- |
 | `load.blood`, `format.blood`, `syntax.blood` | Reading any supported format, with its prefixes, base, and errors |
 | `store.blood` | A read-only dataset, indexed for repeated queries |
-| `rdf.blood`, `rdf_terms.blood`, `rdf_language.blood` | RDF triple and dataset types, and checked constructors |
+| `rdf/` | RDF triple and dataset types, and checked constructors |
 | `iri.blood` | Absolute-IRI checks and reference resolution |
 | `ntriples.blood`, `nquads.blood` | Line-oriented parsing and serialization |
-| `turtle.blood`, `turtle_write.blood`, `trig.blood` | Turtle and TriG parsing and readable output |
+| `turtle/`, `trig.blood` | Turtle and TriG parsing and readable output |
 | `jsonld.blood` | JSON-LD expansion and expanded output |
 | `rdfxml.blood` | RDF/XML parsing |
 | `n3.blood`, `reasoner.blood` | N3 documents, forward inference, and explanations |
@@ -69,7 +69,7 @@ Turtle, TriG, N3, N-Quads, N-Triples, RDF/XML, and SPARQL report syntax errors a
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
 | `inspect.blood` | Dataset summaries |
 | `shacl.blood` | SHACL validation and RDF reports |
-| `sparql*.blood` | SPARQL parsing, evaluation, updates, and result formats |
+| `sparql/` | SPARQL parsing, evaluation, updates, and result formats |
 | `main.blood` | Command-line interface |
 | `internal/` | Code shared between modules, such as the tokenizer |
 | `server/` | The `semantic-serve` package. It is separate so that the library does not depend on networking |
