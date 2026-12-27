@@ -1,4 +1,4 @@
-namespace semantic
+namespace semantic_cli
 
 priv struct Outcome {
     status: u8,

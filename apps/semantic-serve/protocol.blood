@@ -1,4 +1,4 @@
-namespace semantic_server.protocol
+namespace semantic_serve.protocol
 
 /// The parts of an HTTP request that the SPARQL 1.1 Protocol uses.
 pub struct Request {
@@ -71,7 +71,7 @@ priv const DESCRIPTION: str = "@prefix sd: <http://www.w3.org/ns/sparql-service-
 "
 
 priv fn choose(request: Request, offers: Vec<str>) -> u64 fails { Reply } {
-    let .Some(index) = semantic_server.accept.choose(request.accept, offers) else {
+    let .Some(index) = semantic_serve.accept.choose(request.accept, offers) else {
         fail problem(406, "available formats: ${std.text.join(offers, ", ")}")
     }
     index
@@ -105,7 +105,7 @@ priv fn encode(request: Request, query: semantic.sparql.Query, answer: semantic.
         .Graph(triples) => {
             let offers: Vec<str> = ["text/turtle", "application/n-triples", "application/ld+json"]
             // Some clients accept only RDF/XML but read Turtle when the reply is labeled as such.
-            let index = semantic_server.accept.choose(request.accept, offers) ?? 0
+            let index = semantic_serve.accept.choose(request.accept, offers) ?? 0
             let body = match index {
                 1 => semantic.ntriples.serialize(triples),
                 2 => semantic.jsonld.serialize(semantic.rdf.Dataset { default_graph: triples.clone(), named_graphs: Map.new() }),

@@ -1,0 +1,16 @@
+namespace semantic
+
+/// Ends a command with a message on standard error.
+pub struct Failed {
+    pub message: str,
+    pub status: u8,
+}
+
+/// Loads files into one document. A prefix that the files define differently is left out,
+/// because either meaning could silently match nothing.
+pub fn load_files(files: Vec<str>, from: Option<semantic.format.Format>, base: Option<str>) -> semantic.load.Document
+needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let semantic.internal.files.Combined { document, conflicts } = semantic.internal.files.load_all(files, from, base)?
+    for name in conflicts { let _ = document.prefixes.remove(name) }
+    move document
+}

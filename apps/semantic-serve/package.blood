@@ -1,10 +1,10 @@
 Package {
-    name: "semantic_server"
+    name: "semantic-serve"
     version: "0.6.0"
-    entry: "semantic_server.main"
+    entry: "semantic_serve.main"
     ffi: Ffi {}
     deps: [
-        Dep { name: "semantic", source: .Path { path: ".." } }
+        Dep { name: "semantic", source: .Path { path: "../../pkg/semantic" } }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

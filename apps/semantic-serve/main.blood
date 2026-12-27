@@ -1,4 +1,4 @@
-namespace semantic_server
+namespace semantic_serve
 
 /// Answer SPARQL queries over HTTP from RDF files held in memory.
 @derive(cli.Command)
@@ -130,7 +130,7 @@ needs { std.sys.Clock, std.sys.Random } {
         let request = try {
             let parameters = req.query()
             let body = req.body_bytes()
-            semantic_server.protocol.Request {
+            semantic_serve.protocol.Request {
                 post: req.method() == .Post,
                 parameters: http.text(parameters, 0, parameters.len)?, body: http.text(body, 0, body.len)?,
                 content_type: req.header("content-type") ?? "", accept: req.header("accept") ?? "",
@@ -139,7 +139,7 @@ needs { std.sys.Clock, std.sys.Random } {
             std.Malformed { .. } => return .Reply(http.Response.text(400, "the request is not valid UTF-8\n")),
         }
         let store = std.sync.Shared.with_mutex(shared, { mut current => current.store.share() })
-        let reply = std.sync.Shared.with(store, { opened => semantic_server.protocol.respond(opened, limits, request) })
+        let reply = std.sync.Shared.with(store, { opened => semantic_serve.protocol.respond(opened, limits, request) })
         std.sync.Shared.release(move store)
         let response = http.Response.text(reply.status, reply.body)
             .with_content_type(reply.content_type)

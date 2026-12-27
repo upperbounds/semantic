@@ -1,4 +1,4 @@
-namespace semantic_server.protocol
+namespace semantic_serve.protocol
 
 priv const DATA: str = "@prefix ex: <urn:ex:> . ex:a ex:name \"Ann\" . ex:b ex:name \"Bob\" . ex:g { ex:a ex:p ex:b }"
 
@@ -92,8 +92,8 @@ test "an exhausted limit answers 503" {
 
 test "the most specific Accept range decides" {
     let offers: Vec<str> = ["text/csv", "text/turtle"]
-    assert semantic_server.accept.choose("text/csv;q=0, */*", offers) == .Some(1)
-    assert semantic_server.accept.choose("text/*", offers) == .Some(0)
-    assert semantic_server.accept.choose("TEXT/TURTLE ; Q=0.3", offers) == .Some(1)
-    assert semantic_server.accept.choose("text/csv;q=nonsense", offers) == .None
+    assert semantic_serve.accept.choose("text/csv;q=0, */*", offers) == .Some(1)
+    assert semantic_serve.accept.choose("text/*", offers) == .Some(0)
+    assert semantic_serve.accept.choose("TEXT/TURTLE ; Q=0.3", offers) == .Some(1)
+    assert semantic_serve.accept.choose("text/csv;q=nonsense", offers) == .None
 }

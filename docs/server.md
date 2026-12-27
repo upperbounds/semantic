@@ -3,7 +3,7 @@
 `semantic-serve` is a separate program that answers queries over HTTP:
 
 ```sh
-blood build semantic_server.main -o semantic-serve
+blood build semantic_serve.main -o semantic-serve
 ./semantic-serve examples/people.ttl
 curl --data-urlencode 'query=SELECT ?name { ?person foaf:name ?name }' http://127.0.0.1:3030/sparql
 ```

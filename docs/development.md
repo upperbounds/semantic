@@ -12,7 +12,7 @@ GitHub Actions checks, tests, and builds with Blood 0.0.25 on Linux x86-64 and A
 
 ## Releases
 
-1. In a pull request, set the new version in `package.blood`, `server/package.blood`, `main.blood`, `server/main.blood`, and the Linux and macOS download commands in `README.md`.
+1. In a pull request, set the new version in the three `package.blood` files, `apps/semantic/main.blood`, `apps/semantic-serve/main.blood`, and the Linux and macOS download commands in `README.md`.
 2. After it merges and CI passes, tag that commit on `main` and push the tag:
 
    ```sh
@@ -28,7 +28,15 @@ The macOS executables have only an ad hoc signature and are not notarized. Gatek
 
 ## Packages
 
-The repository is a workspace with two packages. The root package is the library and the `semantic` command, and `server/` is `semantic-serve`. Keep networking dependencies out of the root package: every project that uses the library would have to approve their access.
+The repository is a workspace with three packages:
+
+| Folder | Package | Contents |
+| --- | --- | --- |
+| `pkg/semantic/` | `semantic` | The library |
+| `apps/semantic/` | `semantic-cli` | The `semantic` command |
+| `apps/semantic-serve/` | `semantic-serve` | The SPARQL endpoint |
+
+Keep networking dependencies out of the library: every project that uses the library would have to approve their access.
 
 ## Tests
 
@@ -41,7 +49,7 @@ blood lint
 Check the HTTP server over real connections:
 
 ```sh
-blood build semantic_server.main -o semantic-serve
+blood build semantic_serve.main -o semantic-serve
 python3 tests/server_protocol.py --binary ./semantic-serve
 ```
 
@@ -69,7 +77,7 @@ Each runner fetches its pinned suite unless `--suite PATH` supplies a checkout a
 CI and release builds use `--lto full`. Without it, adding code anywhere can change which functions the compiler inlines, and so the speed of code that did not change. Use it for both builds when comparing speed. The results below came from builds without it.
 
 ```sh
-blood build semantic.main --lto full -o semantic
+blood build semantic_cli.main --lto full -o semantic
 python3 tests/sparql_benchmark.py
 python3 tests/sparql_benchmark.py --sizes 1000 4000 10000 --repeats 5 --json > benchmark.json
 ```
@@ -88,7 +96,7 @@ Measurements include starting the CLI, parsing the inputs, any inference and que
 The report also gives the size in bytes of the `semantic` executable being measured. Add `--server-binary` to include `semantic-serve`, which is not run:
 
 ```sh
-blood build semantic_server.main -o semantic-serve
+blood build semantic_serve.main -o semantic-serve
 python3 tests/sparql_benchmark.py --server-binary ./semantic-serve
 ```
 

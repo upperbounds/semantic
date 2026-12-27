@@ -35,10 +35,11 @@ jobs:
               failed=1
             fi
           }
-          expect package.blood "version: \"$version\""
-          expect server/package.blood "version: \"$version\""
-          expect main.blood "(\"semantic\", \"$version\")"
-          expect server/main.blood "(\"semantic-serve\", \"$version\")"
+          for package in pkg/semantic apps/semantic apps/semantic-serve; do
+            expect "$package/package.blood" "version: \"$version\""
+          done
+          expect apps/semantic/main.blood "(\"semantic\", \"$version\")"
+          expect apps/semantic-serve/main.blood "(\"semantic-serve\", \"$version\")"
           for platform in linux-x86_64 macos-arm64; do
             expect README.md "/download/v$version/semantic-$version-$platform.tar.gz"
             expect README.md "tar -xzf semantic-$version-$platform.tar.gz"
