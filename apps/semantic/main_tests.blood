@@ -57,6 +57,11 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
             <urn:ex:Book> a rdfs:Class .
             """)?
         std.sys.write_text("names.rq", "SELECT ?name { ?s ex:name ?name }")?
+        std.sys.write_text("flows.ttl", """
+            @prefix ex: <urn:ex:> .
+            ex:f a ex:F ; ex:a ex:x ; ex:b ex:y ; ex:on true ; ex:at "10:30" ; <urn:ex:k=v> ex:z .
+            ex:g a ex:F ; ex:a ex:y ; ex:b ex:x ; ex:on false ; ex:at "11:30" ; <urn:ex:k=v> ex:w .
+            """)?
         std.sys.write_text("mixed.ttl", "<urn:p> a <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> . <urn:a> a <urn:T> .")?
         std.sys.write_text("relative.rq", "SELECT * { <a> ?p ?o }")?
         std.sys.Stdio.Capture.feed_text(stdin)
@@ -448,6 +453,14 @@ test "draw can infer, and use the project's files and prefixes" {
     assert painted.status == 0 && painted.out.contains(":::c3\n")
 }
 
+test "draw reads conditions for arrows with terms and literals" {
+    for condition in ["ex:on=true", "ex:on=\"true\"", "ex:at=\"10:30\"", "<urn:ex:k=v>=ex:z", "<urn:ex:k=v>=<urn:ex:z>"] {
+        let found = semantic_command(["draw", "flows.ttl", "--to", "mermaid", "--edge", "ex:F", "--edge-from", "ex:a", "--edge-to", "ex:b", "--where", condition.clone()], "", false)?
+        assert found.status == 0 && found.err.is_empty()
+        assert found.out == "flowchart LR\n    n0[\"ex:x\"]\n    n1[\"ex:y\"]\n    n0 -->|\"ex:f\"| n1\n"
+    }
+}
+
 test "draw explains what it cannot do" {
     let cases: Vec<(Vec<str>, u8, str)> = [
         (["people.ttl", "--limit", "0"], 1, "1 resource to draw, but the limit is 0; try --view schema"),
@@ -457,7 +470,8 @@ test "draw explains what it cannot do" {
         (["people.ttl", "--edge", "ex:F"], 2, "--edge needs --edge-from and --edge-to"),
         (["people.ttl", "--edge-to", "ex:F"], 2, "--edge-from, --edge-to, and --edge-label need --edge"),
         (["people.ttl", "--edge", "ex:F", "--edge-from", "ex:name", "--edge-to", "ex:name"], 0, "warning: --edge ex:F is not used in the data\n"),
-        (["people.ttl", "--view", "schema", "--compact"], 2, "--compact needs --view data"),
+        (["flows.ttl", "--edge", "ex:F", "--edge-from", "ex:a", "--edge-to", "ex:b", "--where", "ex:on"], 2, "--where ex:on: expected PREDICATE=VALUE"),
+        (["flows.ttl", "--edge", "ex:F", "--edge-from", "ex:a", "--edge-to", "ex:b", "--where", "ex:on=maybe"], 1, "warning: --where ex:on=maybe is not used in the data\nnothing to draw\n"),
         (["people.ttl", "--all"], 2, "--all needs --view schema"),
         (["mixed.ttl", "--view", "schema"], 0, "not drawn: rdf:Property; add --all to include them\n"),
         (["mixed.ttl", "--view", "schema", "--all"], 0, ""),

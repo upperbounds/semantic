@@ -34,15 +34,26 @@ A drawing is hard to read beyond about 50 boxes, so `draw` refuses to draw more 
 | --- | --- |
 | `--around TERM` | One resource and those linked to it, in either direction. Add `--depth N` to follow more links |
 | `--class TERM` | Only resources of this class |
+| `--where TERM=VALUE` | Of the resources with this predicate, only those with this value |
 | `--only TERM` | Only this predicate. Classes and labels are still shown |
 | `--hide TERM` | Everything except this predicate |
 
-A term is a name with a prefix from the data, such as `ex:alice`, or a full IRI. The prefixes `rdf`, `rdfs`, `owl`, and `xsd` always work. Repeat `--class`, `--only`, or `--hide` to name several, and combine options to narrow further:
+A term is a name with a prefix from the data, such as `ex:alice`, or a full IRI. The prefixes `rdf`, `rdfs`, `owl`, and `xsd` always work. Repeat `--class`, `--where`, `--only`, or `--hide` to name several, and combine options to narrow further:
 
 ```sh
 ./semantic draw model.ttl --only rdfs:subClassOf > classes.svg
 ./semantic draw people.ttl --around ex:alice --depth 2 --hide foaf:age > alice.svg
 ```
+
+### Choosing by value
+
+Data often describes several times or versions at once. `--where` draws one of them:
+
+```sh
+./semantic draw plan.ttl --where ex:phase=ex:Current > current.svg
+```
+
+This leaves out the resources whose `ex:phase` is something else, and the links to them. Resources without an `ex:phase` stay. The value is a term, or the text of a literal, such as `ex:active=true`. Put a literal that contains a colon in double quotes: `'ex:start="10:30"'`. Repeat the option with the same predicate to allow several values. Conditions on different predicates each apply to the resources that have that predicate.
 
 ### Resources that stand for links
 
@@ -53,7 +64,7 @@ Some resources describe a link rather than a thing: a flow from one system to an
   --edge ex:DataFlow --edge-from ex:fromSystem --edge-to ex:toSystem --edge-label ex:carries > flows.svg
 ```
 
-`--edge` names the class, and `--edge-from` and `--edge-to` the predicates that lead to the two ends. The arrow shows the values of `--edge-label`; without that, or without a value, it shows the resource's own label or name. Its other facts are not shown. A resource that lacks an end stays a box. `--only` and `--hide` do not affect these arrows.
+`--edge` names the class, and `--edge-from` and `--edge-to` the predicates that lead to the two ends. The arrow shows the values of `--edge-label`; without that, or without a value, it shows the resource's own label or name. Its other facts are not shown. A resource that lacks an end stays a box. If some lead to resources outside the drawing, the box at the other end says how many. To choose among them, use `--where`. `--only` and `--hide` do not affect these arrows. To draw nothing but these arrows between plain boxes, add `--only` with one of their own predicates, such as `--only ex:carries`.
 
 ### Any other choice
 
@@ -67,7 +78,14 @@ With `--rdfs`, the drawing includes [inferred facts](inference.md).
 
 ## Compact boxes
 
-`--compact` removes what a box says twice: the name below a label, and the class, which its color shows. A legend explains the colors. A class stays in the box if the color alone cannot tell it, for example because another class has the same color. To remove the other text too, choose the links to show with `--only`.
+`--compact` leaves out what most readers do not need:
+
+- The name below a label, and the class, which the color shows. A legend explains the colors. A class stays in the box if the color alone cannot tell it, for example because another class has the same color.
+- Language tags such as `@en`, if the drawing has only one language.
+- Prefixes of common RDFS and SKOS terms: `skos:altLabel` becomes `alternative label`.
+- In the schema view, the number of labels, comments, and notes. Name one with `--only` to keep it.
+
+To remove the other text too, choose the links to show with `--only`.
 
 ## Colors
 
