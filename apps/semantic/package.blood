@@ -1,6 +1,6 @@
 Package {
     name: "semantic-cli"
-    version: "0.7.0-dev"
+    version: "0.7.0"
     entry: "semantic_cli.main"
     deps: [
         Dep { name: "semantic", source: .Path { path: "../../pkg/semantic" } }
