@@ -1,7 +1,7 @@
 namespace semantic_cli
 
 priv struct DrawOptions {
-    view: View,
+    view: Option<View>,
     to: DrawingFormat,
     around: Option<str>,
     depth: Option<u64>,
@@ -15,8 +15,59 @@ priv struct DrawOptions {
     conditions: Vec<str>,
     compact: bool,
     all: bool,
-    limit: u64,
+    limit: Option<u64>,
     quiet: bool,
+}
+
+// A name for a drawing in the project file. A file needs an extension, or --from.
+priv fn drawing_name(files: Vec<str>, from: Option<semantic.format.Format>) -> Option<str> fails { semantic.Failed } {
+    if from.is_some() { return .None }
+    for file in files {
+        if file == "-" || file.contains(".") || file.contains("/") { continue }
+        if files.len() > 1 { fail misused("$file: a drawing is drawn on its own; for a file, pass --from FORMAT, such as --from turtle") }
+        return .Some(file.clone())
+    }
+    .None
+}
+
+priv fn list_drawings(files: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    if !files.is_empty() { fail misused("--list shows the drawings in ${semantic.project.NAME}, and takes no files") }
+    let .Some(project) = project_for([])? else { fail misused("there is no ${semantic.project.NAME} here or in a folder above") }
+    let out = ""
+    for name in project.drawings.keys_view() { out.push("$name\n") }
+    if out.is_empty() { std.sys.Stdio.eprintln("${project.path} describes no drawings") }
+    write_text(out)?
+}
+
+priv fn bracketed(iris: Vec<str>) -> Vec<str> { iris.map { iri => "<$iri>" } }
+
+priv fn saved_or(option: Option<str>, saved: Option<str>) -> Option<str> {
+    if option.is_none() && saved is .Some(iri) { .Some("<$iri>") } else { option.clone() }
+}
+
+// Fills in what the command line leaves open. Saved terms are written as options, so that they get
+// the same checks.
+priv fn use_drawing(mut options: DrawOptions, saved: semantic.project.Drawing) {
+    // A saved :all belongs to the saved view.
+    options.all = options.all || (saved.all && options.view.is_none())
+    if options.view.is_none() && saved.view is .Some(view) { options.view = .Some(if view == "schema" { .Schema } else { .Data }) }
+    options.compact = options.compact || saved.compact
+    if options.limit.is_none() { options.limit = saved.limit }
+    if options.depth.is_none() { options.depth = saved.depth }
+    options.around = saved_or(options.around, saved.around)
+    options.edge = saved_or(options.edge, saved.edge)
+    options.edge_from = saved_or(options.edge_from, saved.edge_from)
+    options.edge_to = saved_or(options.edge_to, saved.edge_to)
+    options.edge_label = saved_or(options.edge_label, saved.edge_label)
+    if options.classes.is_empty() { options.classes = bracketed(saved.classes) }
+    if options.only.is_empty() { options.only = bracketed(saved.only) }
+    if options.hide.is_empty() { options.hide = bracketed(saved.hide) }
+    if options.conditions.is_empty() {
+        for condition in saved.conditions {
+            let value = if condition.literal { "\"${condition.value}\"" } else { "<${condition.value}>" }
+            options.conditions.push("<${condition.predicate}>=$value")
+        }
+    }
 }
 
 // The IRI that an option names: `ex:name`, `<IRI>`, or a full IRI.
@@ -143,12 +194,41 @@ needs { std.sys.Stdio } fails { semantic.Failed } {
     }
 }
 
-priv fn draw(files: Vec<str>, options: DrawOptions, from: Option<semantic.format.Format>, base: Option<str>, move rdfs: bool, schema: Option<str>)
+priv fn select(options: DrawOptions, data: semantic.internal.files.Combined, prefixes: Map<str, str>, colors: Map<str, u64>) -> semantic.drawing.Selection
+needs { std.sys.Stdio } fails { semantic.Failed } {
+    let selection = semantic.drawing.Selection {
+        depth: options.depth ?? 1, limit: options.limit ?? 50, compact: options.compact, all: options.all, colors: colors.clone(),
+        edges: edges(options, data, prefixes)?,
+        classes: terms("--class", options.classes, data, prefixes)?,
+        only: terms("--only", options.only, data, prefixes)?,
+        hide: terms("--hide", options.hide, data, prefixes)?,
+    }
+    for text in options.conditions { selection.conditions.push(condition(text, data, prefixes)?) }
+    if options.around is .Some(text) { selection.around = .Some(.Iri(term("--around", text, data, prefixes)?)) }
+    check_selection(options, selection, data.document.dataset)?
+    move selection
+}
+
+priv fn draw(files: Vec<str>, move options: DrawOptions, from: Option<semantic.format.Format>, base: Option<str>, move rdfs: bool, schema: Option<str>)
 needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
-    if options.all && options.view is .Data { fail misused("--all needs --view schema") }
+    let name = drawing_name(files, from)?
+    let inputs: Vec<str> = if name.is_some() { [] } else { files.clone() }
+    let project = project_for(inputs)?
+    if name is .Some(wanted) {
+        let .Some(found) = project else {
+            fail misused("$wanted: there is no ${semantic.project.NAME} with drawings here; for a file, pass --from FORMAT, such as --from turtle")
+        }
+        let .Some(saved) = found.drawings.lookup(wanted) else {
+            let names = found.drawings.keys_view()
+            let known = if names.is_empty() { "it describes none" } else { "it has ${std.text.join(names.to_vec(), ", ")}" }
+            fail misused("$wanted: ${found.path} has no drawing with this name; $known")
+        }
+        use_drawing(mut options, saved)
+    }
+    let view = options.view ?? .Data
+    if options.all && view is .Data { fail misused("--all needs --view schema") }
     if options.depth.is_some() && options.around.is_none() { fail misused("--depth needs --around, the resource to start from") }
-    let project = project_for(files)?
-    let paths = files.clone()
+    let paths = move inputs
     if project is .Some(found) {
         paths = found.data.clone()
         rdfs = rdfs || found.rdfs
@@ -161,29 +241,26 @@ needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
     prefixes = semantic.drawing.with_common_prefixes(prefixes)
 
     let dataset = data.document.dataset
-    let selection = semantic.drawing.Selection {
-        depth: options.depth ?? 1, limit: options.limit, compact: options.compact, all: options.all,
-        edges: edges(options, data, prefixes)?,
-        classes: terms("--class", options.classes, data, prefixes)?,
-        only: terms("--only", options.only, data, prefixes)?,
-        hide: terms("--hide", options.hide, data, prefixes)?,
+    let colors = if project is .Some(found) { found.colors.clone() } else { Map.new() }
+    let selection = select(options, data, prefixes, colors) catch {
+        semantic.Failed { message, status } => {
+            // An option in the message may be a saved one, which nobody typed.
+            let from_drawing = if name is .Some(wanted) { "drawing $wanted: " } else { "" }
+            fail semantic.Failed { message: "$from_drawing$message", status }
+        },
     }
-    for text in options.conditions { selection.conditions.push(condition(text, data, prefixes)?) }
-    if options.around is .Some(text) { selection.around = .Some(.Iri(term("--around", text, data, prefixes)?)) }
-    if project is .Some(found) { selection.colors = found.colors.clone() }
-    check_selection(options, selection, dataset)?
     let drawing = try {
-        match options.view {
+        match view {
             .Data => semantic.drawing.data(dataset, prefixes, selection)?,
             .Schema => semantic.drawing.schema(dataset, prefixes, selection)?,
         }
     } catch {
         semantic.drawing.TooLarge { count } => {
-            let (size, other) = match options.view {
+            let (size, other) = match view {
                 .Data => (counted(count, "resource"), "--view schema for an overview, "),
                 .Schema => (if count == 1 { "1 class" } else { "$count classes" }, ""),
             }
-            fail failed("$size to draw, but the limit is ${options.limit}; try ${other}--around, --class, --where, --only, or --hide to draw less, or a higher --limit")
+            fail failed("$size to draw, but the limit is ${selection.limit}; try ${other}--around, --class, --where, --only, or --hide to draw less, or a higher --limit")
         },
     }
     if drawing.items.is_empty() {

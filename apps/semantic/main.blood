@@ -139,8 +139,8 @@ pub enum Args {
     },
     /// Draw a graph as boxes and arrows
     Draw {
-        /// Draw the resources, or their classes and how those are linked
-        @cli.Command(default: "data", value_name: "VIEW") view: View,
+        /// Draw the resources, or their classes and how those are linked [default: data]
+        @cli.Command(value_name: "VIEW") view: Option<View>,
         /// Output format: svg, or text for Mermaid or Graphviz
         @cli.Command(default: "svg", value_name: "FORMAT") to: DrawingFormat,
         /// Draw only what is linked to this resource, such as ex:alice or a full IRI
@@ -167,8 +167,10 @@ pub enum Args {
         compact: bool,
         /// Include the classes of RDF, RDFS, and OWL, and resources without a class, in the schema view
         all: bool,
-        /// Most resources or classes to draw
-        @cli.Command(default: "50", value_name: "N") limit: u64,
+        /// Most resources or classes to draw [default: 50]
+        @cli.Command(value_name: "N") limit: Option<u64>,
+        /// List the drawings that the project file describes
+        list: bool,
         /// Apply RDFS inference before drawing
         rdfs: bool,
         /// Local RDF schema to merge with the data in RDFS mode
@@ -179,7 +181,7 @@ pub enum Args {
         @cli.Command(value_name: "IRI") base: Option<str>,
         /// Do not print warnings
         @cli.Command(short: "q") quiet: bool,
-        /// Data files, drawn together
+        /// Data files, drawn together, or the name of a drawing in the project file
         @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
     },
     /// Test whether two datasets are equal, ignoring blank node labels
@@ -696,13 +698,17 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { seman
             if rdfs || schema.is_some() { fail misused("validate --rdfs and --schema require --shapes FILE") }
             validate(files, from, base, check_terms && !quiet)?
         },
-        .Draw { view, to, around, depth, class, only, hide, r#where, edge, edge_from, edge_to, edge_label, compact, all, limit, rdfs, schema, from, base, quiet, files } => {
+        .Draw { view, to, around, depth, class, only, hide, r#where, edge, edge_from, edge_to, edge_label, compact, all, limit, list, rdfs, schema, from, base, quiet, files } => {
+            if list {
+                list_drawings(files)?
+                return 0
+            }
             let options = DrawOptions {
                 view, to, around: around.clone(), depth, classes: class.clone(), only: only.clone(), hide: hide.clone(),
                 edge: edge.clone(), edge_from: edge_from.clone(), edge_to: edge_to.clone(), edge_label: edge_label.clone(),
                 conditions: r#where.clone(), compact, all, limit, quiet,
             }
-            draw(files, options, from, base, rdfs, schema)?
+            draw(files, move options, from, base, rdfs, schema)?
             0
         },
         .Compare { from, left, right } => compare(left, right, from)?,

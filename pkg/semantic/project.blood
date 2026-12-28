@@ -18,6 +18,27 @@ pub struct Project {
     prefixes: Map<str, str>,
     /// Colors for classes in drawings, as indexes into `semantic.drawing.COLOR_NAMES`.
     colors: Map<str, u64>,
+    /// The drawings it describes, by name.
+    drawings: Map<str, Drawing>,
+}
+
+/// The saved options of `semantic draw`. Terms are full IRIs.
+pub struct Drawing {
+    /// `data` or `schema`.
+    pub view: Option<str> = .None,
+    pub around: Option<str> = .None,
+    pub depth: Option<u64> = .None,
+    pub classes: Vec<str> = [],
+    pub only: Vec<str> = [],
+    pub hide: Vec<str> = [],
+    pub conditions: Vec<semantic.drawing.Condition> = [],
+    pub edge: Option<str> = .None,
+    pub edge_from: Option<str> = .None,
+    pub edge_to: Option<str> = .None,
+    pub edge_label: Option<str> = .None,
+    pub compact: bool = false,
+    pub all: bool = false,
+    pub limit: Option<u64> = .None,
 }
 
 pub struct Error { pub message: str }
@@ -30,6 +51,7 @@ priv struct Settings {
     rdfs: bool,
     prefixes: Map<str, str>,
     colors: Map<str, u64>,
+    drawings: Map<str, Drawing>,
 }
 
 priv fn flag(name: str, value: semantic.rdf.Object) -> bool fails { Error } {
@@ -53,25 +75,123 @@ priv fn color(value: semantic.rdf.Object) -> u64 fails { Error } {
     fail Error { message: ":color must be one of ${std.text.join(names, ", ")}, in quotes" }
 }
 
+priv const DRAWING_SETTINGS: Vec<str> = [
+    "name", "view", "around", "depth", "class", "only", "hide", "where",
+    "edge", "edge-from", "edge-to", "edge-label", "compact", "all", "limit",
+]
+
+priv fn text(name: str, value: semantic.rdf.Object) -> str fails { Error } {
+    if value is .Value(literal) { return literal.lexical.clone() }
+    fail Error { message: ":$name needs text in quotes" }
+}
+
+priv fn iri(name: str, value: semantic.rdf.Object) -> str fails { Error } {
+    if value is .Resource(.Iri(known)) { return known.clone() }
+    fail Error { message: ":$name needs a name such as ex:Person, without quotes" }
+}
+
+priv fn number(name: str, value: semantic.rdf.Object) -> u64 fails { Error } {
+    std.num.parse_u64(text(name, value) catch { _ => "" }) catch { _ => fail Error { message: ":$name needs a whole number" } }
+}
+
+// Reads the predicates and values of a `:where`.
+priv fn read_conditions(triples: Vec<semantic.rdf.Triple>, value: semantic.rdf.Object) -> Vec<semantic.drawing.Condition> fails { Error } {
+    let conditions: Vec<semantic.drawing.Condition> = []
+    if value is .Resource(node) {
+        for triple in triples {
+            if triple.subject != node { continue }
+            let predicate = triple.predicate.clone()
+            conditions.push(match triple.object {
+                .Value(literal) => semantic.drawing.Condition { predicate, value: literal.lexical.clone(), literal: true },
+                .Resource(.Iri(known)) => semantic.drawing.Condition { predicate, value: known.clone(), literal: false },
+                .Resource(.Blank(_)) => fail Error { message: ":where cannot use a blank node as a value" },
+            })
+        }
+    }
+    if conditions.is_empty() { fail Error { message: ":where needs a predicate and a value in brackets, such as [ ex:status ex:Active ]" } }
+    move conditions
+}
+
+priv fn read_drawing(triples: Vec<semantic.rdf.Triple>, node: semantic.rdf.Node) -> (str, Drawing) fails { Error } {
+    let drawing = Drawing {}
+    let title = ""
+    let seen: Set<str> = Set.new()
+    for triple in triples {
+        if triple.subject != node { continue }
+        let name = if triple.predicate.starts_with(SETTINGS) {
+            triple.predicate[SETTINGS.len()..triple.predicate.len()].clone()
+        } else {
+            "<${triple.predicate}>"
+        }
+        let value = triple.object
+        match name {
+            "name" => { title = text(name, value)? },
+            "view" => {
+                let view = text(name, value)?
+                if view != "data" && view != "schema" { fail Error { message: ":view must be \"data\" or \"schema\"" } }
+                drawing.view = .Some(move view)
+            },
+            "around" => { drawing.around = .Some(iri(name, value)?) },
+            "depth" => { drawing.depth = .Some(number(name, value)?) },
+            "class" => drawing.classes.push(iri(name, value)?),
+            "only" => drawing.only.push(iri(name, value)?),
+            "hide" => drawing.hide.push(iri(name, value)?),
+            "where" => { for condition in read_conditions(triples, value)? { drawing.conditions.push(condition.clone()) } },
+            "edge" => { drawing.edge = .Some(iri(name, value)?) },
+            "edge-from" => { drawing.edge_from = .Some(iri(name, value)?) },
+            "edge-to" => { drawing.edge_to = .Some(iri(name, value)?) },
+            "edge-label" => { drawing.edge_label = .Some(iri(name, value)?) },
+            "compact" => { drawing.compact = flag(name, value)? },
+            "all" => { drawing.all = flag(name, value)? },
+            "limit" => { drawing.limit = .Some(number(name, value)?) },
+            _ => {
+                let shown = if name.starts_with("<") { name.clone() } else { ":$name" }
+                let hint = if semantic.sparql.similar_name(name, DRAWING_SETTINGS) is .Some(near) { "did you mean :$near?" } else {
+                    "use the names of the draw options, such as :class"
+                }
+                fail Error { message: "$shown is not a setting for a :drawing; $hint" }
+            },
+        }
+        let several = name == "class" || name == "only" || name == "hide" || name == "where"
+        if !seen.insert(name.clone()) && !several { fail Error { message: ":$name is set more than once in a :drawing" } }
+    }
+    // Without a dot or a slash, a name on the command line cannot be a file with a known format.
+    if title.is_empty() { fail Error { message: "a :drawing needs a :name in quotes" } }
+    if title.contains(".") || title.contains("/") || title.starts_with("-") {
+        fail Error { message: ":name \"$title\" cannot contain a dot or a slash, or start with a hyphen" }
+    }
+    (move title, move drawing)
+}
+
 priv fn read_settings(text: str) -> Settings fails { Error, semantic.syntax.ParseError } {
     // The settings need no declaration. `semantic:` still works when `:` has another meaning.
     let supplied: Map<str, str> = Map.new()
     supplied.insert("", SETTINGS.clone())
     supplied.insert("semantic", SETTINGS.clone())
     let document = semantic.turtle.parse_with_prefixes(text, "", supplied)?
-    let settings = Settings { data: [], shapes: [], check_terms: false, rdfs: false, prefixes: Map.new(), colors: Map.new() }
+    let settings = Settings { data: [], shapes: [], check_terms: false, rdfs: false, prefixes: Map.new(), colors: Map.new(), drawings: Map.new() }
     let names = document.prefixes.keys_view()
     let iris = document.prefixes.values_view()
     for i in 0..names.len() {
         if iris[i] != SETTINGS { settings.prefixes.insert(names[i].clone(), iris[i].clone()) }
     }
-    let known: Vec<str> = ["data", "shapes", "check-terms", "rdfs", "color"]
+    let known: Vec<str> = ["data", "shapes", "check-terms", "rdfs", "color", "drawing"]
     let seen: Set<str> = Set.new()
-    for triple in document.dataset.default_graph {
+    let triples = document.dataset.default_graph
+    // Statements inside a drawing are not settings of the project.
+    let inside: Set<semantic.rdf.Node> = Set.new()
+    for triple in triples {
+        if triple.predicate == "${SETTINGS}drawing" && triple.object is .Resource(node) { let _ = inside.insert(node.clone()) }
+    }
+    for triple in triples {
+        if triple.predicate == "${SETTINGS}where" && inside.contains(triple.subject) && triple.object is .Resource(node) { let _ = inside.insert(node.clone()) }
+    }
+    for triple in triples {
+        if inside.contains(triple.subject) { continue }
         let name = if triple.predicate.starts_with(SETTINGS) {
             triple.predicate[SETTINGS.len()..triple.predicate.len()].clone()
         } else {
-            fail Error { message: "<${triple.predicate}> is not a project setting; use :data, :shapes, :check-terms, :rdfs, or :color" }
+            fail Error { message: "<${triple.predicate}> is not a project setting; use :data, :shapes, :check-terms, :rdfs, :color, or :drawing" }
         }
         match name {
             "data" => settings.data.push(pattern(name, triple.object)?),
@@ -84,10 +204,16 @@ priv fn read_settings(text: str) -> Settings fails { Error, semantic.syntax.Pars
                 if settings.colors.contains(class) { fail Error { message: "<$class> has more than one :color" } }
                 settings.colors.insert(class.clone(), color(triple.object)?)
             },
+            "drawing" => {
+                let .Resource(node) = triple.object else { fail Error { message: ":drawing needs its settings in brackets, such as [ :name \"people\" ]" } }
+                let (title, drawing) = read_drawing(triples, node)?
+                if settings.drawings.contains(title) { fail Error { message: "two drawings have the :name \"$title\"" } }
+                settings.drawings.insert(move title, move drawing)
+            },
             "rdfs" => { settings.rdfs = flag(name, triple.object)? },
             _ => {
                 let hint = if semantic.sparql.similar_name(name, known) is .Some(near) { "; did you mean :$near?" } else {
-                    "; use :data, :shapes, :check-terms, :rdfs, or :color"
+                    "; use :data, :shapes, :check-terms, :rdfs, :color, or :drawing"
                 }
                 fail Error { message: ":$name is not a project setting$hint" }
             },
@@ -206,7 +332,7 @@ priv fn open(folder: str, path: str) -> Project needs { std.sys.Fs } fails { Err
             data: matching(folder, settings.data, "data", path)?,
             shapes: matching(folder, settings.shapes, "shapes", path)?,
             path: path.clone(), check_terms: settings.check_terms, rdfs: settings.rdfs, prefixes: settings.prefixes.clone(),
-            colors: settings.colors.clone(),
+            colors: settings.colors.clone(), drawings: settings.drawings.clone(),
         }
     } catch {
         Error { message } => fail Error { message: "$path: $message" },
