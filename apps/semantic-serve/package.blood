@@ -1,6 +1,6 @@
 Package {
     name: "semantic-serve"
-    version: "0.7.0-dev"
+    version: "0.7.0"
     entry: "semantic_serve.main"
     ffi: Ffi {}
     deps: [
