@@ -38,7 +38,7 @@ A drawing is hard to read beyond about 50 boxes, so `draw` refuses to draw more 
 | `--only TERM` | Only this predicate. Classes and labels are still shown |
 | `--hide TERM` | Everything except this predicate |
 
-A term is a name with a prefix from the data, such as `ex:alice`, or a full IRI. The prefixes `rdf`, `rdfs`, `owl`, and `xsd` always work. Repeat `--class`, `--where`, `--only`, or `--hide` to name several, and combine options to narrow further:
+A term is a name with a prefix from the data, such as `ex:alice`, or a full IRI. The prefixes `rdf`, `rdfs`, `owl`, and `xsd` always work. Repeat `--class`, `--where`, `--only`, or `--hide` to name several, and combine options to narrow further. A name that appears nowhere in the data is an error, so that a typing mistake cannot draw the wrong thing:
 
 ```sh
 ./semantic draw model.ttl --only rdfs:subClassOf > classes.svg
@@ -53,9 +53,9 @@ Data often describes several times or versions at once. `--where` draws one of t
 ./semantic draw plan.ttl --where ex:phase=ex:Current > current.svg
 ```
 
-This leaves out the resources whose `ex:phase` is something else, and the links to them. Resources without an `ex:phase` stay, because it may not apply to them. If you name a class with `--class` or `--edge`, and some of its members have an `ex:phase`, the members without one are left out too.
+This leaves out the resources whose `ex:phase` is something else, and the links to them. Resources without an `ex:phase` stay, because it may not apply to them. If you name a class with `--class` or `--edge`, and some of its members have an `ex:phase`, the members without one are left out too. A resource that you give as the value always stays, so `--where ex:partOf=ex:sales` draws the parts of Sales with arrows to Sales.
 
-The value is a term, or the text of a literal, such as `ex:active=true`. Put a literal that contains a colon in double quotes: `'ex:start="10:30"'`. Repeat the option with the same predicate to allow several values. Conditions on different predicates must all be met, each where it applies. A predicate or a term that the data does not contain is an error, so that a typing mistake cannot draw the wrong thing.
+The value is a term, or the text of a literal, such as `ex:active=true`. Put a literal that contains a colon in double quotes: `'ex:start="10:30"'`. Repeat the option with the same predicate to allow several values. Conditions on different predicates must all be met, each where it applies.
 
 ### Resources that stand for links
 

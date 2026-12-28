@@ -146,6 +146,24 @@ test "a condition does not change the classes or names of what stays" {
     assert overview(text, Selection { classes: ["urn:ex:T"], conditions: buying.clone() })?.items[0].lines[0] == "2 resources"
 }
 
+test "a resource that others are chosen by stays" {
+    let text = """
+        @prefix ex: <urn:ex:> .
+        ex:sales a ex:Team ; ex:in ex:firm . ex:firm a ex:Team . ex:other a ex:Team ; ex:in ex:firm .
+        ex:retail a ex:Team ; ex:in ex:sales . ex:online a ex:Team ; ex:in ex:sales .
+        ex:shop a ex:Place . ex:till a ex:Thing ; ex:at ex:shop .
+        """
+    let parts: Vec<Condition> = [needs_value("in", "urn:ex:sales", false)]
+    // Whether or not Sales meets the condition itself, or only one predicate is drawn.
+    let sales = draw(text, Selection { classes: ["urn:ex:Team"], conditions: parts.clone() })?
+    assert arrow_texts(sales) == "ex:retail>ex:sales ex:in; ex:online>ex:sales ex:in" && sales.items.len() == 3
+    assert draw(text, Selection { classes: ["urn:ex:Team"], conditions: parts.clone(), only: ["urn:ex:in"] })?.arrows.len() == 2
+    let firm = draw(text, Selection { classes: ["urn:ex:Team"], conditions: [needs_value("in", "urn:ex:firm", false)] })?
+    assert arrow_texts(firm) == "ex:sales>ex:firm ex:in; ex:other>ex:firm ex:in"
+    // If its own class is not drawn, it is text.
+    assert draw(text, Selection { classes: ["urn:ex:Thing"], conditions: [needs_value("at", "urn:ex:shop", false)] })?.items[0].lines == ["a ex:Thing", "ex:at ex:shop"]
+}
+
 test "a box counts the arrows that lead out of the drawing" {
     let near = draw(FLOWS, Selection { edges: .Some(flows()), classes: ["urn:ex:System"], around: .Some(.Iri("urn:ex:b")), depth: 0 })?
     assert near.items[0].lines == ["a ex:System", "ex:uses ex:f1", "ex:Flow: 2 not shown"]

@@ -469,7 +469,7 @@ test "draw explains what it cannot do" {
         (["people.ttl", "--class", "zed"], 2, "--class zed: expected a full IRI"),
         (["people.ttl", "--edge", "ex:F"], 2, "--edge needs --edge-from and --edge-to"),
         (["people.ttl", "--edge-to", "ex:F"], 2, "--edge-from, --edge-to, and --edge-label need --edge"),
-        (["people.ttl", "--edge", "ex:F", "--edge-from", "ex:name", "--edge-to", "ex:name"], 0, "warning: --edge ex:F is not used in the data\n"),
+        (["people.ttl", "--edge", "ex:F", "--edge-from", "ex:name", "--edge-to", "ex:name"], 1, "--edge ex:F: this name is not in the data\n"),
         (["flows.ttl", "--edge", "ex:F", "--edge-from", "ex:a", "--edge-to", "ex:b", "--where", "ex:on"], 2, "--where ex:on: expected PREDICATE=VALUE"),
         (["flows.ttl", "--edge", "ex:F", "--edge-from", "ex:a", "--edge-to", "ex:b", "--where", "ex:on=maybe"], 1, "warning: --where ex:on=maybe: nothing in the data has this value\nnothing to draw\n"),
         (["people.ttl", "--where", "ex:nam=Ann"], 1, "--where ex:nam=Ann: nothing in the data has this predicate\n"),
@@ -481,7 +481,14 @@ test "draw explains what it cannot do" {
         (["mixed.ttl", "--view", "schema", "--all"], 0, ""),
         (["people.ttl", "--depth", "2"], 2, "--depth needs --around"),
         (["people.ttl", "other.ttl", "--hide", "ex:name"], 2, "--hide ex:name: the data files define 'ex' differently"),
-        (["people.ttl", "--hide", "ex:nam"], 0, "warning: --hide ex:nam is not used in the data\n"),
+        (["people.ttl", "--hide", "ex:nam"], 1, "--hide ex:nam: this name is not in the data\n"),
+        (["people.ttl", "-q", "--only", "ex:nam"], 1, "--only ex:nam: this name is not in the data\n"),
+        (["mixed.ttl", "--class", "urn:T", "--class", "<urn:U>"], 1, "--class <urn:U>: this name is not in the data\n"),
+        (["mixed.ttl", "--class", "<urn:T>", "--class", "<urn:a>"], 0, "warning: --class <urn:a> is in the data, but no resource has it\n"),
+        (["mixed.ttl", "--hide", "<urn:p>"], 0, "warning: --hide <urn:p> is in the data, but no resource has it\n"),
+        (["flows.ttl", "--edge", "ex:F", "--edge-from", "ex:aa", "--edge-to", "ex:b"], 1, "--edge-from ex:aa: this name is not in the data\n"),
+        (["flows.ttl", "--edge", "ex:F", "--edge-from", "ex:a", "--edge-to", "ex:bb"], 1, "--edge-to ex:bb: this name is not in the data\n"),
+        (["flows.ttl", "--edge", "ex:F", "--edge-from", "ex:a", "--edge-to", "ex:b", "--edge-label", "ex:cc"], 1, "--edge-label ex:cc: this name is not in the data\n"),
     ]
     for (args, status, message) in cases {
         let line: Vec<str> = ["draw"]

@@ -80,6 +80,7 @@ pub struct Selection {
     pub edges: Option<Edges> = .None,
     /// Only resources with these values. Those with the same predicate are alternatives.
     /// Resources without the predicate stay, unless `classes` or `edges` names a class that uses it.
+    /// A resource that is the value of a condition always stays.
     pub conditions: Vec<Condition> = [],
     /// Leave out names and classes that the title or the color already tells, languages if there
     /// is only one, and labels and notes in a schema.
@@ -255,6 +256,8 @@ priv fn read_excluded(dataset: semantic.rdf.Dataset, selection: Selection) -> Se
             }
         }
     }
+    // What the others are chosen by belongs in the drawing, such as the parent of all its parts.
+    for condition in conditions { if !condition.literal { let _ = excluded.remove(.Iri(condition.value.clone())) } }
     while true {
         let used: Set<semantic.rdf.Node> = Set.new()
         let orphans: Set<semantic.rdf.Node> = Set.new()
