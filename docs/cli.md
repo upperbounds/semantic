@@ -35,7 +35,7 @@ Leaving a file out of a command can give an incomplete answer without an error. 
    :check-terms true .
 ```
 
-`inspect`, `query`, `update`, and `validate` use it when you name no data files:
+`draw`, `inspect`, `query`, `update`, and `validate` use it when you name no data files:
 
 ```sh
 ./semantic validate
@@ -48,7 +48,7 @@ Leaving a file out of a command can give an incomplete answer without an error. 
 | `:data` | The data files, including any ontology |
 | `:shapes` | The SHACL shapes for `validate` |
 | `:check-terms` | `true` to always use [`--check-terms`](validation.md#undefined-classes-and-properties) in `query` and `validate` |
-| `:rdfs` | `true` to always use `--rdfs`, except when `validate` has no shapes. `update` never infers |
+| `:rdfs` | `true` to always use `--rdfs` in `draw`, `query`, and `validate`, except when `validate` has no shapes. `update` never infers |
 
 - **Finding it:** commands look in the current folder, then in each folder above it, and use the first one they find. File names in it are relative to its own folder.
 - **Patterns:** `*` stands for any text in a name, `?` for one character, and `**` for any number of folders. Hidden files are skipped, and so is the project file itself. A name or pattern that matches no files is an error.

@@ -24,9 +24,24 @@ pub enum ValidationFormat {
     Turtle,
 }
 
+/// Output formats of `semantic draw`.
+@derive(cli.Value, Copy, Eq)
+pub enum DrawingFormat {
+    Svg,
+    Mermaid,
+    Dot,
+}
+
+/// What `semantic draw` shows.
+@derive(cli.Value, Copy, Eq)
+pub enum View {
+    Data,
+    Schema,
+}
+
 /// Explore, convert, and query RDF and Notation3 files.
 @derive(cli.Command)
-@cli.Command(name: "semantic", after_help: "The input format comes from the file extension: .ttl, .trig, .jsonld, .n3, .nq, .nt, .rdf, or .owl.\nUse --from for other names, and '-' to read standard input.\n\nWithout data files, inspect, query, update, and validate use the project file, semantic.ttl,\nfrom the current folder or the closest folder above it.\n\nExit status: 0 on success, 1 when a file or query fails, 2 for incorrect usage.\n'compare' exits 0 for equal, 1 for different, and 2 on any error.")
+@cli.Command(name: "semantic", after_help: "The input format comes from the file extension: .ttl, .trig, .jsonld, .n3, .nq, .nt, .rdf, or .owl.\nUse --from for other names, and '-' to read standard input.\n\nWithout data files, draw, inspect, query, update, and validate use the project file, semantic.ttl,\nfrom the current folder or the closest folder above it.\n\nExit status: 0 on success, 1 when a file or query fails, 2 for incorrect usage.\n'compare' exits 0 for equal, 1 for different, and 2 on any error.")
 pub enum Args {
     /// Summarize what a dataset contains
     Inspect {
@@ -120,6 +135,37 @@ pub enum Args {
         /// Do not print warnings
         @cli.Command(short: "q") quiet: bool,
         /// Input files
+        @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
+    },
+    /// Draw a graph as boxes and arrows
+    Draw {
+        /// Draw the resources, or their classes and how those are linked
+        @cli.Command(default: "data", value_name: "VIEW") view: View,
+        /// Output format: svg, or text for Mermaid or Graphviz
+        @cli.Command(default: "svg", value_name: "FORMAT") to: DrawingFormat,
+        /// Draw only what is linked to this resource, such as ex:alice or a full IRI
+        @cli.Command(value_name: "TERM") around: Option<str>,
+        /// How many links to follow from the --around resource [default: 1]
+        @cli.Command(value_name: "N") depth: Option<u64>,
+        /// Draw only resources of this class; repeat it for more
+        @cli.Command(value_name: "TERM") class: Vec<str>,
+        /// Draw only this predicate; repeat it for more
+        @cli.Command(value_name: "TERM") only: Vec<str>,
+        /// Leave out this predicate; repeat it for more
+        @cli.Command(value_name: "TERM") hide: Vec<str>,
+        /// Most resources or classes to draw
+        @cli.Command(default: "50", value_name: "N") limit: u64,
+        /// Apply RDFS inference before drawing
+        rdfs: bool,
+        /// Local RDF schema to merge with the data in RDFS mode
+        @cli.Command(value_name: "FILE") schema: Option<str>,
+        /// Input format, instead of using the file extensions
+        @cli.Command(value_name: "FORMAT") from: Option<semantic.format.Format>,
+        /// Base IRI for relative IRIs
+        @cli.Command(value_name: "IRI") base: Option<str>,
+        /// Do not print warnings
+        @cli.Command(short: "q") quiet: bool,
+        /// Data files, drawn together
         @cli.Command(positional: true, value_name: "FILE") files: Vec<str>,
     },
     /// Test whether two datasets are equal, ignoring blank node labels
@@ -635,6 +681,11 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { seman
             if graph.is_some() { fail misused("validate --graph requires --shapes FILE") }
             if rdfs || schema.is_some() { fail misused("validate --rdfs and --schema require --shapes FILE") }
             validate(files, from, base, check_terms && !quiet)?
+        },
+        .Draw { view, to, around, depth, class, only, hide, limit, rdfs, schema, from, base, quiet, files } => {
+            let options = DrawOptions { view, to, around: around.clone(), depth, classes: class.clone(), only: only.clone(), hide: hide.clone(), limit, quiet }
+            draw(files, options, from, base, rdfs, schema)?
+            0
         },
         .Compare { from, left, right } => compare(left, right, from)?,
         .Infer { explain, rdfs, schema, from, base, file } => {

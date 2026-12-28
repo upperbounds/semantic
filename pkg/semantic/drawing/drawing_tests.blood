@@ -1,0 +1,115 @@
+namespace semantic.drawing
+
+priv const PEOPLE: str = """
+    @prefix ex: <urn:ex:> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    ex:ann a ex:Person ; rdfs:label "Anna"@de, "Ann"@en ; ex:age 34 ; ex:knows ex:bob, [ ex:age 5 ] ; ex:likes ex:bob ; ex:worksFor ex:acme .
+    ex:bob a ex:Person, ex:Boss ; ex:age 28 .
+    ex:acme a ex:Company .
+    """
+
+priv fn draw(text: str, selection: Selection) -> Drawing fails { semantic.load.Error, TooLarge } {
+    let document = semantic.load.parse(text, .Trig, "")?
+    data(document.dataset, document.prefixes, selection)?
+}
+
+priv fn overview(text: str, selection: Selection) -> Drawing fails { semantic.load.Error, TooLarge } {
+    let document = semantic.load.parse(text, .Trig, "")?
+    schema(document.dataset, document.prefixes, selection)?
+}
+
+priv fn titles(drawing: Drawing) -> str { std.text.join(drawing.items.map { item => item.title.clone() }, " ") }
+
+test "literals and classes are text in a box, and links between two boxes share an arrow" {
+    let drawing = draw(PEOPLE, Selection {})?
+    assert titles(drawing) == "Ann ex:bob [ ] ex:acme"
+    assert drawing.items[0].lines == ["ex:ann", "a ex:Person", "ex:age 34", "rdfs:label Anna @de"]
+    assert drawing.items[2].anonymous && !drawing.items[0].anonymous
+    assert drawing.arrows.len() == 3
+    assert drawing.arrows[0].from == 0 && drawing.arrows[0].to == 1
+    assert drawing.arrows[0].label == "ex:knows, ex:likes"
+}
+
+test "color follows the most common class, whatever order the classes have" {
+    let drawing = draw("@prefix ex: <urn:ex:> . ex:a a ex:T . ex:b a ex:U, ex:T . ex:c a ex:T, ex:U . ex:d a ex:V ; ex:p ex:e .", Selection {})?
+    assert drawing.items.map({ item => item.color }) == [.Some(0), .Some(0), .Some(0), .Some(1), .None]
+}
+
+test "a drawing starts from one resource and follows links both ways" {
+    let start: Option<semantic.rdf.Node> = .Some(.Iri("urn:ex:acme"))
+    assert titles(draw(PEOPLE, Selection { around: start.clone(), depth: 0 })?) == "ex:acme"
+    let near = draw(PEOPLE, Selection { around: start.clone() })?
+    assert titles(near) == "Ann ex:acme"
+    // Links that leave the drawing stay visible as text.
+    assert near.items[0].lines.contains("ex:knows ex:bob, [ ]")
+    assert titles(draw(PEOPLE, Selection { around: start.clone(), depth: 2 })?) == "Ann ex:bob [ ] ex:acme"
+    assert draw(PEOPLE, Selection { around: .Some(.Iri("urn:ex:nobody")) })?.items.is_empty()
+}
+
+test "classes and predicates select what to draw" {
+    assert titles(draw(PEOPLE, Selection { classes: ["urn:ex:Boss", "urn:ex:Company"] })?) == "ex:bob ex:acme"
+    let work = draw(PEOPLE, Selection { only: ["urn:ex:worksFor"] })?
+    assert titles(work) == "Ann ex:acme"
+    assert work.items[0].lines == ["ex:ann", "a ex:Person", "rdfs:label Anna @de"]
+    let hidden = draw(PEOPLE, Selection { hide: ["urn:ex:knows", "urn:ex:age", TYPE, LABEL] })?
+    assert titles(hidden) == "ex:ann ex:bob ex:acme"
+    assert hidden.items[0].lines.is_empty() && hidden.items[0].color.is_none()
+}
+
+test "a selection over the limit is refused with its size" {
+    let refused = try {
+        let _ = draw(PEOPLE, Selection { limit: 3 })?
+        0
+    } catch { TooLarge { count } => count, _ => ? }
+    assert refused == 4
+    assert draw(PEOPLE, Selection { limit: 4 })?.items.len() == 4
+}
+
+test "long text and long lists say that they are cut" {
+    let drawing = draw("<urn:a> <urn:p> 1, 2, 3, 4, 5 ; <urn:q> \"0123456789012345678901234567890123456789é\", \"a\\nb\" .", Selection {})?
+    assert drawing.items[0].lines == [
+        "<urn:p> 1, 2, 3, … 2 more", "<urn:q> 0123456789012345678901234567890123456789…, a b",
+    ]
+    let text = "<urn:a> <urn:p0> 0"
+    for i in 1..12 { text.push(" ; <urn:p$i> $i") }
+    text.push(" .")
+    let lines = draw(text, Selection {})?.items[0].lines
+    assert lines.len() == 10 && lines[9] == "… 3 more properties"
+}
+
+test "a named graph frames what only it describes" {
+    let drawing = draw("@prefix ex: <urn:ex:> . ex:a ex:p 1 . ex:g { ex:a ex:p 1 . ex:b ex:p ex:a . ex:c ex:p 1 } ex:h { ex:c ex:p 1 }", Selection {})?
+    assert drawing.frames == ["ex:g"]
+    assert drawing.items.map({ item => item.frame }) == [.None, .Some(0), .None]
+}
+
+test "the schema counts resources, properties, and links by class" {
+    let drawing = overview(PEOPLE, Selection {})?
+    assert titles(drawing) == "ex:Person ex:Boss no class ex:Company"
+    assert drawing.items[0].lines == ["2 resources", "rdfs:label (2)", "ex:age (2)"]
+    assert drawing.items[1].lines == ["1 resource", "ex:age (1)"]
+    assert drawing.arrows[0].label == "ex:knows (1), ex:likes (1)"
+    assert drawing.arrows[0].from == 0 && drawing.arrows[0].to == 0
+    let company = overview(PEOPLE, Selection { classes: ["urn:ex:Person"], only: ["urn:ex:worksFor"] })?
+    assert company.arrows.is_empty()
+    assert company.items[0].lines.contains("ex:worksFor to ex:Company (1)")
+}
+
+test "Mermaid and DOT text escape labels" {
+    let text = "@prefix ex: <urn:ex:> . ex:g { ex:a a ex:T ; ex:p \"\"\"<b>\"#1\\\\|`&\"\"\", [] . }"
+    let drawing = draw(text, Selection {})?
+    assert mermaid(drawing) == """
+        flowchart LR
+            n1(["[ ]"])
+            subgraph g0["ex:g"]
+                n0["ex:a<br/>a ex:T<br/>ex:p #60;b#62;#quot;#35;1#92;#124;#96;#38;"]:::c0
+            end
+            n0 -->|"ex:p"| n1
+            classDef c0 fill:#ddf4ff,stroke:#0969da,color:#1f2328
+
+        """
+    let graphviz = dot(drawing)
+    assert graphviz.contains("        n0 [label=\"ex:a\\na ex:T\\nex:p <b>\\\"#1\\\\|`&\", fillcolor=\"#ddf4ff\", color=\"#0969da\"]\n")
+    assert graphviz.contains("    subgraph cluster_g0 {\n        label=\"ex:g\"\n")
+    assert graphviz.contains("    n0 -> n1 [label=\"ex:p\"]\n")
+}

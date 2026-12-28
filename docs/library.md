@@ -71,6 +71,7 @@ Turtle, TriG, N3, N-Quads, N-Triples, RDF/XML, and SPARQL report syntax errors a
 | `rdfs.blood` | RDFS materialization |
 | `merge.blood`, `compare.blood` | Dataset merging and blank-node-aware comparison |
 | `inspect.blood` | Dataset summaries |
+| `drawing/` | Choosing what to draw, and Mermaid and Graphviz text |
 | `shacl.blood` | SHACL validation and RDF reports |
 | `sparql/` | SPARQL parsing, evaluation, updates, and result formats |
 | `internal/` | Code shared between modules and with the programs in `apps/`, such as the tokenizer |

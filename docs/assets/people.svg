@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="429.84" height="214.7" viewBox="0 0 429.84 214.7" role="img">
+<rect x="0" y="0" width="429.84" height="214.7" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<path d="M 267.12 76.88 L 256.36 73.65 L 257.82 83.19 Z" fill="#57606a"/>
+<rect x="176.93" y="75.59" width="74" height="18.85" rx="3" fill="#ffffff" fill-opacity="0.9"/>
+<path d="M 256.28 151.65 L 246.93 145.41 L 245.54 154.96 Z" fill="#57606a"/>
+<rect x="171.52" y="135.28" width="74" height="18.85" rx="3" fill="#ffffff" fill-opacity="0.9"/>
+<rect x="20.75" y="73.05" width="140" height="84.8" rx="0" fill="#ddf4ff"/>
+<rect x="267.12" y="20.75" width="125.6" height="84.8" rx="0" fill="#ddf4ff"/>
+<rect x="250.75" y="141.55" width="158.34" height="52.4" rx="26.2" fill="#f6f8fa"/>
+<path d="M 160.75 93.14 L 173.93 91.13" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 253.93 78.9 L 257.58 78.34" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 160.75 137.76 L 168.52 138.89" fill="none" stroke="#57606a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 20.75 73.05 L 160.75 73.05" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 160.75 73.05 L 160.75 157.85" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 160.75 157.85 L 20.75 157.85" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 20.75 157.85 L 20.75 73.05" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 267.12 20.75 L 392.72 20.75" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 392.72 20.75 L 392.72 105.55" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 392.72 105.55 L 267.12 105.55" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 267.12 105.55 L 267.12 20.75" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 276.95 141.55 L 382.89 141.55" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 382.89 193.95 L 276.95 193.95" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 382.89 141.55 A 26.2 26.2 0 0 1 409.09 167.75" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 409.09 167.75 A 26.2 26.2 0 0 1 382.89 193.95" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 276.95 193.95 A 26.2 26.2 0 0 1 250.75 167.75" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 250.75 167.75 A 26.2 26.2 0 0 1 276.95 141.55" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="90.75" y="91.15" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">ex:alice</text>
+<text x="90.75" y="107.35" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">a foaf:Person</text>
+<text x="90.75" y="123.55" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">foaf:name Alice</text>
+<text x="90.75" y="139.75" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">foaf:age 34</text>
+<text x="329.92" y="38.85" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">ex:bob</text>
+<text x="329.92" y="55.05" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">a foaf:Person</text>
+<text x="329.92" y="71.25" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">foaf:name Bob</text>
+<text x="329.92" y="87.45" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">foaf:age 28</text>
+<text x="329.92" y="159.65" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">[ ]</text>
+<text x="329.92" y="175.85" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" font-weight="400" fill="#1f2328">foaf:name Carol</text>
+<text x="213.93" y="85.01" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="11" font-weight="400" fill="#1f2328">foaf:knows</text>
+<text x="208.52" y="144.7" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="11" font-weight="400" fill="#1f2328">foaf:knows</text>
+</svg>
