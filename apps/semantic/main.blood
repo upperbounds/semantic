@@ -161,6 +161,8 @@ pub enum Args {
         @cli.Command(value_name: "TERM") edge_to: Option<str>,
         /// The predicate with the text for an --edge arrow, instead of its name
         @cli.Command(value_name: "TERM") edge_label: Option<str>,
+        /// Draw only the --edge arrows with this value, such as ex:status=ex:Active; repeat it for more
+        @cli.Command(value_name: "TERM=VALUE") edge_where: Vec<str>,
         /// Leave out names and classes that the title or the color tells, and explain the colors
         compact: bool,
         /// Include the classes of RDF, RDFS, and OWL, and resources without a class, in the schema view
@@ -694,10 +696,11 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { seman
             if rdfs || schema.is_some() { fail misused("validate --rdfs and --schema require --shapes FILE") }
             validate(files, from, base, check_terms && !quiet)?
         },
-        .Draw { view, to, around, depth, class, only, hide, edge, edge_from, edge_to, edge_label, compact, all, limit, rdfs, schema, from, base, quiet, files } => {
+        .Draw { view, to, around, depth, class, only, hide, edge, edge_from, edge_to, edge_label, edge_where, compact, all, limit, rdfs, schema, from, base, quiet, files } => {
             let options = DrawOptions {
                 view, to, around: around.clone(), depth, classes: class.clone(), only: only.clone(), hide: hide.clone(),
-                edge: edge.clone(), edge_from: edge_from.clone(), edge_to: edge_to.clone(), edge_label: edge_label.clone(), compact, all, limit, quiet,
+                edge: edge.clone(), edge_from: edge_from.clone(), edge_to: edge_to.clone(), edge_label: edge_label.clone(),
+                edge_where: edge_where.clone(), compact, all, limit, quiet,
             }
             draw(files, options, from, base, rdfs, schema)?
             0

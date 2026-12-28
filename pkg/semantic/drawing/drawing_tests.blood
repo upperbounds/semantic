@@ -93,6 +93,29 @@ test "resources that stand for links are drawn as arrows" {
     assert arrow_texts(classes) == "ex:System>ex:System ex:Flow (4)"
 }
 
+test "conditions choose among the resources drawn as arrows" {
+    let orders = Condition { predicate: "urn:ex:carries", value: "urn:ex:orders", literal: false }
+    let prices = Condition { predicate: "urn:ex:carries", value: "prices", literal: true }
+    let to_a = Condition { predicate: "urn:ex:to", value: "urn:ex:a", literal: false }
+    let to_c = Condition { predicate: "urn:ex:to", value: "urn:ex:c", literal: false }
+    let daily = Condition { predicate: "urn:ex:daily", value: "true", literal: true }
+    let cases: Vec<(Vec<Condition>, str)> = [
+        ([orders.clone()], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices"),
+        // The same predicate offers a choice, and another one is needed as well.
+        ([to_a.clone(), to_c.clone()], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices; ex:c>ex:a Backup"),
+        ([to_a.clone()], "ex:c>ex:a Backup"),
+        ([orders.clone(), daily.clone()], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices"),
+        ([prices.clone(), Condition { predicate: "urn:ex:daily", value: "false", literal: true }], ""),
+    ]
+    for (conditions, expected) in cases {
+        let drawing = draw(FLOWS, Selection { edges: .Some(Edges { conditions: conditions.clone(), ..flows() }) })?
+        assert arrow_texts(drawing) == expected
+        // The others are gone, even the one that lacks an end.
+        assert titles(drawing).starts_with("ex:a ex:b ex:c")
+        assert !titles(drawing).contains("ex:f")
+    }
+}
+
 test "a compact drawing moves classes to a legend" {
     let drawing = draw(PEOPLE, Selection { compact: true })?
     assert drawing.items[0].lines == ["ex:age 34", "rdfs:label Anna @de"]

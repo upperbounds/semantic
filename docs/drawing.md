@@ -53,7 +53,16 @@ Some resources describe a link rather than a thing: a flow from one system to an
   --edge ex:DataFlow --edge-from ex:fromSystem --edge-to ex:toSystem --edge-label ex:carries > flows.svg
 ```
 
-`--edge` names the class, and `--edge-from` and `--edge-to` the predicates that lead to the two ends. The arrow shows the values of `--edge-label`; without that, or without a value, it shows the resource's own label or name. Its other facts are not shown. A resource that lacks an end stays a box. `--only` and `--hide` do not affect these arrows.
+`--edge` names the class, and `--edge-from` and `--edge-to` the predicates that lead to the two ends. The arrow shows the values of `--edge-label`; without that, or without a value, it shows the resource's own label or name. Its other facts are not shown. A resource that lacks an end stays a box. `--only` and `--hide` do not affect these arrows. To draw nothing but these arrows between plain boxes, add `--only` with one of their own predicates, such as `--only ex:carries`.
+
+To draw only some of them, add conditions with `--edge-where`:
+
+```sh
+./semantic draw systems.ttl --edge ex:DataFlow --edge-from ex:fromSystem --edge-to ex:toSystem \
+  --edge-where ex:phase=ex:Current > current.svg
+```
+
+The value is a term, or the text of a literal, such as `ex:active=true`. Put literals that contain a colon in double quotes: `'ex:start="10:30"'`. Repeat the option with the same predicate to allow several values, or with other predicates to require them all. Resources that do not match are not drawn.
 
 ### Any other choice
 

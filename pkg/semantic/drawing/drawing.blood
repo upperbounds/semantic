@@ -45,6 +45,25 @@ pub struct Edges {
     pub to: str,
     /// The predicate with the text for the arrow. Without it, the arrow shows the resource's name.
     pub label: Option<str> = .None,
+    /// What a resource must have to be drawn. Those with the same predicate are alternatives.
+    pub conditions: Vec<Condition> = [],
+}
+
+/// A predicate and one of its values.
+pub struct Condition {
+    pub predicate: str,
+    /// An IRI, or the text of a literal with any datatype or language.
+    pub value: str,
+    pub literal: bool,
+}
+
+pub fn Condition.matches(condition: Condition, triple: semantic.rdf.Triple) -> bool {
+    if triple.predicate != condition.predicate { return false }
+    match triple.object {
+        .Value(literal) => condition.literal && literal.lexical == condition.value,
+        .Resource(.Iri(iri)) => !condition.literal && iri == condition.value,
+        .Resource(.Blank(_)) => false,
+    }
 }
 
 /// The part of a dataset to draw. Terms are full IRIs.
@@ -126,6 +145,24 @@ priv struct Edge {
     to: Vec<semantic.rdf.Node>,
     texts: Vec<semantic.rdf.Object>,
     labels: Vec<semantic.rdf.Literal>,
+    // Which conditions it meets.
+    met: Vec<bool>,
+}
+
+priv fn Edge.new(wanted: Edges) -> Edge {
+    Edge { from: [], to: [], texts: [], labels: [], met: Vec.filled(wanted.conditions.len(), false) }
+}
+
+// Whether it meets each condition, or another with the same predicate.
+priv fn Edge.chosen(edge: Edge, wanted: Edges) -> bool {
+    for condition in wanted.conditions {
+        let met = false
+        for i in 0..edge.met.len() {
+            if edge.met[i] && wanted.conditions[i].predicate == condition.predicate { met = true }
+        }
+        if !met { return false }
+    }
+    true
 }
 
 /// `prefixes` and the usual names for the RDF vocabularies that it leaves undeclared.
@@ -179,7 +216,8 @@ priv fn add_triple(mut graph: Graph, triple: semantic.rdf.Triple, home: u64, sel
     }
 }
 
-// The resources to draw as arrows, which need both ends.
+// The resources to draw as arrows, which need both ends. Those that fail a condition have no ends,
+// so that they are not drawn at all.
 priv fn read_edges(dataset: semantic.rdf.Dataset, wanted: Edges) -> Map<semantic.rdf.Node, Edge> {
     let edges: Map<semantic.rdf.Node, Edge> = Map.new()
     let graphs = dataset.named_graphs.values_view()
@@ -189,13 +227,14 @@ priv fn read_edges(dataset: semantic.rdf.Dataset, wanted: Edges) -> Map<semantic
             for triple in triples {
                 if pass == 0 {
                     if triple.predicate == TYPE && triple.object == .Resource(.Iri(wanted.class.clone())) {
-                        let _ = edges.ensure(triple.subject.clone(), Edge { from: [], to: [], texts: [], labels: [] })
+                        let _ = edges.ensure(triple.subject.clone(), Edge.new(wanted))
                     }
                     continue
                 }
                 if !edges.contains(triple.subject) { continue }
-                let index = edges.ensure(triple.subject.clone(), Edge { from: [], to: [], texts: [], labels: [] })
+                let index = edges.ensure(triple.subject.clone(), Edge.new(wanted))
                 let known = edges.values_view_mut()
+                for j in 0..wanted.conditions.len() { if wanted.conditions[j].matches(triple) { known[index].met[j] = true } }
                 if triple.object is .Resource(node) {
                     if triple.predicate == wanted.from && !known[index].from.contains(node) { known[index].from.push(node.clone()) }
                     if triple.predicate == wanted.to && !known[index].to.contains(node) { known[index].to.push(node.clone()) }
@@ -209,7 +248,11 @@ priv fn read_edges(dataset: semantic.rdf.Dataset, wanted: Edges) -> Map<semantic
     }
     let complete: Map<semantic.rdf.Node, Edge> = Map.new()
     for (node, edge) in move edges.into_entries() {
-        if !edge.from.is_empty() && !edge.to.is_empty() { complete.insert(move node, move edge) }
+        if !edge.chosen(wanted) {
+            edge.from.clear()
+            edge.to.clear()
+            complete.insert(move node, move edge)
+        } else if !edge.from.is_empty() && !edge.to.is_empty() { complete.insert(move node, move edge) }
     }
     move complete
 }
