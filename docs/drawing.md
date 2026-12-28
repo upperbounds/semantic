@@ -12,6 +12,7 @@
 - **Text in a box** lists its classes (after `a`), its literal values, and its links to resources that are not drawn. Very long text and long lists are cut, and say so with `…`.
 - **Names:** properties, classes, and resources show their `rdfs:label` if the data has one. Options still need the name or IRI.
 - **Arrows** are links. Several links from one resource to another share an arrow.
+- **Lists**, such as `( ex:a ex:b )` in Turtle, are drawn as links to their members. If the order means something, the arrows are numbered: `ex:steps [2]`. A list with literals, or with members that are not drawn, is also text in the box: `sh:in (small, large)`. A broken list, such as one without an end, is drawn as it is stored.
 - **Colors** stand for classes. If a resource has several, the one most common in the drawing decides. A class keeps its color whatever part of the data you draw. There are eight colors, so with more classes than that, some share one; [choose your own](#colors) to prevent it.
 - **Frames** are named graphs, around resources that only that graph describes.
 

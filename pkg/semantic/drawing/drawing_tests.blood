@@ -164,6 +164,47 @@ test "a resource that others are chosen by stays" {
     assert draw(text, Selection { classes: ["urn:ex:Thing"], conditions: [needs_value("at", "urn:ex:shop", false)] })?.items[0].lines == ["a ex:Thing", "ex:at ex:shop"]
 }
 
+test "a list is drawn as its members" {
+    let vocabularies = "@prefix ex: <urn:ex:> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix sh: <http://www.w3.org/ns/shacl#> . @prefix rdf: <${semantic.rdf.RDF}> . "
+    // The order of a union means nothing, and the order of a chain does.
+    let resources = draw("$vocabularies ex:pet owl:unionOf ( ex:cat ex:dog ) ; ex:chain ( ex:cat ex:dog ex:cat ) ; ex:one ( ex:cat ) .", Selection {})?
+    assert titles(resources) == "ex:pet ex:cat ex:dog" && resources.items[0].lines.is_empty()
+    assert arrow_texts(resources) == "ex:pet>ex:cat owl:unionOf, ex:chain [1], ex:chain [3], ex:one; ex:pet>ex:dog owl:unionOf, ex:chain [2]"
+    // Values are text, with everything else in the same list.
+    let values = draw("$vocabularies ex:a sh:in ( 1 \"b\"@en ex:c ( 2 ex:d ) ) ; ex:none () ; ex:long ( 1 2 3 4 5 6 7 8 9 10 ) .", Selection {})?
+    assert titles(values) == "ex:a ex:c ex:d"
+    assert values.items[0].lines == ["sh:in (1, b @en, ex:c, (2, ex:d))", "ex:none ()", "ex:long (1, 2, 3, 4, 5, 6, 7, 8, … 2 more)"]
+    // Members with facts of their own keep their boxes, and one link is enough to reach them.
+    let shapes = "$vocabularies ex:s sh:or ( [ ex:p 1 ] [ ex:p 2 ] ) ."
+    assert titles(draw(shapes, Selection { around: .Some(.Iri("urn:ex:s")) })?) == "[ ] [ ] ex:s"
+    assert draw(shapes, Selection { around: .Some(.Iri("urn:ex:s")), depth: 0 })?.items[0].lines == ["sh:or ([ ], [ ])"]
+    // Two resources can share a list.
+    assert draw("$vocabularies ex:a ex:p _:l . ex:b ex:p _:l . _:l rdf:first ex:c ; rdf:rest () .", Selection {})?.arrows.len() == 2
+    // The schema counts members.
+    let classes = overview("$vocabularies ex:a a ex:T ; ex:p ( ex:b ex:c ) ; ex:q ( 1 2 3 ) . ex:b a ex:T . ex:c a ex:T .", Selection {})?
+    assert classes.items[0].lines == ["3 resources", "ex:q (3)"] && classes.arrows[0].label == "ex:p (2)"
+    // Lists hold the ends and the text of an arrow too.
+    let ends = "$vocabularies ex:f a ex:Flow ; ex:from ex:a ; ex:to ( ex:b ex:c ) ; ex:carries ( \"x\" \"y\" ) ."
+    assert arrow_texts(draw(ends, Selection { edges: .Some(flows()) })?) == "ex:a>ex:b x, y; ex:a>ex:c x, y"
+}
+
+test "a broken list is drawn as it is" {
+    let prefix = "@prefix ex: <urn:ex:> . @prefix rdf: <${semantic.rdf.RDF}> . "
+    let cases: Vec<(str, u64)> = [
+        ("ex:a ex:p _:l . _:l rdf:first 1 ; rdf:rest [] .", 3),
+        ("ex:a ex:p _:l . _:l rdf:first 1, 2 ; rdf:rest () .", 3),
+        ("ex:a ex:p _:l . _:l rdf:first 1 ; rdf:rest () ; ex:note 1 .", 3),
+        ("ex:a ex:p _:l . _:l rdf:first 1 ; rdf:rest _:l .", 2),
+        ("ex:a ex:p _:l ; ex:q _:m . _:l rdf:first 1 ; rdf:rest _:m . _:m rdf:first 2 ; rdf:rest () .", 4),
+        // Nothing leads to this one.
+        ("_:l rdf:first 1 ; rdf:rest () .", 2),
+    ]
+    for (text, count) in cases { assert draw("$prefix$text", Selection {})?.items.len() == count }
+    // The parts are there for someone who asks.
+    let parts = draw("$prefix ex:a ex:p ( 1 2 ) .", Selection { only: ["${semantic.rdf.RDF}rest"] })?
+    assert parts.items.len() == 3
+}
+
 test "a box counts the arrows that lead out of the drawing" {
     let near = draw(FLOWS, Selection { edges: .Some(flows()), classes: ["urn:ex:System"], around: .Some(.Iri("urn:ex:b")), depth: 0 })?
     assert near.items[0].lines == ["a ex:System", "ex:uses ex:f1", "ex:Flow: 2 not shown"]
