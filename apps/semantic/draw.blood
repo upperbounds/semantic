@@ -8,6 +8,12 @@ priv struct DrawOptions {
     classes: Vec<str>,
     only: Vec<str>,
     hide: Vec<str>,
+    edge: Option<str>,
+    edge_from: Option<str>,
+    edge_to: Option<str>,
+    edge_label: Option<str>,
+    compact: bool,
+    all: bool,
     limit: u64,
     quiet: bool,
 }
@@ -39,12 +45,34 @@ priv fn terms(option: str, texts: Vec<str>, data: semantic.internal.files.Combin
     move iris
 }
 
+priv fn edges(options: DrawOptions, data: semantic.internal.files.Combined, prefixes: Map<str, str>) -> Option<semantic.drawing.Edges> fails { semantic.Failed } {
+    let .Some(class) = options.edge else {
+        if options.edge_from.is_some() || options.edge_to.is_some() || options.edge_label.is_some() {
+            fail misused("--edge-from, --edge-to, and --edge-label need --edge, the class to draw as arrows")
+        }
+        return .None
+    }
+    match (options.edge_from, options.edge_to) {
+        (.Some(from), .Some(to)) => {
+            let label: Option<str> = .None
+            if options.edge_label is .Some(text) { label = .Some(term("--edge-label", text, data, prefixes)?) }
+            .Some(semantic.drawing.Edges {
+                class: term("--edge", class, data, prefixes)?, from: term("--edge-from", from, data, prefixes)?,
+                to: term("--edge-to", to, data, prefixes)?, label: move label,
+            })
+        },
+        _ => fail misused("--edge needs --edge-from and --edge-to, the predicates that lead to the two ends"),
+    }
+}
+
 // Reports options that change nothing, which are often misspelled.
 priv fn warn_unused(option: str, texts: Vec<str>, iris: Vec<str>, used: Set<str>) needs { std.sys.Stdio } {
     for i in 0..iris.len() {
         if !used.contains(iris[i]) { std.sys.Stdio.eprintln("warning: $option ${texts[i]} is not used in the data") }
     }
 }
+
+priv fn given(text: Option<str>) -> Vec<str> { if text is .Some(known) { [known.clone()] } else { [] } }
 
 priv fn warn_selection(options: DrawOptions, selection: semantic.drawing.Selection, dataset: semantic.rdf.Dataset) needs { std.sys.Stdio } {
     let predicates: Set<str> = Set.new()
@@ -60,27 +88,18 @@ priv fn warn_selection(options: DrawOptions, selection: semantic.drawing.Selecti
     warn_unused("--class", options.classes, selection.classes, classes)
     warn_unused("--only", options.only, selection.only, predicates)
     warn_unused("--hide", options.hide, selection.hide, predicates)
-}
-
-priv fn svg(drawing: semantic.drawing.Drawing) -> str fails { semantic.Failed } {
-    // No target width: a wide drawing scrolls, but a turned one is harder to follow.
-    let style = mermaid.Style { max_width: 0.0, auto_turn: false, ..mermaid.Style.light() }
-    let limits = mermaid.Limits {
-        max_input_bytes: mermaid.MAX_INPUT_BYTES_CEILING, max_nodes: mermaid.MAX_NODES_CEILING,
-        max_edges: mermaid.MAX_EDGES_CEILING, max_subgraphs: mermaid.MAX_SUBGRAPHS_CEILING,
-    }
-    try {
-        let chart = mermaid.parse_with_limits(semantic.drawing.mermaid(drawing), limits)?
-        mermaid.to_svg(mermaid.layout(chart, style)?, style)
-    } catch {
-        mermaid.Error.LimitExceeded { .. } =>
-            fail failed("this drawing is too large for SVG; draw less of the graph, or use --to dot with Graphviz"),
-        _ => fail failed("the drawing could not be arranged; try --to mermaid or --to dot"),
+    if selection.edges is .Some(wanted) {
+        warn_unused("--edge", given(options.edge), [wanted.class.clone()], classes)
+        warn_unused("--edge-from", given(options.edge_from), [wanted.from.clone()], predicates)
+        warn_unused("--edge-to", given(options.edge_to), [wanted.to.clone()], predicates)
+        if wanted.label is .Some(label) { warn_unused("--edge-label", given(options.edge_label), [label.clone()], predicates) }
     }
 }
 
 priv fn draw(files: Vec<str>, options: DrawOptions, from: Option<semantic.format.Format>, base: Option<str>, move rdfs: bool, schema: Option<str>)
 needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
+    if options.compact && options.view is .Schema { fail misused("--compact needs --view data") }
+    if options.all && options.view is .Data { fail misused("--all needs --view schema") }
     if options.depth.is_some() && options.around.is_none() { fail misused("--depth needs --around, the resource to start from") }
     let project = project_for(files)?
     let paths = files.clone()
@@ -97,12 +116,14 @@ needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
 
     let dataset = data.document.dataset
     let selection = semantic.drawing.Selection {
-        depth: options.depth ?? 1, limit: options.limit,
+        depth: options.depth ?? 1, limit: options.limit, compact: options.compact, all: options.all,
+        edges: edges(options, data, prefixes)?,
         classes: terms("--class", options.classes, data, prefixes)?,
         only: terms("--only", options.only, data, prefixes)?,
         hide: terms("--hide", options.hide, data, prefixes)?,
     }
     if options.around is .Some(text) { selection.around = .Some(.Iri(term("--around", text, data, prefixes)?)) }
+    if project is .Some(found) { selection.colors = found.colors.clone() }
     if !options.quiet { warn_selection(options, selection, dataset) }
     let drawing = try {
         match options.view {
@@ -122,8 +143,14 @@ needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
         if options.around is .Some(text) { fail failed("nothing to draw: $text is not in the selected data") }
         fail failed("nothing to draw")
     }
+    if !drawing.omitted.is_empty() && !options.quiet {
+        std.sys.Stdio.eprintln("not drawn: ${std.text.join(drawing.omitted, ", ")}; add --all to include them")
+    }
     write_text(match options.to {
-        .Svg => svg(drawing)?,
+        .Svg => semantic.drawing.svg(drawing) catch {
+            semantic.drawing.TooLarge { .. } =>
+                fail failed("this drawing is too tangled for SVG; draw less of the graph, or use --to dot with Graphviz"),
+        },
         .Mermaid => semantic.drawing.mermaid(drawing),
         .Dot => semantic.drawing.dot(drawing),
     })?

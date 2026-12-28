@@ -57,6 +57,7 @@ priv fn semantic_command(args: Vec<str>, stdin: str, tty: bool) -> Outcome fails
             <urn:ex:Book> a rdfs:Class .
             """)?
         std.sys.write_text("names.rq", "SELECT ?name { ?s ex:name ?name }")?
+        std.sys.write_text("mixed.ttl", "<urn:p> a <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> . <urn:a> a <urn:T> .")?
         std.sys.write_text("relative.rq", "SELECT * { <a> ?p ?o }")?
         std.sys.Stdio.Capture.feed_text(stdin)
         std.sys.Stdio.Capture.set_tty(tty)
@@ -443,6 +444,8 @@ test "draw can infer, and use the project's files and prefixes" {
     let settings = "@prefix ex: <urn:ex:> . [] :data \"ann.ttl\", \"bob.ttl\" ."
     let project = project_command(settings, ["draw", "--only", "ex:name", "--to", "mermaid"], "")?
     assert project.status == 0 && project.out.contains("ex:b<br/>ex:name Bob")
+    let painted = project_command("[] :data \"model.ttl\" . <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> :color \"red\" .", ["draw", "--to", "mermaid"], "")?
+    assert painted.status == 0 && painted.out.contains(":::c3\n")
 }
 
 test "draw explains what it cannot do" {
@@ -451,6 +454,13 @@ test "draw explains what it cannot do" {
         (["people.ttl", "--around", "ex:zed"], 1, "nothing to draw: ex:zed is not in the selected data\n"),
         (["people.ttl", "--around", "no:zed"], 2, "--around no:zed: undefined prefix"),
         (["people.ttl", "--class", "zed"], 2, "--class zed: expected a full IRI"),
+        (["people.ttl", "--edge", "ex:F"], 2, "--edge needs --edge-from and --edge-to"),
+        (["people.ttl", "--edge-to", "ex:F"], 2, "--edge-from, --edge-to, and --edge-label need --edge"),
+        (["people.ttl", "--edge", "ex:F", "--edge-from", "ex:name", "--edge-to", "ex:name"], 0, "warning: --edge ex:F is not used in the data\n"),
+        (["people.ttl", "--view", "schema", "--compact"], 2, "--compact needs --view data"),
+        (["people.ttl", "--all"], 2, "--all needs --view schema"),
+        (["mixed.ttl", "--view", "schema"], 0, "not drawn: rdf:Property; add --all to include them\n"),
+        (["mixed.ttl", "--view", "schema", "--all"], 0, ""),
         (["people.ttl", "--depth", "2"], 2, "--depth needs --around"),
         (["people.ttl", "other.ttl", "--hide", "ex:name"], 2, "--hide ex:name: the data files define 'ex' differently"),
         (["people.ttl", "--hide", "ex:nam"], 0, "warning: --hide ex:nam is not used in the data\n"),

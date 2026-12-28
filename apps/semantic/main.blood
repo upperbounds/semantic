@@ -153,6 +153,18 @@ pub enum Args {
         @cli.Command(value_name: "TERM") only: Vec<str>,
         /// Leave out this predicate; repeat it for more
         @cli.Command(value_name: "TERM") hide: Vec<str>,
+        /// Draw resources of this class as arrows; needs --edge-from and --edge-to
+        @cli.Command(value_name: "TERM") edge: Option<str>,
+        /// The predicate that leads to where an --edge arrow starts
+        @cli.Command(value_name: "TERM") edge_from: Option<str>,
+        /// The predicate that leads to where an --edge arrow ends
+        @cli.Command(value_name: "TERM") edge_to: Option<str>,
+        /// The predicate with the text for an --edge arrow, instead of its name
+        @cli.Command(value_name: "TERM") edge_label: Option<str>,
+        /// Leave out names and classes that the title or the color tells, and explain the colors
+        compact: bool,
+        /// Include the classes of RDF, RDFS, and OWL, and resources without a class, in the schema view
+        all: bool,
         /// Most resources or classes to draw
         @cli.Command(default: "50", value_name: "N") limit: u64,
         /// Apply RDFS inference before drawing
@@ -682,8 +694,11 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { seman
             if rdfs || schema.is_some() { fail misused("validate --rdfs and --schema require --shapes FILE") }
             validate(files, from, base, check_terms && !quiet)?
         },
-        .Draw { view, to, around, depth, class, only, hide, limit, rdfs, schema, from, base, quiet, files } => {
-            let options = DrawOptions { view, to, around: around.clone(), depth, classes: class.clone(), only: only.clone(), hide: hide.clone(), limit, quiet }
+        .Draw { view, to, around, depth, class, only, hide, edge, edge_from, edge_to, edge_label, compact, all, limit, rdfs, schema, from, base, quiet, files } => {
+            let options = DrawOptions {
+                view, to, around: around.clone(), depth, classes: class.clone(), only: only.clone(), hide: hide.clone(),
+                edge: edge.clone(), edge_from: edge_from.clone(), edge_to: edge_to.clone(), edge_label: edge_label.clone(), compact, all, limit, quiet,
+            }
             draw(files, options, from, base, rdfs, schema)?
             0
         },

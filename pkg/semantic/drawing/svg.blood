@@ -1,0 +1,249 @@
+namespace semantic.drawing
+
+priv const MARGIN: i64 = 24
+priv const LINE_COLOR: str = "#57606a"
+
+// Widths of the ASCII characters from the space on in Helvetica and Arial, in thousandths of the
+// font size.
+priv const WIDTHS: Vec<i64> = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+    556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+]
+
+// The width of text in pixels, with some room for other fonts.
+priv fn text_width(text: str, size: i64, bold: bool) -> i64 {
+    let total: i64 = 0
+    for c in text.chars() {
+        let code = c.to_u64()
+        total += if code >= 32 && code < 127 { WIDTHS[code - 32] } else if code < 0x1100 { 640 } else { 1000 }
+    }
+    total * size * (if bold { 112 } else { 104 }) / 100_000 + 1
+}
+
+priv struct Line {
+    text: str,
+    bold: bool,
+    indent: i64,
+}
+
+priv fn box_lines(item: Item) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    for text in wrap(item.title, ITEM_WIDTH) { lines.push(Line { text: text.clone(), bold: true, indent: 0 }) }
+    for whole in item.lines {
+        let parts = wrap(whole, ITEM_WIDTH)
+        for i in 0..parts.len() { lines.push(Line { text: parts[i].clone(), bold: false, indent: if i == 0 { 0 } else { 10 } }) }
+    }
+    move lines
+}
+
+priv fn box_size(lines: Vec<Line>) -> Size {
+    let w: i64 = 24
+    for line in lines { w = std.num.max(w, line.indent + text_width(line.text, 13, line.bold)) }
+    Size { w: w + 2 * PAD_X, h: lines.len().to_i64() * LINE_HEIGHT + 2 * PAD_Y }
+}
+
+priv fn label_size(lines: Vec<str>) -> Size {
+    let w: i64 = 0
+    for line in lines { w = std.num.max(w, text_width(line, 12, false)) }
+    Size { w: w + 8, h: lines.len().to_i64() * 15 + 4 }
+}
+
+priv fn xml_text(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        match c {
+            34 => out.push("&quot;"),
+            38 => out.push("&amp;"),
+            60 => out.push("&lt;"),
+            62 => out.push("&gt;"),
+            // XML has no way to write these.
+            0xFFFE | 0xFFFF => out.push("\u{FFFD}"),
+            _ => if c < 32 { out.push(" ") } else { std.text.push_char(mut out, std.text.Char(c)) },
+        }
+    }
+    move out
+}
+
+priv fn write_text(mut out: str, x: i64, y: i64, class: str, text: str) {
+    let named = if class.is_empty() { "" } else { " class=\"$class\"" }
+    out.push("<text x=\"$x\" y=\"$y\"$named>${xml_text(text)}</text>\n")
+}
+
+priv fn write_rect(mut out: str, place: Place, dx: i64, dy: i64, rest: str) {
+    out.push("<rect x=\"${place.x + dx}\" y=\"${place.y + dy}\" width=\"${place.w}\" height=\"${place.h}\" $rest/>\n")
+}
+
+priv fn write_head(mut out: str, x: i64, y: i64, back: bool) {
+    let tail = if back { x + 9 } else { x - 9 }
+    out.push("<path class=\"head\" d=\"M$x ${y}L$tail ${y - 4}L$tail ${y + 4}z\"/>\n")
+}
+
+priv fn write_route(mut out: str, route: Route, dx: i64, dy: i64) {
+    let d = ""
+    let count = route.runs.len()
+    for i in 0..count {
+        let run = route.runs[i]
+        let y = run.y + dy
+        // The line stops inside the arrowhead, so that the point stays sharp.
+        let from = run.from + dx + (if i == 0 && route.back { 6 } else { 0 })
+        let to = run.to + dx - (if i + 1 == count && !route.back { 6 } else { 0 })
+        if i == 0 {
+            d.push("M$from $y")
+        } else {
+            let before = route.runs[i - 1]
+            let middle = (before.to + run.from) / 2 + dx
+            d.push("C$middle ${before.y + dy} $middle $y $from $y")
+        }
+        if run.cut is .Some((left, right)) { d.push("H${left + dx}M${right + dx} $y") }
+        d.push("H$to")
+    }
+    out.push("<path class=\"line\" d=\"$d\"/>\n")
+}
+
+@derive(Copy)
+priv struct Spot {
+    part: u64,
+    x: i64,
+    y: i64,
+}
+
+// Puts the parts in rows, tall ones first.
+priv fn place_parts(parts: Vec<Part>) -> (Vec<Spot>, Size) {
+    let order: Vec<(i64, u64)> = []
+    let widest: i64 = 0
+    let area: i64 = 0
+    for i in 0..parts.len() {
+        order.push((0 - parts[i].size.h, i))
+        widest = std.num.max(widest, parts[i].size.w)
+        area += (parts[i].size.w + PART_GAP) * (parts[i].size.h + PART_GAP)
+    }
+    order.sort()
+    // Aims for a drawing that is somewhat wider than high.
+    let side: i64 = 0
+    while side * side < area * 2 { side += 16 }
+    let wide = std.num.max(widest, side)
+    let spots: Vec<Spot> = []
+    let x: i64 = 0
+    let y: i64 = 0
+    let row: i64 = 0
+    let size = Size { w: 0, h: 0 }
+    for (_, part) in order {
+        let w = parts[part].size.w
+        let h = parts[part].size.h
+        if x > 0 && x + w > wide {
+            x = 0
+            y += row + PART_GAP
+            row = 0
+        }
+        spots.push(Spot { part, x, y })
+        size.w = std.num.max(size.w, x + w)
+        size.h = std.num.max(size.h, y + h)
+        row = std.num.max(row, h)
+        x += w + PART_GAP
+    }
+    (move spots, move size)
+}
+
+priv fn write_part(mut out: str, drawing: Drawing, part: Part, boxes: Vec<Vec<Line>>, labels: Vec<Vec<str>>, dx: i64, dy: i64) {
+    for (frame, place) in part.frames {
+        write_rect(mut out, place, dx, dy, "rx=\"6\" class=\"frame\"")
+        write_text(mut out, place.x + dx + PAD_X, place.y + dy + 19, "title", drawing.frames[frame])
+    }
+    for route in part.routes { write_route(mut out, route, dx, dy) }
+    for (index, place) in part.items {
+        let item = drawing.items[index]
+        let round: i64 = if item.anonymous { 16 } else { 4 }
+        let paint = if item.color is .Some(color) { "fill=\"${FILLS[color]}\" stroke=\"${STROKES[color]}\"" } else { "fill=\"#ffffff\" stroke=\"#8c959f\"" }
+        write_rect(mut out, place, dx, dy, "rx=\"$round\" $paint")
+        let y = place.y + dy + PAD_Y + 13
+        for line in boxes[index] {
+            write_text(mut out, place.x + dx + PAD_X + line.indent, y, if line.bold { "title" } else { "" }, line.text)
+            y += LINE_HEIGHT
+        }
+    }
+    for (arrow, place) in part.labels {
+        let y = place.y + dy + 13
+        for line in labels[arrow] {
+            write_text(mut out, place.x + dx + place.w / 2, y, "label", line)
+            y += 15
+        }
+        // The label of a loop is above its box.
+        if drawing.arrows[arrow].from == drawing.arrows[arrow].to {
+            let middle = place.x + dx + place.w / 2
+            let bottom = place.y + dy + place.h
+            out.push("<path class=\"line\" d=\"M${middle - 12} ${bottom + LOOP}C${middle - 12} ${bottom - 2} ${middle + 12} ${bottom - 2} ${middle + 12} ${bottom + LOOP - 6}\"/>\n")
+            out.push("<path class=\"head\" d=\"M${middle + 12} ${bottom + LOOP}l-4 -9l8 0z\"/>\n")
+        }
+    }
+    // Arrowheads come last, so that nothing covers them.
+    for route in part.routes {
+        let at = if route.back { 0 } else { route.runs.len() - 1 }
+        let run = route.runs[at]
+        write_head(mut out, (if route.back { run.from } else { run.to }) + dx, run.y + dy, route.back)
+    }
+}
+
+/// Writes an SVG picture. Fails when the arrows pass each other in too many places to arrange.
+pub fn svg(drawing: Drawing) -> str fails { TooLarge } {
+    let boxes: Vec<Vec<Line>> = []
+    let box_sizes: Vec<Size> = []
+    for item in drawing.items {
+        let lines = box_lines(item)
+        box_sizes.push(box_size(lines))
+        boxes.push(move lines)
+    }
+    let labels: Vec<Vec<str>> = []
+    let label_sizes: Vec<Size> = []
+    for arrow in drawing.arrows {
+        let lines = wrap(arrow.label, LABEL_WIDTH)
+        label_sizes.push(label_size(lines))
+        labels.push(move lines)
+    }
+    let frames = drawing.frames.map { title => text_width(title, 13, true) }
+    let groups = connected(drawing)
+    let group_of: Vec<u64> = Vec.filled(drawing.items.len(), 0)
+    let arrows: Vec<Vec<u64>> = []
+    for i in 0..groups.len() {
+        arrows.push([])
+        for member in groups[i] { group_of[member] = i }
+    }
+    for i in 0..drawing.arrows.len() { arrows[group_of[drawing.arrows[i].from]].push(i) }
+    let parts: Vec<Part> = []
+    for i in 0..groups.len() { parts.push(place_part(drawing, groups[i], arrows[i], box_sizes, label_sizes, frames)?) }
+    let (spots, size) = place_parts(parts)
+
+    let body = ""
+    for spot in spots { write_part(mut body, drawing, parts[spot.part], boxes, labels, spot.x + MARGIN, spot.y + MARGIN) }
+    let width = size.w
+    let height = size.h
+    if !drawing.legend.is_empty() {
+        let x: i64 = 0
+        let y = height + 28
+        for meaning in drawing.legend {
+            let w = 20 + text_width(meaning.class, 13, false)
+            if x > 0 && x + w > width {
+                x = 0
+                y += 22
+            }
+            let swatch = Place { x, y, w: 14, h: 14 }
+            write_rect(mut body, swatch, MARGIN, MARGIN, "rx=\"3\" fill=\"${FILLS[meaning.color]}\" stroke=\"${STROKES[meaning.color]}\"")
+            write_text(mut body, x + 20 + MARGIN, y + 12 + MARGIN, "", meaning.class)
+            width = std.num.max(width, x + w)
+            x += w + 18
+        }
+        height = y + 14
+    }
+    let w = width + 2 * MARGIN
+    let h = height + 2 * MARGIN
+    """
+    <svg xmlns="http://www.w3.org/2000/svg" width="$w" height="$h" viewBox="0 0 $w $h">
+    <style>text{font:13px Helvetica,Arial,"Liberation Sans",sans-serif;fill:$INK}.title{font-weight:bold}.label{font-size:12px;text-anchor:middle}.line{fill:none;stroke:$LINE_COLOR;stroke-width:1.3}.head{fill:$LINE_COLOR}.frame{fill:#f6f8fa;stroke:#8c959f;stroke-dasharray:5 4}</style>
+    <rect width="$w" height="$h" fill="#ffffff"/>
+    ${body}</svg>
+
+    """
+}

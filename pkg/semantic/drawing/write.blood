@@ -6,10 +6,49 @@ priv const FILLS: Vec<str> = ["#ddf4ff", "#dafbe1", "#fff8c5", "#ffebe9", "#fbef
 priv const STROKES: Vec<str> = ["#0969da", "#1a7f37", "#9a6700", "#cf222e", "#8250df", "#bc4c00", "#1b7c83", "#57606a"]
 priv const INK: str = "#1f2328"
 
-priv fn lines_of(item: Item) -> Vec<str> {
-    let lines: Vec<str> = [item.title.clone()]
-    for line in item.lines { lines.push(line.clone()) }
+// Most characters on a line of an item, and of an arrow's label.
+priv const ITEM_WIDTH: u64 = 40
+priv const LABEL_WIDTH: u64 = 26
+
+// Breaks text at spaces, and words that are too long anywhere.
+priv fn wrap(text: str, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    let used: u64 = 0
+    for word in text.split(" ") {
+        let length: u64 = 0
+        for _ in word.chars() { length += 1 }
+        if used > 0 && used + 1 + length > width {
+            lines.push(move line)
+            line = ""
+            used = 0
+        } else if used > 0 {
+            line.push(" ")
+            used += 1
+        }
+        for c in word.chars() {
+            if used == width {
+                lines.push(move line)
+                line = ""
+                used = 0
+            }
+            std.text.push_char(mut line, std.text.Char(c))
+            used += 1
+        }
+    }
+    if used > 0 || lines.is_empty() { lines.push(move line) }
     move lines
+}
+
+priv fn lines_of(item: Item) -> Vec<str> {
+    let lines = wrap(item.title, ITEM_WIDTH)
+    for line in item.lines { for part in wrap(line, ITEM_WIDTH) { lines.push(part.clone()) } }
+    move lines
+}
+
+priv fn color_used(drawing: Drawing, color: u64) -> bool {
+    for item in drawing.items { if item.color == .Some(color) { return true } }
+    false
 }
 
 // Mermaid reads entities such as `#quot;` inside quotes.
@@ -52,10 +91,17 @@ pub fn mermaid(drawing: Drawing) -> str {
         mermaid_items(mut out, drawing, .Some(i), "        ")
         out.push("    end\n")
     }
-    for arrow in drawing.arrows { out.push("    n${arrow.from} -->|\"${mermaid_text(arrow.label)}\"| n${arrow.to}\n") }
-    for color in 0..COLORS {
-        let users = drawing.items.filter { item => item.color == .Some(color) }
-        if users.is_empty() { continue }
+    for arrow in drawing.arrows { out.push("    n${arrow.from} -->|\"${std.text.join(wrap(arrow.label, LABEL_WIDTH).map({ line => mermaid_text(line) }), "<br/>")}\"| n${arrow.to}\n") }
+    if !drawing.legend.is_empty() {
+        out.push("    subgraph legend[\"Colors\"]\n")
+        for i in 0..drawing.legend.len() {
+            let meaning = drawing.legend[i]
+            out.push("        l$i[\"${mermaid_text(meaning.class)}\"]:::c${meaning.color}\n")
+        }
+        out.push("    end\n")
+    }
+    for color in 0..COLOR_NAMES.len() {
+        if !color_used(drawing, color) { continue }
         out.push("    classDef c$color fill:${FILLS[color]},stroke:${STROKES[color]},color:$INK\n")
     }
     move out
@@ -84,7 +130,15 @@ pub fn dot(drawing: Drawing) -> str {
         dot_items(mut out, drawing, .Some(i), "        ")
         out.push("    }\n")
     }
-    for arrow in drawing.arrows { out.push("    n${arrow.from} -> n${arrow.to} [label=\"${dot_text(arrow.label)}\"]\n") }
+    for arrow in drawing.arrows { out.push("    n${arrow.from} -> n${arrow.to} [label=\"${std.text.join(wrap(arrow.label, LABEL_WIDTH).map({ line => dot_text(line) }), "\\n")}\"]\n") }
+    if !drawing.legend.is_empty() {
+        out.push("    subgraph cluster_legend {\n        label=\"Colors\"\n")
+        for i in 0..drawing.legend.len() {
+            let meaning = drawing.legend[i]
+            out.push("        l$i [label=\"${dot_text(meaning.class)}\", fillcolor=\"${FILLS[meaning.color]}\", color=\"${STROKES[meaning.color]}\"]\n")
+        }
+        out.push("    }\n")
+    }
     out.push("}\n")
     move out
 }

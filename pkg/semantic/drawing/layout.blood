@@ -1,0 +1,564 @@
+namespace semantic.drawing
+
+// Places boxes in columns, from left to right along the arrows. Every arrow has a slot of its own
+// in each column it passes, and its label is as large as its slot, so arrows and labels never meet
+// a box or another label. Lines only move up or down between columns, where there is nothing else.
+// All sizes are whole pixels, so that every computer draws the same.
+
+priv const LINE_HEIGHT: i64 = 17
+priv const PAD_X: i64 = 12
+priv const PAD_Y: i64 = 9
+priv const FRAME_PAD: i64 = 16
+priv const FRAME_TITLE: i64 = 22
+// The straight end of a line beside a box, with room for the arrowhead.
+priv const STUB: i64 = 13
+priv const LOOP: i64 = 16
+priv const BOX_GAP: i64 = 26
+priv const LINE_GAP: i64 = 14
+priv const PART_GAP: i64 = 36
+// Most slots, which bounds time and memory for tangled graphs.
+priv const MAX_SLOTS: u64 = 60_000
+priv const ORDER_SWEEPS: u64 = 16
+priv const ALIGN_SWEEPS: u64 = 12
+
+@derive(Copy)
+priv struct Size {
+    w: i64,
+    h: i64,
+}
+
+@derive(Copy)
+priv struct Place {
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+}
+
+// A piece of an arrow at one height. A label interrupts it between the two numbers.
+@derive(Copy)
+priv struct Run {
+    from: i64,
+    to: i64,
+    y: i64,
+    cut: Option<(i64, i64)>,
+}
+
+priv struct Route {
+    runs: Vec<Run>,
+    // Whether the arrow points to the left.
+    back: bool,
+}
+
+// Some items that are linked or share a frame, placed from (0, 0). Pairs start with an index.
+priv struct Part {
+    items: Vec<(u64, Place)>,
+    labels: Vec<(u64, Place)>,
+    frames: Vec<(u64, Place)>,
+    routes: Vec<Route>,
+    size: Size,
+}
+
+priv struct Slot {
+    // The box in this slot. Without one, `arrow` passes.
+    item: Option<u64>,
+    arrow: u64,
+    label: bool,
+    column: u64,
+    lane: u64,
+    w: i64,
+    h: i64,
+    // The middle.
+    y: i64,
+    before: Vec<u64>,
+    after: Vec<u64>,
+}
+
+// An arrow from the left to the right, whichever way it points.
+priv struct Path {
+    arrow: u64,
+    left: u64,
+    right: u64,
+    back: bool,
+    slots: Vec<u64>,
+}
+
+// Groups the items that arrows or frames connect, in the order of their first items.
+priv fn connected(drawing: Drawing) -> Vec<Vec<u64>> {
+    let count = drawing.items.len()
+    let neighbors: Vec<Vec<u64>> = []
+    for _ in 0..count { neighbors.push([]) }
+    for arrow in drawing.arrows {
+        neighbors[arrow.from].push(arrow.to)
+        neighbors[arrow.to].push(arrow.from)
+    }
+    let first: Vec<Option<u64>> = Vec.filled(drawing.frames.len(), Option<u64>.None)
+    for i in 0..count {
+        let .Some(frame) = drawing.items[i].frame else { continue }
+        if first[frame] is .Some(other) {
+            neighbors[i].push(other)
+            neighbors[other].push(i)
+        } else {
+            first[frame] = .Some(i)
+        }
+    }
+    let seen: Vec<bool> = Vec.filled(count, false)
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..count {
+        if seen[i] { continue }
+        seen[i] = true
+        let group: Vec<u64> = [i]
+        let at: u64 = 0
+        while at < group.len() {
+            for other in neighbors[group[at]] {
+                if !seen[other] {
+                    seen[other] = true
+                    group.push(other)
+                }
+            }
+            at += 1
+        }
+        group.sort()
+        groups.push(move group)
+    }
+    move groups
+}
+
+// Visits every node after those it points to, and turns around the arrows that close a circle.
+// Returns the nodes so that every arrow leads forward.
+priv fn untangle(count: u64, mut paths: Vec<Path>) -> Vec<u64> {
+    let out: Vec<Vec<u64>> = []
+    let incoming: Vec<u64> = Vec.filled(count, 0)
+    for _ in 0..count { out.push([]) }
+    for i in 0..paths.len() {
+        out[paths[i].left].push(i)
+        incoming[paths[i].right] += 1
+    }
+    // Starting where no arrow leads turns fewer around.
+    let starts: Vec<u64> = []
+    for i in 0..count { if incoming[i] == 0 { starts.push(i) } }
+    for i in 0..count { if incoming[i] > 0 { starts.push(i) } }
+    // 0 is new, 1 is on the way here, 2 is done.
+    let state: Vec<u8> = Vec.filled(count, 0u8)
+    let next: Vec<u64> = Vec.filled(count, 0)
+    let done: Vec<u64> = []
+    for start in starts {
+        if state[start] != 0 { continue }
+        state[start] = 1
+        let stack: Vec<u64> = [start]
+        while !stack.is_empty() {
+            let node = stack[stack.len() - 1]
+            if next[node] == out[node].len() {
+                state[node] = 2
+                done.push(node)
+                stack.truncate(stack.len() - 1)
+                continue
+            }
+            let path = out[node][next[node]]
+            next[node] += 1
+            let target = paths[path].right
+            if state[target] == 0 {
+                state[target] = 1
+                stack.push(target)
+            } else if state[target] == 1 {
+                paths[path].right = node
+                paths[path].left = target
+                paths[path].back = true
+            }
+        }
+    }
+    done.reverse()
+    move done
+}
+
+// The column of each box: right of everything that points to it, but no further left than needed.
+priv fn box_columns(count: u64, paths: Vec<Path>, order: Vec<u64>) -> Vec<u64> {
+    let into: Vec<Vec<u64>> = []
+    let out: Vec<Vec<u64>> = []
+    for _ in 0..count {
+        into.push([])
+        out.push([])
+    }
+    for path in paths {
+        out[path.left].push(path.right)
+        into[path.right].push(path.left)
+    }
+    let columns: Vec<u64> = Vec.filled(count, 0)
+    for node in order { for other in into[node] { columns[node] = std.num.max(columns[node], columns[other] + 1) } }
+    let at = order.len()
+    while at > 0 {
+        at -= 1
+        let node = order[at]
+        if out[node].is_empty() || into[node].len() >= out[node].len() { continue }
+        let nearest = columns[out[node][0]]
+        for other in out[node] { nearest = std.num.min(nearest, columns[other]) }
+        columns[node] = nearest - 1
+    }
+    move columns
+}
+
+priv fn positions(columns: Vec<Vec<u64>>, count: u64) -> Vec<u64> {
+    let found: Vec<u64> = Vec.filled(count, 0)
+    for column in columns { for i in 0..column.len() { found[column[i]] = i } }
+    move found
+}
+
+// How many pairs of lines cross between columns.
+priv fn crossings(columns: Vec<Vec<u64>>, slots: Vec<Slot>, position: Vec<u64>) -> u64 {
+    let total: u64 = 0
+    for c in 1..columns.len() {
+        // Counts the lines that end above each position, as a binary indexed tree.
+        let size = columns[c].len()
+        let tree: Vec<u64> = Vec.filled(size + 1, 0)
+        let lines: u64 = 0
+        for slot in columns[c - 1] {
+            let ends: Vec<u64> = []
+            for other in slots[slot].after { ends.push(position[other]) }
+            for end in ends {
+                let above: u64 = 0
+                let i = end + 1
+                while i > 0 {
+                    above += tree[i]
+                    i -= i & (0 - i.to_i64()).to_u64()
+                }
+                total += lines - above
+            }
+            for end in ends {
+                let i = end + 1
+                while i <= size {
+                    tree[i] += 1
+                    i += i & (0 - i.to_i64()).to_u64()
+                }
+                lines += 1
+            }
+        }
+    }
+    total
+}
+
+// Sorts a column by the average position of the slots that lead to it, or that it leads to.
+priv fn sort_column(mut column: Vec<u64>, slots: Vec<Slot>, forward: bool, mut position: Vec<u64>) {
+    let keyed: Vec<(u64, u64, u64, u64)> = []
+    for i in 0..column.len() {
+        let slot = column[i]
+        let near = if forward { slots[slot].before.view_of() } else { slots[slot].after.view_of() }
+        let sum: u64 = 0
+        for other in near { sum += position[other] }
+        let key = if near.is_empty() { i * 1000 } else { sum * 1000 / near.len() }
+        keyed.push((slots[slot].lane, key, i, slot))
+    }
+    keyed.sort()
+    for i in 0..keyed.len() {
+        column[i] = keyed[i].3
+        position[keyed[i].3] = i
+    }
+}
+
+priv fn order_columns(mut columns: Vec<Vec<u64>>, slots: Vec<Slot>) {
+    let position = positions(columns, slots.len())
+    // Puts lanes in order before the first count.
+    for c in 0..columns.len() { sort_column(mut columns[c], slots, true, mut position) }
+    let best = columns.clone()
+    let fewest = crossings(columns, slots, position)
+    for sweep in 0..ORDER_SWEEPS {
+        if fewest == 0 { break }
+        for step in 0..columns.len() {
+            let c = if sweep % 2 == 0 { columns.len() - 1 - step } else { step }
+            sort_column(mut columns[c], slots, sweep % 2 == 1, mut position)
+        }
+        let count = crossings(columns, slots, position)
+        if count < fewest {
+            fewest = count
+            best = columns.clone()
+        }
+    }
+    columns = move best
+}
+
+// The least distance between the middles of two slots, one above the other.
+priv fn distance(above: Slot, below: Slot) -> i64 {
+    let gap = if above.item.is_some() && below.item.is_some() { BOX_GAP } else { LINE_GAP }
+    (above.h + below.h + 1) / 2 + gap
+}
+
+@derive(Copy)
+priv struct Block {
+    start: u64,
+    sum: i64,
+    weight: i64,
+}
+
+// Moves slots of one lane in a column as close as possible to the slots they are linked to, while
+// keeping their order and distance: weighted isotonic regression.
+priv fn align(run: [u64], mut slots: Vec<Slot>, before: bool, after: bool) {
+    let offsets: Vec<i64> = []
+    let blocks: Vec<Block> = []
+    for i in 0..run.len() {
+        let slot = run[i]
+        offsets.push(if i == 0 { 0 } else { offsets[i - 1] + distance(slots[run[i - 1]], slots[slot]) })
+        let sum: i64 = 0
+        let weight: i64 = 0
+        for side in 0..2 {
+            if (side == 0 && !before) || (side == 1 && !after) { continue }
+            let near = if side == 0 { slots[slot].before.view_of() } else { slots[slot].after.view_of() }
+            for other in near {
+                if slots[other].lane != slots[slot].lane { continue }
+                // Straight lines matter most between two slots without a box.
+                let pull: i64 = if slots[slot].item.is_none() && slots[other].item.is_none() { 8 } else { 2 }
+                sum += slots[other].y * pull
+                weight += pull
+            }
+        }
+        if weight == 0 {
+            sum = slots[slot].y
+            weight = 1
+        }
+        blocks.push(Block { start: i, sum: sum - offsets[i] * weight, weight })
+        while blocks.len() > 1 {
+            let last = blocks.len() - 1
+            if blocks[last - 1].sum / blocks[last - 1].weight <= blocks[last].sum / blocks[last].weight { break }
+            blocks[last - 1].sum += blocks[last].sum
+            blocks[last - 1].weight += blocks[last].weight
+            blocks.truncate(last)
+        }
+    }
+    for b in 0..blocks.len() {
+        let end = if b + 1 < blocks.len() { blocks[b + 1].start } else { run.len() }
+        for i in blocks[b].start..end { slots[run[i]].y = blocks[b].sum / blocks[b].weight + offsets[i] }
+    }
+}
+
+// The slots of each lane in each column, from top to bottom.
+priv fn lane_runs(columns: Vec<Vec<u64>>, slots: Vec<Slot>) -> Vec<Vec<Vec<u64>>> {
+    let all: Vec<Vec<Vec<u64>>> = []
+    for column in columns {
+        let runs: Vec<Vec<u64>> = []
+        for i in 0..column.len() {
+            if i == 0 || slots[column[i]].lane != slots[column[i - 1]].lane { runs.push([]) }
+            let last = runs.len() - 1
+            runs[last].push(column[i])
+        }
+        all.push(move runs)
+    }
+    move all
+}
+
+priv fn place_rows(columns: Vec<Vec<u64>>, mut slots: Vec<Slot>, lanes: u64) -> i64 {
+    let runs = lane_runs(columns, slots)
+    for column in runs {
+        for run in column { for i in 1..run.len() { slots[run[i]].y = slots[run[i - 1]].y + distance(slots[run[i - 1]], slots[run[i]]) } }
+    }
+    for sweep in 0..ALIGN_SWEEPS {
+        for step in 0..runs.len() {
+            let forward = sweep % 2 == 0
+            let c = if forward { step } else { runs.len() - 1 - step }
+            let last = sweep + 2 >= ALIGN_SWEEPS
+            for run in runs[c] { align(run, mut slots, forward || last, !forward || last) }
+        }
+    }
+    // Stacks the lanes. Odd ones have a frame.
+    let top: Vec<Option<i64>> = Vec.filled(lanes, Option<i64>.None)
+    let bottom: Vec<i64> = Vec.filled(lanes, 0i64)
+    for slot in slots {
+        let high = slot.y - slot.h / 2
+        let low = high + slot.h
+        if top[slot.lane] is .Some(known) {
+            top[slot.lane] = .Some(std.num.min(known, high))
+            bottom[slot.lane] = std.num.max(bottom[slot.lane], low)
+        } else {
+            top[slot.lane] = .Some(high)
+            bottom[slot.lane] = low
+        }
+    }
+    let shift: Vec<i64> = []
+    let y: i64 = 0
+    let any = false
+    for lane in 0..lanes {
+        let .Some(high) = top[lane] else {
+            shift.push(0)
+            continue
+        }
+        if any { y += BOX_GAP }
+        any = true
+        let framed = lane % 2 == 1
+        if framed { y += FRAME_PAD + FRAME_TITLE }
+        shift.push(y - high)
+        y += bottom[lane] - high
+        if framed { y += FRAME_PAD }
+    }
+    for slot in mut slots { slot.y += shift[slot.lane] }
+    y
+}
+
+// Where lines leave or reach one side of a box, spread in the order of their other ends.
+priv fn ports(near: Vec<u64>, slots: Vec<Slot>, place: Place, mut found: Vec<i64>) {
+    let sorted: Vec<(i64, u64)> = []
+    for slot in near { sorted.push((slots[slot].y, slot)) }
+    sorted.sort()
+    let count = sorted.len().to_i64()
+    if count == 0 { return }
+    let spread = std.num.min((count - 1) * 14, place.h - 14)
+    for i in 0..sorted.len() {
+        let offset = if count > 1 { spread * i.to_i64() / (count - 1) } else { 0 }
+        found[sorted[i].1] = place.y + (place.h - spread) / 2 + offset
+    }
+}
+
+priv fn place_part(drawing: Drawing, members: Vec<u64>, arrows: Vec<u64>, boxes: Vec<Size>, labels: Vec<Size>, frames: Vec<i64>) -> Part fails { TooLarge } {
+    let index: Map<u64, u64> = Map.new()
+    for i in 0..members.len() { index.insert(members[i], i) }
+    let paths: Vec<Path> = []
+    let loops: Vec<Option<u64>> = Vec.filled(members.len(), Option<u64>.None)
+    for arrow in arrows {
+        let left = index.lookup(drawing.arrows[arrow].from) ?? 0
+        let right = index.lookup(drawing.arrows[arrow].to) ?? 0
+        if left == right { loops[left] = .Some(arrow) } else { paths.push(Path { arrow, left, right, back: false, slots: [] }) }
+    }
+    let order = untangle(members.len(), mut paths)
+    let ranks = box_columns(members.len(), paths, order)
+
+    // Lanes keep frames apart: 0 is free, 1 is the first frame, 2 is free, 3 is the second frame.
+    let lane_of: Map<u64, u64> = Map.new()
+    for member in members {
+        if drawing.items[member].frame is .Some(frame) && !lane_of.contains(frame) { lane_of.insert(frame, lane_of.len() * 2 + 1) }
+    }
+    let lanes = lane_of.len() * 2 + 1
+    let slots: Vec<Slot> = []
+    let last: u64 = 0
+    for i in 0..members.len() {
+        let size = boxes[members[i]]
+        let w = size.w
+        let h = size.h
+        // A loop and its label sit on top of the box.
+        if loops[i] is .Some(arrow) {
+            w = std.num.max(w, labels[arrow].w)
+            h += LOOP + labels[arrow].h
+        }
+        let lane = if drawing.items[members[i]].frame is .Some(frame) { lane_of.lookup(frame) ?? 0 } else { 0 }
+        slots.push(Slot { item: .Some(i), arrow: 0, label: false, column: ranks[i] * 2, lane, w, h, y: 0, before: [], after: [] })
+        last = std.num.max(last, ranks[i] * 2)
+    }
+    for path in mut paths {
+        let from = slots[path.left].lane
+        let to = slots[path.right].lane
+        let lane = if from == to || from % 2 == 0 { from } else if to > from { from + 1 } else { from - 1 }
+        let previous = path.left
+        // Boxes are in even columns, and labels in odd ones.
+        let middle = (ranks[path.left] + ranks[path.right]) / 2 * 2 + 1
+        for column in ranks[path.left] * 2 + 1..ranks[path.right] * 2 {
+            let label = column == middle
+            let size = if label { labels[path.arrow] } else { Size { w: 0, h: 2 } }
+            let slot = slots.len()
+            if slot >= MAX_SLOTS { fail TooLarge { count: slot } }
+            slots.push(Slot {
+                item: .None, arrow: path.arrow, label, column, lane, w: size.w, h: size.h, y: 0, before: [previous], after: [],
+            })
+            slots[previous].after.push(slot)
+            path.slots.push(slot)
+            previous = slot
+        }
+        slots[previous].after.push(path.right)
+        slots[path.right].before.push(previous)
+    }
+
+    // A first order that keeps linked slots together.
+    let columns: Vec<Vec<u64>> = []
+    for _ in 0..last + 1 { columns.push([]) }
+    let seen: Vec<bool> = Vec.filled(slots.len(), false)
+    for start in order {
+        let stack: Vec<u64> = [start]
+        while !stack.is_empty() {
+            let slot = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            if seen[slot] { continue }
+            seen[slot] = true
+            columns[slots[slot].column].push(slot)
+            let next = slots[slot].after.len()
+            while next > 0 {
+                next -= 1
+                stack.push(slots[slot].after[next])
+            }
+        }
+    }
+    order_columns(mut columns, slots)
+    let height = place_rows(columns, mut slots, lanes)
+
+    // Steep lines need more room between their columns.
+    let starts: Vec<i64> = []
+    let widths: Vec<i64> = []
+    let x: i64 = 0
+    for c in 0..columns.len() {
+        let width: i64 = 0
+        let climb: i64 = 0
+        for slot in columns[c] {
+            width = std.num.max(width, slots[slot].w)
+            for other in slots[slot].after { climb = std.num.max(climb, std.num.max(slots[other].y - slots[slot].y, slots[slot].y - slots[other].y)) }
+        }
+        starts.push(x)
+        widths.push(width)
+        x += width + STUB + std.num.clamp(climb / 8, 14, 90)
+    }
+
+    let part = Part { items: [], labels: [], frames: [], routes: [], size: Size { w: starts[last] + widths[last], h: height } }
+    let places: Vec<Place> = []
+    // The height of the line in each slot that has no box, at the box beside it.
+    let leaving: Vec<i64> = Vec.filled(slots.len(), 0i64)
+    let reaching: Vec<i64> = Vec.filled(slots.len(), 0i64)
+    for i in 0..members.len() {
+        let slot = slots[i]
+        let size = boxes[members[i]]
+        let left = starts[slot.column] + (widths[slot.column] - size.w) / 2
+        let bottom = slot.y - slot.h / 2 + slot.h
+        let place = Place { x: left, y: bottom - size.h, w: size.w, h: size.h }
+        ports(slot.after, slots, place, mut leaving)
+        ports(slot.before, slots, place, mut reaching)
+        if loops[i] is .Some(arrow) {
+            let label = labels[arrow]
+            part.labels.push((arrow, Place { x: left + (size.w - label.w) / 2, y: place.y - LOOP - label.h, w: label.w, h: label.h }))
+        }
+        part.items.push((members[i], place))
+        places.push(place)
+    }
+    for path in paths {
+        let runs: Vec<Run> = []
+        let from = places[path.left]
+        let right_edge = starts[slots[path.left].column] + widths[slots[path.left].column]
+        runs.push(Run { from: from.x + from.w, to: right_edge + STUB, y: leaving[path.slots[0]], cut: .None })
+        for slot in path.slots {
+            let passing = slots[slot]
+            let start = starts[passing.column]
+            let end = start + widths[passing.column]
+            let cut: Option<(i64, i64)> = .None
+            if passing.label {
+                let left = start + (end - start - passing.w) / 2
+                part.labels.push((path.arrow, Place { x: left, y: passing.y - passing.h / 2, w: passing.w, h: passing.h }))
+                cut = .Some((left, left + passing.w))
+            }
+            runs.push(Run { from: start, to: end, y: passing.y, cut })
+        }
+        let to = places[path.right]
+        runs.push(Run { from: starts[slots[path.right].column] - STUB, to: to.x, y: reaching[path.slots[path.slots.len() - 1]], cut: .None })
+        part.routes.push(Route { runs: move runs, back: path.back })
+    }
+
+    let framed = lane_of.keys_view()
+    for frame in framed {
+        let lane = lane_of.lookup(frame) ?? 0
+        let left = part.size.w
+        let right: i64 = 0
+        let top = height
+        let bottom: i64 = 0
+        for slot in slots {
+            if slot.lane != lane { continue }
+            left = std.num.min(left, starts[slot.column] + (widths[slot.column] - slot.w) / 2)
+            right = std.num.max(right, starts[slot.column] + (widths[slot.column] + slot.w) / 2)
+            top = std.num.min(top, slot.y - slot.h / 2)
+            bottom = std.num.max(bottom, slot.y - slot.h / 2 + slot.h)
+        }
+        left -= FRAME_PAD
+        right = std.num.max(right + FRAME_PAD, left + frames[frame] + 2 * PAD_X)
+        part.frames.push((frame, Place { x: left, y: top - FRAME_PAD - FRAME_TITLE, w: right - left, h: bottom - top + 2 * FRAME_PAD + FRAME_TITLE }))
+        part.size.w = std.num.max(part.size.w, right)
+    }
+    move part
+}
