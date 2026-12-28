@@ -29,6 +29,8 @@ pub struct Drawing {
     pub legend: Vec<Meaning>,
     /// Classes that `schema` left out.
     pub omitted: Vec<str>,
+    /// Resources that lack an end to be drawn as arrows.
+    pub incomplete: u64,
 }
 
 /// A class and the color of its resources.
@@ -76,8 +78,8 @@ pub struct Selection {
     pub hide: Vec<str> = [],
     /// Draw these resources as arrows. One that lacks either end stays an item.
     pub edges: Option<Edges> = .None,
-    /// Only resources with these values. Those with the same predicate are alternatives, and
-    /// resources without the predicate stay.
+    /// Only resources with these values. Those with the same predicate are alternatives.
+    /// Resources without the predicate stay, unless `classes` or `edges` names a class that uses it.
     pub conditions: Vec<Condition> = [],
     /// Leave out names and classes that the title or the color already tells, languages if there
     /// is only one, and labels and notes in a schema.
@@ -143,6 +145,9 @@ priv struct Graph {
     links: Vec<Link>,
     // Resources drawn as arrows, with their ends.
     edges: Map<semantic.rdf.Node, Edge>,
+    // Resources that fail a condition. Only their labels are known, to name classes and predicates.
+    excluded: Set<semantic.rdf.Node>,
+    incomplete: u64,
     // Whether names are short.
     compact: bool,
 }
@@ -206,7 +211,8 @@ priv fn add_triple(mut graph: Graph, triple: semantic.rdf.Triple, home: u64, sel
 }
 
 // The resources that fail a condition, and the blank nodes that only they lead to.
-priv fn read_excluded(dataset: semantic.rdf.Dataset, conditions: Vec<Condition>) -> Set<semantic.rdf.Node> {
+priv fn read_excluded(dataset: semantic.rdf.Dataset, selection: Selection) -> Set<semantic.rdf.Node> {
+    let conditions = selection.conditions
     let excluded: Set<semantic.rdf.Node> = Set.new()
     if conditions.is_empty() { return move excluded }
     let graphs: Vec<Vec<semantic.rdf.Triple>> = [dataset.default_graph.clone()]
@@ -224,6 +230,31 @@ priv fn read_excluded(dataset: semantic.rdf.Dataset, conditions: Vec<Condition>)
         }
     }
     for ((node, _), chosen) in met.entries() { if !chosen { let _ = excluded.insert(node.clone()) } }
+
+    // In a class that the selection names, a member without the predicate fails too, if another
+    // member has it. Otherwise the predicate has nothing to do with the class.
+    let named = selection.classes.clone()
+    if selection.edges is .Some(wanted) { named.push(wanted.class.clone()) }
+    let members: Vec<(semantic.rdf.Node, str)> = []
+    let uses: Set<(str, str)> = Set.new()
+    for graph in graphs {
+        for triple in graph {
+            if triple.predicate != TYPE { continue }
+            if triple.object is .Resource(.Iri(class)) && named.contains(class) {
+                members.push((triple.subject.clone(), class.clone()))
+                for condition in conditions {
+                    if met.contains((triple.subject.clone(), condition.predicate.clone())) { let _ = uses.insert((class.clone(), condition.predicate.clone())) }
+                }
+            }
+        }
+    }
+    for (node, class) in members {
+        for condition in conditions {
+            if uses.contains((class.clone(), condition.predicate.clone())) && !met.contains((node.clone(), condition.predicate.clone())) {
+                let _ = excluded.insert(node.clone())
+            }
+        }
+    }
     while true {
         let used: Set<semantic.rdf.Node> = Set.new()
         let orphans: Set<semantic.rdf.Node> = Set.new()
@@ -246,7 +277,7 @@ priv fn read_excluded(dataset: semantic.rdf.Dataset, conditions: Vec<Condition>)
 
 // The resources to draw as arrows, which need both ends. Excluded ends are left out, so an arrow
 // can lose them and not be drawn at all.
-priv fn read_edges(dataset: semantic.rdf.Dataset, wanted: Edges, excluded: Set<semantic.rdf.Node>) -> Map<semantic.rdf.Node, Edge> {
+priv fn read_edges(dataset: semantic.rdf.Dataset, wanted: Edges, excluded: Set<semantic.rdf.Node>) -> (Map<semantic.rdf.Node, Edge>, u64) {
     let edges: Map<semantic.rdf.Node, Edge> = Map.new()
     let graphs = dataset.named_graphs.values_view()
     for pass in 0..2 {
@@ -274,14 +305,18 @@ priv fn read_edges(dataset: semantic.rdf.Dataset, wanted: Edges, excluded: Set<s
         }
     }
     let complete: Map<semantic.rdf.Node, Edge> = Map.new()
+    let incomplete: u64 = 0
     for (node, edge) in move edges.into_entries() {
         if excluded.contains(node) { continue }
         if !edge.from.is_empty() && !edge.to.is_empty() {
             edge.from = edge.from.filter { end => !excluded.contains(end) }
             edge.to = edge.to.filter { end => !excluded.contains(end) }
-            complete.insert(move node, move edge) }
+            complete.insert(move node, move edge)
+        } else {
+            incomplete += 1
+        }
     }
-    move complete
+    (move complete, incomplete)
 }
 
 // Links the ends of the resources drawn as arrows.
@@ -308,24 +343,49 @@ priv fn add_edges(mut graph: Graph, class: str) {
 }
 
 // Whether a triple is about a resource that is drawn as an arrow, or not at all.
-priv fn left_out(graph: Graph, excluded: Set<semantic.rdf.Node>, triple: semantic.rdf.Triple) -> bool {
-    if graph.edges.contains(triple.subject) || excluded.contains(triple.subject) { return true }
-    if triple.object is .Resource(node) { excluded.contains(node) } else { false }
+priv fn left_out(graph: Graph, triple: semantic.rdf.Triple) -> bool {
+    if graph.edges.contains(triple.subject) || graph.excluded.contains(triple.subject) { return true }
+    // A resource keeps its class, even if the class itself is not drawn.
+    if triple.predicate == TYPE { return false }
+    if triple.object is .Resource(node) { graph.excluded.contains(node) } else { false }
+}
+
+// Classes and predicates that are not drawn themselves still give their labels to what is.
+priv fn read_excluded_labels(dataset: semantic.rdf.Dataset, mut graph: Graph) {
+    if graph.excluded.len() == 0 { return }
+    let graphs = dataset.named_graphs.values_view()
+    for i in 0..graphs.len() + 1 {
+        let triples = if i == 0 { dataset.default_graph.view_of() } else { graphs[i - 1].view_of() }
+        for triple in triples {
+            if triple.predicate != LABEL || !graph.excluded.contains(triple.subject) { continue }
+            if triple.object is .Value(literal) {
+                let index = node_index(mut graph, triple.subject)
+                let facts = graph.nodes.values_view_mut()
+                facts[index].labels.push(literal.clone())
+            }
+        }
+    }
 }
 
 priv fn read_graph(dataset: semantic.rdf.Dataset, selection: Selection) -> Graph {
-    let graph = Graph { nodes: Map.new(), links: [], edges: Map.new(), compact: selection.compact }
-    let excluded = read_excluded(dataset, selection.conditions)
-    if selection.edges is .Some(wanted) { graph.edges = read_edges(dataset, wanted, excluded) }
+    let graph = Graph {
+        nodes: Map.new(), links: [], edges: Map.new(), excluded: read_excluded(dataset, selection), incomplete: 0, compact: selection.compact,
+    }
+    if selection.edges is .Some(wanted) {
+        let (edges, incomplete) = read_edges(dataset, wanted, graph.excluded)
+        graph.edges = move edges
+        graph.incomplete = incomplete
+    }
+    if !selection.hide.contains(LABEL) { read_excluded_labels(dataset, mut graph) }
     let seen: Set<semantic.rdf.Triple> = Set.new()
     // Every graph counts for `home`, but a triple that several graphs repeat is drawn once.
     for triple in dataset.default_graph {
-        if !left_out(graph, excluded, triple) && seen.insert(triple.clone()) { add_triple(mut graph, triple, 0, selection) }
+        if !left_out(graph, triple) && seen.insert(triple.clone()) { add_triple(mut graph, triple, 0, selection) }
     }
     let graphs = dataset.named_graphs.values_view()
     for i in 0..graphs.len() {
         for triple in graphs[i] {
-            if left_out(graph, excluded, triple) { continue }
+            if left_out(graph, triple) { continue }
             if seen.insert(triple.clone()) {
                 add_triple(mut graph, triple, i + 1, selection)
             } else if graph.nodes.get_view(triple.subject) is .Some(facts) && facts.home != .Some(i + 1) {
@@ -351,7 +411,7 @@ priv fn nearby(graph: Graph, selection: Selection) -> Vec<bool> {
     // Around an arrow means around its ends.
     let ends = graph.edges.lookup(start)
     for node in nodes {
-        near.push(if ends is .Some(edge) { edge.from.contains(node) || edge.to.contains(node) } else { node == start })
+        near.push(if ends is .Some(edge) { edge.from.contains(node) || edge.to.contains(node) } else { node == start && !graph.excluded.contains(node) })
     }
     let neighbors: Vec<Vec<u64>> = []
     for _ in nodes { neighbors.push([]) }
@@ -709,7 +769,7 @@ pub fn data(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection: S
                     && used.items_view().to_vec().filter({ other => colors.lookup(other) == colors.lookup(main) }).len() == 1
                 if !told { classes.push(iri_title(mut names, graph, class)) }
             }
-            if !classes.is_empty() { item.lines.push("a ${std.text.join(classes, ", ")}") }
+            if !classes.is_empty() { item.lines.push("${if selection.compact { "" } else { "a " }}${std.text.join(classes, ", ")}") }
         }
         let titles: Vec<str> = []
         for predicate in lines[places[i]].keys_view() { titles.push(iri_title(mut names, graph, predicate)) }
@@ -730,7 +790,7 @@ pub fn data(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection: S
             if colors.lookup(class) is .Some(color) { legend.push(Meaning { class: iri_title(mut names, graph, class), color }) }
         }
     }
-    Drawing { items: move items, arrows: move arrows.list, frames: frames.values(), legend: move legend, omitted: [] }
+    Drawing { items: move items, arrows: move arrows.list, frames: frames.values(), legend: move legend, omitted: [], incomplete: graph.incomplete }
 }
 
 priv struct Class {
@@ -843,5 +903,5 @@ pub fn schema(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection:
         write_lines(mut item, lines, titles)
         items.push(move item)
     }
-    Drawing { items: move items, arrows: move arrows.list, frames: [], legend: [], omitted: move omitted }
+    Drawing { items: move items, arrows: move arrows.list, frames: [], legend: [], omitted: move omitted, incomplete: graph.incomplete }
 }

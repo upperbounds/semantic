@@ -34,7 +34,7 @@ A drawing is hard to read beyond about 50 boxes, so `draw` refuses to draw more 
 | --- | --- |
 | `--around TERM` | One resource and those linked to it, in either direction. Add `--depth N` to follow more links |
 | `--class TERM` | Only resources of this class |
-| `--where TERM=VALUE` | Of the resources with this predicate, only those with this value |
+| `--where TERM=VALUE` | Only resources with this value, [where it applies](#choosing-by-value) |
 | `--only TERM` | Only this predicate. Classes and labels are still shown |
 | `--hide TERM` | Everything except this predicate |
 
@@ -53,7 +53,9 @@ Data often describes several times or versions at once. `--where` draws one of t
 ./semantic draw plan.ttl --where ex:phase=ex:Current > current.svg
 ```
 
-This leaves out the resources whose `ex:phase` is something else, and the links to them. Resources without an `ex:phase` stay. The value is a term, or the text of a literal, such as `ex:active=true`. Put a literal that contains a colon in double quotes: `'ex:start="10:30"'`. Repeat the option with the same predicate to allow several values. Conditions on different predicates each apply to the resources that have that predicate.
+This leaves out the resources whose `ex:phase` is something else, and the links to them. Resources without an `ex:phase` stay, because it may not apply to them. If you name a class with `--class` or `--edge`, and some of its members have an `ex:phase`, the members without one are left out too.
+
+The value is a term, or the text of a literal, such as `ex:active=true`. Put a literal that contains a colon in double quotes: `'ex:start="10:30"'`. Repeat the option with the same predicate to allow several values. Conditions on different predicates must all be met, each where it applies. A predicate or a term that the data does not contain is an error, so that a typing mistake cannot draw the wrong thing.
 
 ### Resources that stand for links
 
@@ -64,7 +66,7 @@ Some resources describe a link rather than a thing: a flow from one system to an
   --edge ex:DataFlow --edge-from ex:fromSystem --edge-to ex:toSystem --edge-label ex:carries > flows.svg
 ```
 
-`--edge` names the class, and `--edge-from` and `--edge-to` the predicates that lead to the two ends. The arrow shows the values of `--edge-label`; without that, or without a value, it shows the resource's own label or name. Its other facts are not shown. A resource that lacks an end stays a box. If some lead to resources outside the drawing, the box at the other end says how many. To choose among them, use `--where`. `--only` and `--hide` do not affect these arrows. To draw nothing but these arrows between plain boxes, add `--only` with one of their own predicates, such as `--only ex:carries`.
+`--edge` names the class, and `--edge-from` and `--edge-to` the predicates that lead to the two ends. The arrow shows the values of `--edge-label`; without that, or without a value, it shows the resource's own label or name. Its other facts are not shown. A resource that lacks an end stays a box; a message says how many do. To leave those out, name the classes to draw with `--class`. If some lead to resources outside the drawing, the box at the other end says how many. To choose among them, use `--where`. `--only` and `--hide` do not affect these arrows. To draw nothing but these arrows between plain boxes, add `--only` with one of their own predicates, such as `--only ex:carries`.
 
 ### Any other choice
 

@@ -86,6 +86,7 @@ test "resources that stand for links are drawn as arrows" {
     // Links to a flow become text, and a flow without both ends stays a box.
     assert drawing.items[1].lines.contains("ex:uses ex:f1")
     assert titles(draw(FLOWS, Selection { edges: .Some(flows()) })?).contains("ex:f4")
+    assert draw(FLOWS, Selection { edges: .Some(flows()) })?.incomplete == 1
     // A flow counts as one link, and naming one starts from its ends.
     assert titles(draw(FLOWS, Selection { edges: .Some(flows()), around: .Some(.Iri("urn:ex:b")), depth: 1 })?) == "ex:a ex:b"
     assert titles(draw(FLOWS, Selection { edges: .Some(flows()), around: .Some(.Iri("urn:ex:f3")), depth: 0 })?) == "ex:a ex:c"
@@ -104,9 +105,9 @@ test "conditions choose among the resources with a predicate" {
         ([to_a.clone()], "ex:c>ex:a Backup"),
         // The same predicate offers a choice.
         ([to_a.clone(), to_c.clone()], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices; ex:c>ex:a Backup"),
-        // Only one flow has the other predicate, so the rest need no value for it.
-        ([to_a.clone(), to_c.clone(), needs_value("daily", "false", true)], "ex:c>ex:a Backup"),
-        ([needs_value("daily", "true", true)], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices; ex:c>ex:a Backup"),
+        // Some flows have the other predicate, so all of them need it, but systems do not.
+        ([to_a.clone(), to_c.clone(), needs_value("daily", "false", true)], ""),
+        ([needs_value("daily", "true", true)], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices"),
     ]
     for (conditions, expected) in cases {
         let drawing = draw(FLOWS, Selection { edges: .Some(flows()), conditions: conditions.clone(), classes: ["urn:ex:System"] })?
@@ -125,6 +126,24 @@ test "conditions choose among the resources with a predicate" {
     assert overview(text, Selection { conditions: [needs_value("phase", "urn:ex:Current", false)] })?.items[0].lines[0] == "1 resource"
     // Leaving out a class does not change the color of another.
     assert current.items[0].color == draw(text, Selection {})?.items[0].color
+}
+
+test "a condition does not change the classes or names of what stays" {
+    let text = """
+        @prefix ex: <urn:ex:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:a a ex:T ; rdfs:label "Buying" ; ex:p ex:b .
+        ex:b a ex:T ; rdfs:label "Buying" . ex:c a ex:T ; rdfs:label "Selling" . ex:d a ex:T .
+        ex:T rdfs:label "Thing" . ex:p rdfs:label "part of" .
+        """
+    let buying: Vec<Condition> = [Condition { predicate: LABEL, value: "Buying", literal: true }]
+    let drawing = draw(text, Selection { classes: ["urn:ex:T"], conditions: buying.clone() })?
+    assert titles(drawing) == "Buying Buying"
+    assert drawing.items[0].lines == ["ex:a", "a Thing"] && drawing.arrows[0].label == "part of"
+    // Without the class, a resource that has no label stays. The class itself is still not drawn.
+    assert titles(draw(text, Selection { conditions: buying.clone() })?) == "Buying Buying ex:d"
+    assert draw(text, Selection { conditions: buying.clone(), around: .Some(.Iri("urn:ex:T")) })?.items.is_empty()
+    assert overview(text, Selection { classes: ["urn:ex:T"], conditions: buying.clone() })?.items[0].lines[0] == "2 resources"
 }
 
 test "a box counts the arrows that lead out of the drawing" {
@@ -155,14 +174,14 @@ test "a compact drawing moves classes to a legend" {
     let drawing = draw(PEOPLE, Selection { compact: true })?
     assert drawing.items[0].lines == ["ex:age 34", "label Anna @de"]
     // The legend cannot tell that Bob is also a boss.
-    assert drawing.items[1].lines == ["a ex:Boss", "ex:age 28"]
+    assert drawing.items[1].lines == ["ex:Boss", "ex:age 28"]
     assert drawing.legend.map({ meaning => meaning.class.clone() }) == ["ex:Person", "ex:Company"]
     assert draw(PEOPLE, Selection {})?.legend.is_empty()
     // Nor which class it is when two share a color.
     let same: Map<str, u64> = Map.new()
     same.insert("urn:ex:Company", 3)
     same.insert("urn:ex:Person", 3)
-    assert draw(PEOPLE, Selection { compact: true, colors: move same })?.items[3].lines == ["a ex:Company"]
+    assert draw(PEOPLE, Selection { compact: true, colors: move same })?.items[3].lines == ["ex:Company"]
     let text = mermaid(drawing)
     assert text.contains("    subgraph legend[\"Colors\"]\n        l0[\"ex:Person\"]:::c")
     assert dot(drawing).contains("        l1 [label=\"ex:Company\", fillcolor=")

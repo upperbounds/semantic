@@ -23,6 +23,7 @@ GitHub Actions checks, tests, and builds with Blood 0.0.25 on Linux x86-64 and A
 
 3. The **Release** workflow checks that the versions match the tag, runs CI, and creates a draft release with the Linux and macOS archives and their checksums.
 4. Edit the generated notes on GitHub, then publish the draft. The README's download links do not work until then.
+5. In another pull request, set the next version with `-dev`, such as `0.7.0-dev`, in the `package.blood` and `main.blood` files. Leave the README, which links to the release. This way, `--version` tells a build of `main` from the release before it.
 
 The macOS executables have only an ad hoc signature and are not notarized. Gatekeeper may block them if the archive is downloaded with a browser, so the install instructions should use `curl`.
 
