@@ -31,8 +31,84 @@ test "literals and classes are text in a box, and links between two boxes share 
 }
 
 test "color follows the most common class, whatever order the classes have" {
-    let drawing = draw("@prefix ex: <urn:ex:> . ex:a a ex:T . ex:b a ex:U, ex:T . ex:c a ex:T, ex:U . ex:d a ex:V ; ex:p ex:e .", Selection {})?
-    assert drawing.items.map({ item => item.color }) == [.Some(0), .Some(0), .Some(0), .Some(1), .None]
+    let colors = draw("@prefix ex: <urn:ex:> . ex:a a ex:T . ex:b a ex:U, ex:T . ex:c a ex:T, ex:U . ex:d a ex:V ; ex:p ex:e .", Selection {})?.items.map { item => item.color }
+    assert colors[0].is_some() && colors[1] == colors[0] && colors[2] == colors[0]
+    assert colors[3].is_some() && colors[3] != colors[0] && colors[4].is_none()
+}
+
+test "a class keeps its color when something else is drawn" {
+    let all = draw(PEOPLE, Selection {})?
+    let company = draw(PEOPLE, Selection { classes: ["urn:ex:Company"] })?
+    assert company.items[0].color == all.items[3].color
+    assert overview(PEOPLE, Selection {})?.items[2].color == all.items[3].color
+    let chosen: Map<str, u64> = Map.new()
+    chosen.insert("urn:ex:Company", 3)
+    chosen.insert("urn:ex:Person", 3)
+    let painted = draw(PEOPLE, Selection { colors: move chosen })?
+    assert painted.items[0].color == .Some(3) && painted.items[3].color == .Some(3)
+}
+
+test "properties and classes show their labels" {
+    let drawing = draw("""
+        @prefix ex: <urn:ex:> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:a a ex:T ; ex:p ex:b ; ex:q 1 ; ex:r 2 .
+        ex:b a ex:T .
+        ex:T rdfs:label "Thing" . ex:p rdfs:label "comes before"@en . ex:q rdfs:label "size" . ex:r rdfs:label "size" .
+        """, Selection { classes: ["urn:ex:T"] })?
+    assert drawing.arrows[0].label == "comes before"
+    // Two properties with the same label stay apart.
+    assert drawing.items[0].lines == ["a Thing", "size 1", "size 2"]
+}
+
+priv const FLOWS: str = """
+    @prefix ex: <urn:ex:> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    ex:a a ex:System . ex:b a ex:System ; ex:uses ex:f1 . ex:c a ex:System .
+    ex:f1 a ex:Flow ; ex:from ex:a ; ex:to ex:b, ex:c ; ex:carries ex:orders, "prices" ; ex:daily true .
+    ex:f2 a ex:Flow ; ex:from ex:a ; ex:to ex:b ; ex:carries ex:orders .
+    ex:f3 a ex:Flow ; rdfs:label "Backup" ; ex:from ex:c ; ex:to ex:a .
+    ex:f4 a ex:Flow ; ex:from ex:c .
+    ex:orders rdfs:label "Orders" .
+    """
+
+priv fn flows() -> Edges { Edges { class: "urn:ex:Flow", from: "urn:ex:from", to: "urn:ex:to", label: .Some("urn:ex:carries") } }
+
+priv fn arrow_texts(drawing: Drawing) -> str {
+    std.text.join(drawing.arrows.map { arrow => "${drawing.items[arrow.from].title}>${drawing.items[arrow.to].title} ${arrow.label}" }, "; ")
+}
+
+test "resources that stand for links are drawn as arrows" {
+    let systems: Vec<str> = ["urn:ex:System"]
+    let drawing = draw(FLOWS, Selection { edges: .Some(flows()), classes: systems.clone() })?
+    assert titles(drawing) == "ex:a ex:b ex:c"
+    assert arrow_texts(drawing) == "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices; ex:c>ex:a Backup"
+    // Links to a flow become text, and a flow without both ends stays a box.
+    assert drawing.items[1].lines.contains("ex:uses ex:f1")
+    assert titles(draw(FLOWS, Selection { edges: .Some(flows()) })?).contains("ex:f4")
+    // A flow counts as one link, and naming one starts from its ends.
+    assert titles(draw(FLOWS, Selection { edges: .Some(flows()), around: .Some(.Iri("urn:ex:b")), depth: 1 })?) == "ex:a ex:b"
+    assert titles(draw(FLOWS, Selection { edges: .Some(flows()), around: .Some(.Iri("urn:ex:f3")), depth: 0 })?) == "ex:a ex:c"
+    let classes = overview(FLOWS, Selection { edges: .Some(flows()), classes: systems.clone() })?
+    assert arrow_texts(classes) == "ex:System>ex:System ex:Flow (4)"
+}
+
+test "a compact drawing moves classes to a legend" {
+    let drawing = draw(PEOPLE, Selection { compact: true })?
+    assert drawing.items[0].lines == ["ex:age 34", "rdfs:label Anna @de"]
+    // The legend cannot tell that Bob is also a boss.
+    assert drawing.items[1].lines == ["a ex:Boss", "ex:age 28"]
+    assert drawing.legend.map({ meaning => meaning.class.clone() }) == ["ex:Person", "ex:Company"]
+    assert draw(PEOPLE, Selection {})?.legend.is_empty()
+    // Nor which class it is when two share a color.
+    let same: Map<str, u64> = Map.new()
+    same.insert("urn:ex:Company", 3)
+    same.insert("urn:ex:Person", 3)
+    assert draw(PEOPLE, Selection { compact: true, colors: move same })?.items[3].lines == ["a ex:Company"]
+    let text = mermaid(drawing)
+    assert text.contains("    subgraph legend[\"Colors\"]\n        l0[\"ex:Person\"]:::c")
+    assert dot(drawing).contains("        l1 [label=\"ex:Company\", fillcolor=")
+    assert svg(drawing)?.contains(">ex:Company</text>")
 }
 
 test "a drawing starts from one resource and follows links both ways" {
@@ -66,15 +142,21 @@ test "a selection over the limit is refused with its size" {
 }
 
 test "long text and long lists say that they are cut" {
-    let drawing = draw("<urn:a> <urn:p> 1, 2, 3, 4, 5 ; <urn:q> \"0123456789012345678901234567890123456789é\", \"a\\nb\" .", Selection {})?
+    let drawing = draw("<urn:a> <urn:p> 1, 2, 3, 4, 5 ; <urn:q> \"${std.text.join(Vec.filled(8, "0123456789"), "")}é\", \"a\\nb\" .", Selection {})?
     assert drawing.items[0].lines == [
-        "<urn:p> 1, 2, 3, … 2 more", "<urn:q> 0123456789012345678901234567890123456789…, a b",
+        "<urn:p> 1, 2, 3, … 2 more", "<urn:q> ${std.text.join(Vec.filled(8, "0123456789"), "")}…, a b",
     ]
     let text = "<urn:a> <urn:p0> 0"
     for i in 1..12 { text.push(" ; <urn:p$i> $i") }
     text.push(" .")
     let lines = draw(text, Selection {})?.items[0].lines
     assert lines.len() == 10 && lines[9] == "… 3 more properties"
+}
+
+test "long text continues on the next line" {
+    assert wrap("New products for the shop are created in the catalog", 40) == ["New products for the shop are created in", "the catalog"]
+    assert wrap("abcdefgh ij", 5) == ["abcde", "fgh", "ij"]
+    assert wrap("", 5) == [""]
 }
 
 test "a named graph frames what only it describes" {
@@ -85,8 +167,12 @@ test "a named graph frames what only it describes" {
 
 test "the schema counts resources, properties, and links by class" {
     let drawing = overview(PEOPLE, Selection {})?
-    assert titles(drawing) == "ex:Person ex:Boss no class ex:Company"
-    assert drawing.items[0].lines == ["2 resources", "rdfs:label (2)", "ex:age (2)"]
+    assert titles(drawing) == "ex:Person ex:Boss ex:Company"
+    assert drawing.omitted == ["no class"]
+    assert titles(overview(PEOPLE, Selection { all: true })?) == "ex:Person ex:Boss no class ex:Company"
+    // With nothing else to show, nothing is left out.
+    assert titles(overview("<urn:a> a <http://www.w3.org/2002/07/owl#Class> .", Selection {})?) == "owl:Class"
+    assert drawing.items[0].lines == ["2 resources", "rdfs:label (2)", "ex:age (2)", "ex:knows to no class (1)"]
     assert drawing.items[1].lines == ["1 resource", "ex:age (1)"]
     assert drawing.arrows[0].label == "ex:knows (1), ex:likes (1)"
     assert drawing.arrows[0].from == 0 && drawing.arrows[0].to == 0
@@ -102,14 +188,14 @@ test "Mermaid and DOT text escape labels" {
         flowchart LR
             n1(["[ ]"])
             subgraph g0["ex:g"]
-                n0["ex:a<br/>a ex:T<br/>ex:p #60;b#62;#quot;#35;1#92;#124;#96;#38;"]:::c0
+                n0["ex:a<br/>a ex:T<br/>ex:p #60;b#62;#quot;#35;1#92;#124;#96;#38;"]:::c5
             end
             n0 -->|"ex:p"| n1
-            classDef c0 fill:#ddf4ff,stroke:#0969da,color:#1f2328
+            classDef c5 fill:#fff1e5,stroke:#bc4c00,color:#1f2328
 
         """
     let graphviz = dot(drawing)
-    assert graphviz.contains("        n0 [label=\"ex:a\\na ex:T\\nex:p <b>\\\"#1\\\\|`&\", fillcolor=\"#ddf4ff\", color=\"#0969da\"]\n")
+    assert graphviz.contains("        n0 [label=\"ex:a\\na ex:T\\nex:p <b>\\\"#1\\\\|`&\", fillcolor=\"#fff1e5\", color=\"#bc4c00\"]\n")
     assert graphviz.contains("    subgraph cluster_g0 {\n        label=\"ex:g\"\n")
     assert graphviz.contains("    n0 -> n1 [label=\"ex:p\"]\n")
 }

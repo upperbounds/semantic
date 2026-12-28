@@ -6,7 +6,7 @@ pub struct Item {
     pub lines: Vec<str>,
     /// A blank node, or resources without a class.
     pub anonymous: bool,
-    /// Items with the same class share a color, numbered from 0. Later classes have none.
+    /// The color of its class, as an index into `COLOR_NAMES`.
     pub color: Option<u64>,
     /// The index of the frame around it.
     pub frame: Option<u64>,
@@ -25,6 +25,26 @@ pub struct Drawing {
     pub arrows: Vec<Arrow>,
     /// Titles of the named graphs that frame some items.
     pub frames: Vec<str>,
+    /// What the colors mean, when the items do not say it themselves.
+    pub legend: Vec<Meaning>,
+    /// Classes that `schema` left out.
+    pub omitted: Vec<str>,
+}
+
+/// A class and the color of its resources.
+pub struct Meaning {
+    pub class: str,
+    pub color: u64,
+}
+
+/// Resources that stand for a link, such as a flow from one system to another. Terms are full IRIs.
+pub struct Edges {
+    pub class: str,
+    /// The predicates that lead to the two ends.
+    pub from: str,
+    pub to: str,
+    /// The predicate with the text for the arrow. Without it, the arrow shows the resource's name.
+    pub label: Option<str> = .None,
 }
 
 /// The part of a dataset to draw. Terms are full IRIs.
@@ -37,6 +57,14 @@ pub struct Selection {
     /// Only these predicates. Empty means all. Classes and labels are still shown.
     pub only: Vec<str> = [],
     pub hide: Vec<str> = [],
+    /// Draw these resources as arrows. One that lacks either end stays an item.
+    pub edges: Option<Edges> = .None,
+    /// Leave out names and classes that the title or the color already tells.
+    pub compact: bool = false,
+    /// Include resources without a class, and the classes of RDF, RDFS, and OWL, in a schema.
+    pub all: bool = false,
+    /// Chosen colors for classes, as indexes into `COLOR_NAMES`.
+    pub colors: Map<str, u64> = Map.new(),
     /// Most items to draw.
     pub limit: u64 = 50,
 }
@@ -46,13 +74,18 @@ pub struct TooLarge {
     pub count: u64,
 }
 
-/// The number of colors that items can have.
-pub const COLORS: u64 = 8
+/// The colors that items can have.
+pub const COLOR_NAMES: Vec<str> = ["blue", "green", "yellow", "red", "purple", "orange", "teal", "gray"]
 
 priv const TYPE: str = "${semantic.rdf.RDF}type"
-priv const LABEL: str = "http://www.w3.org/2000/01/rdf-schema#label"
-// Longest text and most values and lines to show in one item.
-priv const MAX_TEXT: u64 = 40
+priv const RDFS: str = "http://www.w3.org/2000/01/rdf-schema#"
+priv const OWL: str = "http://www.w3.org/2002/07/owl#"
+priv const LABEL: str = "${RDFS}label"
+// Longest texts, and most values and lines, to show in one item.
+priv const MAX_TITLE: u64 = 120
+priv const MAX_TEXT: u64 = 80
+// Longer IRIs without a prefix are shown by their last part.
+priv const MAX_IRI: u64 = 40
 priv const MAX_VALUES: u64 = 3
 priv const MAX_LINES: u64 = 10
 
@@ -75,20 +108,31 @@ priv struct Facts {
 priv struct Link {
     from: u64,
     to: u64,
+    // The class, for a resource drawn as an arrow.
     predicate: str,
+    // What to write instead of the predicate's name.
+    texts: Vec<semantic.rdf.Object>,
 }
 
 priv struct Graph {
     nodes: Map<semantic.rdf.Node, Facts>,
     links: Vec<Link>,
+    // Resources drawn as arrows, with their ends.
+    edges: Map<semantic.rdf.Node, Edge>,
+}
+
+priv struct Edge {
+    from: Vec<semantic.rdf.Node>,
+    to: Vec<semantic.rdf.Node>,
+    texts: Vec<semantic.rdf.Object>,
+    labels: Vec<semantic.rdf.Literal>,
 }
 
 /// `prefixes` and the usual names for the RDF vocabularies that it leaves undeclared.
 pub fn with_common_prefixes(prefixes: Map<str, str>) -> Map<str, str> {
     let all = prefixes.clone()
     let common: Vec<(str, str)> = [
-        ("rdf", semantic.rdf.RDF), ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
-        ("owl", "http://www.w3.org/2002/07/owl#"), ("xsd", semantic.rdf.XSD),
+        ("rdf", semantic.rdf.RDF), ("rdfs", RDFS), ("owl", OWL), ("xsd", semantic.rdf.XSD),
     ]
     for (name, iri) in common {
         if !all.contains(name) { all.insert(name.clone(), iri.clone()) }
@@ -130,21 +174,80 @@ priv fn add_triple(mut graph: Graph, triple: semantic.rdf.Triple, home: u64, sel
             let to = node_index(mut graph, node)
             let targets = graph.nodes.values_view_mut()
             targets[to].mentioned = true
-            graph.links.push(Link { from, to, predicate: triple.predicate.clone() })
+            graph.links.push(Link { from, to, predicate: triple.predicate.clone(), texts: [] })
         },
     }
 }
 
+// The resources to draw as arrows, which need both ends.
+priv fn read_edges(dataset: semantic.rdf.Dataset, wanted: Edges) -> Map<semantic.rdf.Node, Edge> {
+    let edges: Map<semantic.rdf.Node, Edge> = Map.new()
+    let graphs = dataset.named_graphs.values_view()
+    for pass in 0..2 {
+        for i in 0..graphs.len() + 1 {
+            let triples = if i == 0 { dataset.default_graph.view_of() } else { graphs[i - 1].view_of() }
+            for triple in triples {
+                if pass == 0 {
+                    if triple.predicate == TYPE && triple.object == .Resource(.Iri(wanted.class.clone())) {
+                        let _ = edges.ensure(triple.subject.clone(), Edge { from: [], to: [], texts: [], labels: [] })
+                    }
+                    continue
+                }
+                if !edges.contains(triple.subject) { continue }
+                let index = edges.ensure(triple.subject.clone(), Edge { from: [], to: [], texts: [], labels: [] })
+                let known = edges.values_view_mut()
+                if triple.object is .Resource(node) {
+                    if triple.predicate == wanted.from && !known[index].from.contains(node) { known[index].from.push(node.clone()) }
+                    if triple.predicate == wanted.to && !known[index].to.contains(node) { known[index].to.push(node.clone()) }
+                }
+                if triple.predicate == LABEL && triple.object is .Value(literal) { known[index].labels.push(literal.clone()) }
+                if wanted.label == .Some(triple.predicate.clone()) && !known[index].texts.contains(triple.object) {
+                    known[index].texts.push(triple.object.clone())
+                }
+            }
+        }
+    }
+    let complete: Map<semantic.rdf.Node, Edge> = Map.new()
+    for (node, edge) in move edges.into_entries() {
+        if !edge.from.is_empty() && !edge.to.is_empty() { complete.insert(move node, move edge) }
+    }
+    move complete
+}
+
+// Links the ends of the resources drawn as arrows.
+priv fn add_edges(mut graph: Graph, class: str) {
+    let nodes = graph.edges.keys_view().to_vec()
+    for node in nodes {
+        let .Some(edge) = graph.edges.lookup(node) else { continue }
+        let texts = edge.texts.clone()
+        if texts.is_empty() {
+            texts.push(if best_label(edge.labels) is .Some(best) { .Value(edge.labels[best].clone()) } else { .Resource(node.clone()) })
+        }
+        for start in edge.from {
+            for end in edge.to {
+                let from = node_index(mut graph, start)
+                let to = node_index(mut graph, end)
+                let facts = graph.nodes.values_view_mut()
+                facts[from].mentioned = true
+                facts[to].mentioned = true
+                graph.links.push(Link { from, to, predicate: class.clone(), texts: texts.clone() })
+            }
+        }
+    }
+}
+
 priv fn read_graph(dataset: semantic.rdf.Dataset, selection: Selection) -> Graph {
-    let graph = Graph { nodes: Map.new(), links: [] }
+    let graph = Graph { nodes: Map.new(), links: [], edges: Map.new() }
+    if selection.edges is .Some(wanted) { graph.edges = read_edges(dataset, wanted) }
     let seen: Set<semantic.rdf.Triple> = Set.new()
     // Every graph counts for `home`, but a triple that several graphs repeat is drawn once.
     for triple in dataset.default_graph {
-        if seen.insert(triple.clone()) { add_triple(mut graph, triple, 0, selection) }
+        if !graph.edges.contains(triple.subject) && seen.insert(triple.clone()) { add_triple(mut graph, triple, 0, selection) }
     }
     let graphs = dataset.named_graphs.values_view()
     for i in 0..graphs.len() {
         for triple in graphs[i] {
+            if graph.edges.contains(triple.subject) { continue }
             if seen.insert(triple.clone()) {
                 add_triple(mut graph, triple, i + 1, selection)
             } else if graph.nodes.get_view(triple.subject) is .Some(facts) && facts.home != .Some(i + 1) {
@@ -154,6 +257,7 @@ priv fn read_graph(dataset: semantic.rdf.Dataset, selection: Selection) -> Graph
             }
         }
     }
+    if selection.edges is .Some(wanted) { add_edges(mut graph, wanted.class) }
     move graph
 }
 
@@ -161,12 +265,16 @@ priv fn read_graph(dataset: semantic.rdf.Dataset, selection: Selection) -> Graph
 priv fn nearby(graph: Graph, selection: Selection) -> Vec<bool> {
     let facts = graph.nodes.values_view()
     let near: Vec<bool> = []
+    let nodes = graph.nodes.keys_view()
     let .Some(start) = selection.around else {
-        for known in facts { near.push(known.mentioned) }
+        for i in 0..nodes.len() { near.push(facts[i].mentioned && !graph.edges.contains(nodes[i])) }
         return move near
     }
-    let nodes = graph.nodes.keys_view()
-    for node in nodes { near.push(node == start) }
+    // Around an arrow means around its ends.
+    let ends = graph.edges.lookup(start)
+    for node in nodes {
+        near.push(if ends is .Some(edge) { edge.from.contains(node) || edge.to.contains(node) } else { node == start })
+    }
     let neighbors: Vec<Vec<u64>> = []
     for _ in nodes { neighbors.push([]) }
     for link in graph.links {
@@ -180,7 +288,7 @@ priv fn nearby(graph: Graph, selection: Selection) -> Vec<bool> {
         let next: Vec<u64> = []
         for at in edge {
             for other in neighbors[at] {
-                if !near[other] {
+                if !near[other] && !graph.edges.contains(nodes[other]) {
                     near[other] = true
                     next.push(other)
                 }
@@ -192,14 +300,14 @@ priv fn nearby(graph: Graph, selection: Selection) -> Vec<bool> {
     move near
 }
 
-// One line of at most MAX_TEXT characters.
-priv fn clip(text: str) -> str {
+// One line of at most `max` characters.
+priv fn clip(text: str, max: u64) -> str {
     let out = ""
     let count: u64 = 0
     let at: u64 = 0
     while at < text.len() {
         let d = std.text.decode_char(text, at)
-        if count == MAX_TEXT {
+        if count == max {
             out.push("…")
             break
         }
@@ -214,13 +322,13 @@ priv fn clip(text: str) -> str {
 priv fn iri_name(mut names: semantic.internal.names.Names, iri: str) -> str {
     let name = ""
     names.write_iri(mut name, iri)
-    if !name.starts_with("<") || iri.len() <= MAX_TEXT { return clip(name) }
+    if !name.starts_with("<") || iri.len() <= MAX_IRI { return clip(name, MAX_TEXT) }
     let end = if iri.ends_with("/") || iri.ends_with("#") { iri.len() - 1 } else { iri.len() }
     let start: u64 = 0
     for i in 0..end {
         if iri.byte(i) == '/' || iri.byte(i) == '#' { start = i + 1 }
     }
-    clip("…${iri[start..iri.len()]}")
+    clip("…${iri[start..iri.len()]}", MAX_TEXT)
 }
 
 priv fn node_name(mut names: semantic.internal.names.Names, node: semantic.rdf.Node) -> str {
@@ -230,8 +338,25 @@ priv fn node_name(mut names: semantic.internal.names.Names, node: semantic.rdf.N
     }
 }
 
+// The label that the data gives a resource, or its name.
+priv fn node_title(mut names: semantic.internal.names.Names, graph: Graph, node: semantic.rdf.Node) -> str {
+    let labels = if graph.edges.lookup(node) is .Some(edge) {
+        edge.labels.clone()
+    } else if graph.nodes.get_view(node) is .Some(facts) {
+        facts.labels.clone()
+    } else {
+        []
+    }
+    if best_label(labels) is .Some(best) { return clip(labels[best].lexical, MAX_TEXT) }
+    node_name(mut names, node)
+}
+
+priv fn iri_title(mut names: semantic.internal.names.Names, graph: Graph, iri: str) -> str {
+    node_title(mut names, graph, .Iri(iri.clone()))
+}
+
 priv fn literal_text(literal: semantic.rdf.Literal) -> str {
-    let text = clip(literal.lexical)
+    let text = clip(literal.lexical, MAX_TEXT)
     if literal.kind is .Language(tag) { "$text @$tag" } else { move text }
 }
 
@@ -253,26 +378,52 @@ priv fn add_line(mut lines: Map<str, Vec<str>>, name: str, move value: str) {
     lines.push_at(index, move value)
 }
 
-// Joins the values of each name, and says how many it leaves out.
-priv fn write_lines(mut item: Item, lines: Map<str, Vec<str>>) {
-    let names = lines.keys_view()
+// Joins the values of each predicate, and says how many it leaves out.
+priv fn write_lines(mut item: Item, lines: Map<str, Vec<str>>, titles: Vec<str>) {
     let values = lines.values_view()
-    let shown = if names.len() > MAX_LINES { MAX_LINES - 1 } else { names.len() }
+    let shown = if titles.len() > MAX_LINES { MAX_LINES - 1 } else { titles.len() }
     for i in 0..shown {
         let count = std.num.min(values[i].len(), MAX_VALUES)
         let text = std.text.join(values[i].slice(0, count), ", ")
         if values[i].len() > count { text.push(", … ${values[i].len() - count} more") }
-        item.lines.push("${names[i]} $text")
+        item.lines.push("${titles[i]} $text")
     }
-    if names.len() > shown { item.lines.push("… ${names.len() - shown} more properties") }
+    if titles.len() > shown { item.lines.push("… ${titles.len() - shown} more properties") }
 }
 
-priv fn color(mut colors: Map<str, u64>, class: str) -> Option<u64> {
-    if colors.lookup(class) is .Some(known) { return .Some(known) }
-    if colors.len() >= COLORS { return .None }
-    let next = colors.len()
-    colors.insert(class.clone(), next)
-    .Some(next)
+// A color for every class in the data, drawn or not, so that selecting something else does not
+// change them. The IRI picks the color. Classes only share one when there are more than colors.
+priv fn class_colors(graph: Graph, chosen: Map<str, u64>) -> Map<str, u64> {
+    let classes: Set<str> = Set.new()
+    for facts in graph.nodes.values_view() { for class in facts.classes { let _ = classes.insert(class.clone()) } }
+    let sorted: Vec<str> = classes.items_view().to_vec()
+    sorted.sort()
+    let count = COLOR_NAMES.len()
+    let taken: Vec<bool> = Vec.filled(count, false)
+    let colors: Map<str, u64> = Map.new()
+    for class in sorted {
+        if chosen.lookup(class) is .Some(color) {
+            taken[color] = true
+            colors.insert(class.clone(), color)
+        }
+    }
+    for class in sorted {
+        if colors.contains(class) { continue }
+        // FNV-1a, which must never change, or drawings would.
+        let hash: u64 = 2166136261
+        for byte in std.bytes.of_str(class) { hash = ((hash ^ byte.to_u64()) * 16777619) & 0xFFFFFFFF }
+        let color = hash % count
+        for step in 0..count {
+            let next = (hash + step) % count
+            if !taken[next] {
+                color = next
+                break
+            }
+        }
+        taken[color] = true
+        colors.insert(class.clone(), color)
+    }
+    move colors
 }
 
 // The class that most of the drawn items have, so that the order of a resource's classes does not
@@ -290,16 +441,22 @@ priv fn main_class(totals: Map<str, u64>, classes: Vec<str>) -> str {
 // Several links between the same two items share an arrow.
 priv struct Arrows {
     list: Vec<Arrow>,
+    // The texts of each arrow, which show only once.
+    texts: Vec<Vec<str>>,
     known: Map<(u64, u64), u64>,
 }
 
 priv fn add_arrow(mut arrows: Arrows, from: u64, to: u64, label: str) {
     if arrows.known.lookup((from, to)) is .Some(index) {
-        arrows.list[index].label.push(", $label")
+        if !arrows.texts[index].contains(label) {
+            arrows.list[index].label.push(", $label")
+            arrows.texts[index].push(label.clone())
+        }
         return
     }
     arrows.known.insert((from, to), arrows.list.len())
     arrows.list.push(Arrow { from, to, label: label.clone() })
+    arrows.texts.push([label.clone()])
 }
 
 priv fn has_class(facts: Facts, classes: Vec<str>) -> bool {
@@ -327,7 +484,7 @@ pub fn data(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection: S
     if count > selection.limit { fail TooLarge { count } }
 
     let names = semantic.internal.names.Names.new(with_common_prefixes(prefixes))
-    let arrows = Arrows { list: [], known: Map.new() }
+    let arrows = Arrows { list: [], texts: [], known: Map.new() }
     let lines: Vec<Map<str, Vec<str>>> = []
     for _ in 0..count { lines.push(Map.new()) }
     let totals: Map<str, u64> = Map.new()
@@ -335,21 +492,33 @@ pub fn data(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection: S
         if !drawn[i] { continue }
         for class in facts[i].classes { add_count(mut totals, class) }
         for value in facts[i].values {
-            add_line(mut lines[places[i]], iri_name(mut names, value.predicate), literal_text(value.literal))
+            add_line(mut lines[places[i]], value.predicate, literal_text(value.literal))
         }
     }
     for link in graph.links {
         if !drawn[link.from] { continue }
-        let predicate = iri_name(mut names, link.predicate)
-        if drawn[link.to] {
-            add_arrow(mut arrows, places[link.from], places[link.to], predicate)
-        } else {
-            add_line(mut lines[places[link.from]], predicate, node_name(mut names, nodes[link.to]))
+        if !drawn[link.to] {
+            add_line(mut lines[places[link.from]], link.predicate, node_title(mut names, graph, nodes[link.to]))
+            continue
         }
+        let texts: Vec<str> = []
+        for text in link.texts {
+            texts.push(match text {
+                .Value(literal) => clip(literal.lexical, MAX_TEXT),
+                .Resource(node) => node_title(mut names, graph, node),
+            })
+        }
+        if texts.is_empty() { texts.push(iri_title(mut names, graph, link.predicate)) }
+        for text in texts { add_arrow(mut arrows, places[link.from], places[link.to], text) }
     }
 
     let items: Vec<Item> = []
-    let colors: Map<str, u64> = Map.new()
+    let colors = class_colors(graph, selection.colors)
+    // The classes that color something, which a compact drawing names in its legend.
+    let used: Set<str> = Set.new()
+    for i in 0..nodes.len() {
+        if drawn[i] && !facts[i].classes.is_empty() { let _ = used.insert(main_class(totals, facts[i].classes)) }
+    }
     let graph_names = dataset.named_graphs.keys_view()
     let frames: Map<u64, str> = Map.new()
     for i in 0..nodes.len() {
@@ -358,26 +527,40 @@ pub fn data(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection: S
         let item = Item { title: node_name(mut names, nodes[i]), lines: [], anonymous: nodes[i] is .Blank(_), color: .None, frame: .None }
         if best_label(known.labels) is .Some(best) {
             let name = move item.title
-            item.title = clip(known.labels[best].lexical)
-            if !item.anonymous { item.lines.push(move name) }
+            item.title = clip(known.labels[best].lexical, MAX_TITLE)
+            if !item.anonymous && !selection.compact { item.lines.push(move name) }
             for j in 0..known.labels.len() {
-                if j != best { add_line(mut lines[places[i]], iri_name(mut names, LABEL), literal_text(known.labels[j])) }
+                if j != best { add_line(mut lines[places[i]], LABEL, literal_text(known.labels[j])) }
             }
         }
         if !known.classes.is_empty() {
+            let main = main_class(totals, known.classes)
+            item.color = colors.lookup(main)
             let classes: Vec<str> = []
-            for class in known.classes { classes.push(iri_name(mut names, class)) }
-            item.lines.push("a ${std.text.join(classes, ", ")}")
-            item.color = color(mut colors, main_class(totals, known.classes))
+            for class in known.classes {
+                // The legend only settles it when no other class has the color.
+                let told = selection.compact && class == main
+                    && used.items_view().to_vec().filter({ other => colors.lookup(other) == colors.lookup(main) }).len() == 1
+                if !told { classes.push(iri_title(mut names, graph, class)) }
+            }
+            if !classes.is_empty() { item.lines.push("a ${std.text.join(classes, ", ")}") }
         }
-        write_lines(mut item, lines[places[i]])
+        let titles: Vec<str> = []
+        for predicate in lines[places[i]].keys_view() { titles.push(iri_title(mut names, graph, predicate)) }
+        write_lines(mut item, lines[places[i]], titles)
         if !known.shared && known.home is .Some(home) && home > 0 {
             if !frames.contains(home) { frames.insert(home, node_name(mut names, graph_names[home - 1])) }
             item.frame = .Some(frames.index_of(home) ?? 0)
         }
         items.push(move item)
     }
-    Drawing { items: move items, arrows: move arrows.list, frames: frames.values() }
+    let legend: Vec<Meaning> = []
+    if selection.compact {
+        for class in used.items_view() {
+            if colors.lookup(class) is .Some(color) { legend.push(Meaning { class: iri_title(mut names, graph, class), color }) }
+        }
+    }
+    Drawing { items: move items, arrows: move arrows.list, frames: frames.values(), legend: move legend, omitted: [] }
 }
 
 priv struct Class {
@@ -394,8 +577,15 @@ priv fn add_count<K: Eq + Hash + std.Clone>(mut counts: Map<K, u64>, key: K) {
     counts.insert(key.clone(), count + 1)
 }
 
+// Classes that describe a vocabulary rather than what it is about.
+priv fn describes_terms(class: str) -> bool {
+    class.is_empty() || class.starts_with(semantic.rdf.RDF) || class.starts_with(RDFS) || class.starts_with(OWL)
+}
+
 /// Draws the classes of the resources and the properties that link them, with the number of
-/// triples for each. A resource with several classes counts for each of them.
+/// triples for each. A resource with several classes counts for each of them. Unless the selection
+/// asks for them, or nothing else is left, `omitted` lists the classes of RDF, RDFS, and OWL, and
+/// resources without a class, instead of drawing them.
 pub fn schema(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection: Selection) -> Drawing fails { TooLarge } {
     let graph = read_graph(dataset, selection)
     let near = nearby(graph, selection)
@@ -413,7 +603,21 @@ pub fn schema(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection:
             for value in facts[i].values { add_count(mut known[index].values, value.predicate) }
         }
     }
+    let omitted: Vec<str> = []
+    let own = classes.keys_view().to_vec().filter { class => !describes_terms(class) }
+    if !selection.all && selection.classes.is_empty() && !own.is_empty() {
+        let kept: Map<str, Class> = Map.new()
+        for (class, known) in move classes.into_entries() {
+            if describes_terms(class) {
+                omitted.push(if class.is_empty() { "no class" } else { iri_name(mut names, class) })
+            } else {
+                kept.insert(move class, move known)
+            }
+        }
+        classes = move kept
+    }
     if classes.len() > selection.limit { fail TooLarge { count: classes.len() } }
+    let colors = class_colors(graph, selection.colors)
 
     let links: Map<(str, str, str), u64> = Map.new()
     for link in graph.links {
@@ -423,20 +627,19 @@ pub fn schema(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection:
             for to in classes_of(facts[link.to]) { add_count(mut links, (from.clone(), link.predicate.clone(), to.clone())) }
         }
     }
-    let arrows = Arrows { list: [], known: Map.new() }
+    let arrows = Arrows { list: [], texts: [], known: Map.new() }
     let outside: Vec<Map<str, Vec<str>>> = []
     for _ in 0..classes.len() { outside.push(Map.new()) }
     let ends = links.keys_view()
     let counts = links.values_view()
     for i in 0..ends.len() {
         let (from, predicate, to) = ends[i]
-        let name = iri_name(mut names, predicate)
         let .Some(start) = classes.index_of_str_opt(from) else { continue }
         if classes.index_of_str_opt(to) is .Some(end) {
-            add_arrow(mut arrows, start, end, "$name (${counts[i]})")
+            add_arrow(mut arrows, start, end, "${iri_title(mut names, graph, predicate)} (${counts[i]})")
         } else {
-            let target = if to.is_empty() { "no class" } else { iri_name(mut names, to) }
-            add_line(mut outside[start], name, "$target (${counts[i]})")
+            let target = if to.is_empty() { "no class" } else { iri_title(mut names, graph, to) }
+            add_line(mut outside[start], predicate, "$target (${counts[i]})")
         }
     }
 
@@ -447,21 +650,27 @@ pub fn schema(dataset: semantic.rdf.Dataset, prefixes: Map<str, str>, selection:
         let anonymous = iris[i].is_empty()
         let members = known[i].members
         let item = Item {
-            title: if anonymous { "no class" } else { iri_name(mut names, iris[i]) },
+            title: if anonymous { "no class" } else { iri_title(mut names, graph, iris[i]) },
             lines: [if members == 1 { "1 resource" } else { "$members resources" }],
-            anonymous, color: if anonymous { .None } else if i < COLORS { .Some(i) } else { .None }, frame: .None,
+            anonymous, color: colors.lookup(iris[i]), frame: .None,
         }
         let properties = known[i].values.keys_view()
         let totals = known[i].values.values_view()
         let lines: Map<str, Vec<str>> = Map.new()
-        for j in 0..properties.len() { add_line(mut lines, iri_name(mut names, properties[j]), "(${totals[j]})") }
+        let titles: Vec<str> = []
+        for j in 0..properties.len() {
+            add_line(mut lines, properties[j], "(${totals[j]})")
+            titles.push(iri_title(mut names, graph, properties[j]))
+        }
         let targets = outside[i].keys_view()
         let texts = outside[i].values_view()
         for j in 0..targets.len() {
+            // A property can have both literals and links, which a space keeps apart.
             for text in texts[j] { add_line(mut lines, "${targets[j]} to", text.clone()) }
+            titles.push("${iri_title(mut names, graph, targets[j])} to")
         }
-        write_lines(mut item, lines)
+        write_lines(mut item, lines, titles)
         items.push(move item)
     }
-    Drawing { items: move items, arrows: move arrows.list, frames: [] }
+    Drawing { items: move items, arrows: move arrows.list, frames: [], legend: [], omitted: move omitted }
 }

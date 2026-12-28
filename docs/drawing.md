@@ -6,12 +6,13 @@
 ./semantic draw examples/people.ttl > people.svg
 ```
 
-<img src="assets/people.svg" alt="Alice knows Bob and Carol. Each box lists the resource's class, name, and age." width="430">
+<img src="assets/people.svg" alt="Alice knows Bob and Carol. Each box lists the resource's class, name, and age." width="409">
 
 - **Boxes** are resources, titled with their `rdfs:label` or their name. Rounded boxes titled `[ ]` are blank nodes.
-- **Text in a box** lists its classes (after `a`), its literal values, and its links to resources that are not drawn. Long text and long lists are cut, and say so with `…`.
+- **Text in a box** lists its classes (after `a`), its literal values, and its links to resources that are not drawn. Very long text and long lists are cut, and say so with `…`.
+- **Names:** properties, classes, and resources show their `rdfs:label` if the data has one. Options still need the name or IRI.
 - **Arrows** are links. Several links from one resource to another share an arrow.
-- **Colors** stand for classes. If a resource has several, the one most common in the drawing decides. The first eight get a color.
+- **Colors** stand for classes. If a resource has several, the one most common in the drawing decides. A class keeps its color whatever part of the data you draw. There are eight colors, so with more classes than that, some share one; [choose your own](#colors) to prevent it.
 - **Frames** are named graphs, around resources that only that graph describes.
 
 ## Views
@@ -22,6 +23,8 @@
 | `--view schema` | One box for each class, with the number of resources, and of triples for each property and link |
 
 The schema view is taken from the data, so it needs no ontology, and it stays small however many resources there are. Start with it to get to know a large file. A resource with several classes counts for each of them.
+
+The schema view leaves out the classes of RDF, RDFS, and OWL, such as `owl:Class`, and resources without a class. It lists what it left out on standard error. Add `--all` to draw them.
 
 ## Choosing what to draw
 
@@ -41,13 +44,41 @@ A term is a name with a prefix from the data, such as `ex:alice`, or a full IRI.
 ./semantic draw people.ttl --around ex:alice --depth 2 --hide foaf:age > alice.svg
 ```
 
-For anything else, draw the result of a query:
+### Resources that stand for links
+
+Some resources describe a link rather than a thing: a flow from one system to another, or a job that a person has at a company. `--edge` draws them as arrows:
+
+```sh
+./semantic draw systems.ttl --class ex:System \
+  --edge ex:DataFlow --edge-from ex:fromSystem --edge-to ex:toSystem --edge-label ex:carries > flows.svg
+```
+
+`--edge` names the class, and `--edge-from` and `--edge-to` the predicates that lead to the two ends. The arrow shows the values of `--edge-label`; without that, or without a value, it shows the resource's own label or name. Its other facts are not shown. A resource that lacks an end stays a box. `--only` and `--hide` do not affect these arrows.
+
+### Any other choice
+
+Draw the result of a query:
 
 ```sh
 ./semantic query people.ttl -e 'CONSTRUCT WHERE { ?a foaf:knows ?b }' | ./semantic draw - --from turtle > knows.svg
 ```
 
 With `--rdfs`, the drawing includes [inferred facts](inference.md).
+
+## Compact boxes
+
+`--compact` removes what a box says twice: the name below a label, and the class, which its color shows. A legend explains the colors. A class stays in the box if the color alone cannot tell it, for example because another class has the same color. To remove the other text too, choose the links to show with `--only`.
+
+## Colors
+
+To choose colors, add them to your [project file](cli.md#project-files):
+
+```turtle
+ex:Person :color "blue" .
+ex:Company :color "orange" .
+```
+
+The colors are `blue`, `green`, `yellow`, `red`, `purple`, `orange`, `teal`, and `gray`. Like the other settings, they apply when you name no data files.
 
 ## Output formats
 
@@ -57,6 +88,6 @@ With `--rdfs`, the drawing includes [inferred facts](inference.md).
 | `--to mermaid` | Text to paste into a `mermaid` code block, which GitHub and many Markdown tools draw |
 | `--to dot` | Text for [Graphviz](https://graphviz.org), which has more layouts and copes with larger graphs |
 
-SVG has a fixed maximum size: about 1,500 boxes and 4,000 arrows, or fewer if many arrows are long. For more, use `--to dot`.
+In SVG, arrows go around boxes and labels, never behind them. A graph with too many long arrows, which can happen from about 1,000 boxes, is refused; use `--to dot` for those.
 
 The same data always gives the same drawing, so you can commit drawings and compare them.

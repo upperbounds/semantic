@@ -4,6 +4,5 @@ Package {
     entry: "semantic_cli.main"
     deps: [
         Dep { name: "semantic", source: .Path { path: "../../pkg/semantic" } }
-        Dep { name: "mermaid", source: .Blood, caps: [] }
     ]
 }

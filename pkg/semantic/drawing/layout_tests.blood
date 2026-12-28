@@ -1,0 +1,103 @@
+namespace semantic.drawing
+
+priv fn boxed(count: u64, frames: u64, arrows: Vec<(u64, u64)>) -> Drawing {
+    let drawing = Drawing { items: [], arrows: [], frames: [], legend: [], omitted: [] }
+    for i in 0..count {
+        let lines: Vec<str> = Vec.filled(i % 5, "a line of text")
+        // One in three stays outside the frames.
+        let frame: Option<u64> = if frames > 0 && i % 3 != 0 { .Some(i % frames) } else { .None }
+        drawing.items.push(Item { title: "item $i", lines, anonymous: false, color: .None, frame })
+    }
+    for i in 0..frames { drawing.frames.push("frame $i") }
+    let seen: Set<(u64, u64)> = Set.new()
+    for (from, to) in arrows {
+        if seen.insert((from, to)) { drawing.arrows.push(Arrow { from, to, label: if from % 4 == 0 { "a much longer label, on several lines" } else { "to $to" } }) }
+    }
+    move drawing
+}
+
+priv fn overlap(a: Place, b: Place) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+// Where a line may be: its straight runs, and all the space that a bend between two runs can use.
+priv fn covered(route: Route) -> Vec<Place> {
+    let places: Vec<Place> = []
+    for i in 0..route.runs.len() {
+        let run = route.runs[i]
+        if run.cut is .Some((left, right)) {
+            places.push(Place { x: run.from, y: run.y, w: left - run.from, h: 1 })
+            places.push(Place { x: right, y: run.y, w: run.to - right, h: 1 })
+        } else {
+            places.push(Place { x: run.from, y: run.y, w: run.to - run.from, h: 1 })
+        }
+        if i > 0 {
+            let before = route.runs[i - 1]
+            let top = std.num.min(before.y, run.y)
+            places.push(Place { x: before.to, y: top, w: run.from - before.to, h: std.num.max(before.y, run.y) - top + 1 })
+        }
+    }
+    move places
+}
+
+// How many things touch that should not.
+priv fn collisions(drawing: Drawing) -> u64 fails { TooLarge } {
+    let boxes = drawing.items.map { item => box_size(box_lines(item)) }
+    let labels = drawing.arrows.map { arrow => label_size(wrap(arrow.label, LABEL_WIDTH)) }
+    let titles = drawing.frames.map { title => text_width(title, 13, true) }
+    let found: u64 = 0
+    for group in connected(drawing) {
+        let arrows: Vec<u64> = []
+        for i in 0..drawing.arrows.len() { if group.contains(drawing.arrows[i].from) { arrows.push(i) } }
+        let part = place_part(drawing, group, arrows, boxes, labels, titles)?
+        let solid: Vec<Place> = []
+        for (_, place) in part.items { solid.push(place) }
+        for (_, place) in part.labels { solid.push(place) }
+        if part.items.len() != group.len() || part.labels.len() != arrows.len() { found += 1 }
+        for i in 0..solid.len() { for j in 0..i { if overlap(solid[i], solid[j]) { found += 1 } } }
+        for route in part.routes {
+            for line in covered(route) {
+                if line.w < 0 { found += 1 }
+                for place in solid { if overlap(line, place) { found += 1 } }
+            }
+        }
+        for (frame, border) in part.frames {
+            for (item, place) in part.items { if overlap(border, place) != (drawing.items[item].frame == .Some(frame)) { found += 1 } }
+            for (other, place) in part.frames { if other != frame && overlap(border, place) { found += 1 } }
+        }
+        let whole = Place { x: 0, y: 0, w: part.size.w, h: part.size.h }
+        for place in solid { if place.y < 0 || place.y + place.h > whole.h { found += 1 } }
+    }
+    found
+}
+
+test "lines keep away from boxes and labels, whatever the graph" {
+    let state: u64 = 7
+    for round in 0..120 {
+        let count = 2 + round % 23
+        let arrows: Vec<(u64, u64)> = []
+        for _ in 0..count * (1 + round % 3) {
+            state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+            // Includes circles, loops, and arrows both ways.
+            arrows.push(((state >> 8) % count, (state >> 17) % count))
+        }
+        assert collisions(boxed(count, round % 4, arrows))? == 0
+    }
+}
+
+test "a line cannot pass behind the box between its ends" {
+    // 0 to 2 is long, and 1 is in its way.
+    assert collisions(boxed(3, 0, [(0, 1), (1, 2), (0, 2)]))? == 0
+}
+
+test "arrowheads are drawn after everything else" {
+    let picture = svg(boxed(3, 0, [(0, 1), (1, 0), (1, 2), (0, 2)]))?
+    let heads = picture.find("<path class=\"head\"")?
+    let rest = picture[heads..picture.len()].clone()
+    assert rest.split("class=\"head\"").len() == 5
+    assert !rest.contains("<rect") && !rest.contains("<text") && !rest.contains("class=\"line\"")
+}
+
+test "SVG text is escaped" {
+    let drawing = boxed(1, 0, [])
+    drawing.items[0].title = "<b> & \"c\""
+    assert svg(drawing)?.contains("&lt;b&gt; &amp; &quot;c&quot;</text>")
+}

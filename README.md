@@ -118,7 +118,7 @@ $ ./semantic query examples/people.ttl examples/ages.rq
 ./semantic draw examples/people.ttl > people.svg
 ```
 
-<img src="docs/assets/people.svg" alt="Alice knows Bob and Carol. Each box lists the resource's class, name, and age." width="430">
+<img src="docs/assets/people.svg" alt="Alice knows Bob and Carol. Each box lists the resource's class, name, and age." width="409">
 
 For larger files, start with `--view schema`, or choose a part with `--around ex:alice`. See [Drawings](docs/drawing.md).
 
