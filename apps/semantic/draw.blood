@@ -12,7 +12,7 @@ priv struct DrawOptions {
     edge_from: Option<str>,
     edge_to: Option<str>,
     edge_label: Option<str>,
-    edge_where: Vec<str>,
+    conditions: Vec<str>,
     compact: bool,
     all: bool,
     limit: u64,
@@ -51,21 +51,21 @@ priv fn condition(text: str, data: semantic.internal.files.Combined, prefixes: M
     // A full IRI in brackets can have an equals sign of its own.
     let start = if text.starts_with("<") { text.find(">") ?? 0 } else { 0 }
     let at = text.find_from("=", start) catch {
-        _ => fail misused("--edge-where $text: expected PREDICATE=VALUE, such as ex:status=ex:Active"),
+        _ => fail misused("--where $text: expected PREDICATE=VALUE, such as ex:status=ex:Active"),
     }
     let value = text[at + 1..text.len()].clone()
     let quoted = value.len() > 1 && value.starts_with("\"") && value.ends_with("\"")
     let literal = quoted || !(value.contains(":") || value.starts_with("<"))
     semantic.drawing.Condition {
-        predicate: term("--edge-where", text[0..at].clone(), data, prefixes)?, literal,
-        value: if quoted { value[1..value.len() - 1].clone() } else if literal { move value } else { term("--edge-where", value, data, prefixes)? },
+        predicate: term("--where", text[0..at].clone(), data, prefixes)?, literal,
+        value: if quoted { value[1..value.len() - 1].clone() } else if literal { move value } else { term("--where", value, data, prefixes)? },
     }
 }
 
 priv fn edges(options: DrawOptions, data: semantic.internal.files.Combined, prefixes: Map<str, str>) -> Option<semantic.drawing.Edges> fails { semantic.Failed } {
     let .Some(class) = options.edge else {
-        if options.edge_from.is_some() || options.edge_to.is_some() || options.edge_label.is_some() || !options.edge_where.is_empty() {
-            fail misused("--edge-from, --edge-to, --edge-label, and --edge-where need --edge, the class to draw as arrows")
+        if options.edge_from.is_some() || options.edge_to.is_some() || options.edge_label.is_some() {
+            fail misused("--edge-from, --edge-to, and --edge-label need --edge, the class to draw as arrows")
         }
         return .None
     }
@@ -73,11 +73,9 @@ priv fn edges(options: DrawOptions, data: semantic.internal.files.Combined, pref
         (.Some(from), .Some(to)) => {
             let label: Option<str> = .None
             if options.edge_label is .Some(text) { label = .Some(term("--edge-label", text, data, prefixes)?) }
-            let conditions: Vec<semantic.drawing.Condition> = []
-            for text in options.edge_where { conditions.push(condition(text, data, prefixes)?) }
             .Some(semantic.drawing.Edges {
                 class: term("--edge", class, data, prefixes)?, from: term("--edge-from", from, data, prefixes)?,
-                to: term("--edge-to", to, data, prefixes)?, label: move label, conditions: move conditions,
+                to: term("--edge-to", to, data, prefixes)?, label: move label,
             })
         },
         _ => fail misused("--edge needs --edge-from and --edge-to, the predicates that lead to the two ends"),
@@ -96,14 +94,13 @@ priv fn given(text: Option<str>) -> Vec<str> { if text is .Some(known) { [known.
 priv fn warn_selection(options: DrawOptions, selection: semantic.drawing.Selection, dataset: semantic.rdf.Dataset) needs { std.sys.Stdio } {
     let predicates: Set<str> = Set.new()
     let classes: Set<str> = Set.new()
-    let conditions = if selection.edges is .Some(wanted) { wanted.conditions.clone() } else { [] }
-    let found: Vec<bool> = Vec.filled(conditions.len(), false)
+    let found: Vec<bool> = Vec.filled(selection.conditions.len(), false)
     let graphs: Vec<Vec<semantic.rdf.Triple>> = [dataset.default_graph.clone()]
     for graph in dataset.named_graphs.values_view() { graphs.push(graph.clone()) }
     for graph in graphs {
         for triple in graph {
             let _ = predicates.insert(triple.predicate.clone())
-            for i in 0..conditions.len() { if conditions[i].matches(triple) { found[i] = true } }
+            for i in 0..found.len() { if selection.conditions[i].matches(triple) { found[i] = true } }
             if triple.predicate == "${semantic.rdf.RDF}type" && triple.object is .Resource(.Iri(class)) { let _ = classes.insert(class.clone()) }
         }
     }
@@ -115,15 +112,14 @@ priv fn warn_selection(options: DrawOptions, selection: semantic.drawing.Selecti
         warn_unused("--edge-from", given(options.edge_from), [wanted.from.clone()], predicates)
         warn_unused("--edge-to", given(options.edge_to), [wanted.to.clone()], predicates)
         if wanted.label is .Some(label) { warn_unused("--edge-label", given(options.edge_label), [label.clone()], predicates) }
-        for i in 0..found.len() {
-            if !found[i] { std.sys.Stdio.eprintln("warning: --edge-where ${options.edge_where[i]} is not used in the data") }
-        }
+    }
+    for i in 0..found.len() {
+        if !found[i] { std.sys.Stdio.eprintln("warning: --where ${options.conditions[i]} is not used in the data") }
     }
 }
 
 priv fn draw(files: Vec<str>, options: DrawOptions, from: Option<semantic.format.Format>, base: Option<str>, move rdfs: bool, schema: Option<str>)
 needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
-    if options.compact && options.view is .Schema { fail misused("--compact needs --view data") }
     if options.all && options.view is .Data { fail misused("--all needs --view schema") }
     if options.depth.is_some() && options.around.is_none() { fail misused("--depth needs --around, the resource to start from") }
     let project = project_for(files)?
@@ -147,6 +143,7 @@ needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
         only: terms("--only", options.only, data, prefixes)?,
         hide: terms("--hide", options.hide, data, prefixes)?,
     }
+    for text in options.conditions { selection.conditions.push(condition(text, data, prefixes)?) }
     if options.around is .Some(text) { selection.around = .Some(.Iri(term("--around", text, data, prefixes)?)) }
     if project is .Some(found) { selection.colors = found.colors.clone() }
     if !options.quiet { warn_selection(options, selection, dataset) }
@@ -161,7 +158,7 @@ needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
                 .Data => (counted(count, "resource"), "--view schema for an overview, "),
                 .Schema => (if count == 1 { "1 class" } else { "$count classes" }, ""),
             }
-            fail failed("$size to draw, but the limit is ${options.limit}; try ${other}--around, --class, --only, or --hide to draw less, or a higher --limit")
+            fail failed("$size to draw, but the limit is ${options.limit}; try ${other}--around, --class, --where, --only, or --hide to draw less, or a higher --limit")
         },
     }
     if drawing.items.is_empty() {

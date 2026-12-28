@@ -93,32 +93,67 @@ test "resources that stand for links are drawn as arrows" {
     assert arrow_texts(classes) == "ex:System>ex:System ex:Flow (4)"
 }
 
-test "conditions choose among the resources drawn as arrows" {
-    let orders = Condition { predicate: "urn:ex:carries", value: "urn:ex:orders", literal: false }
-    let prices = Condition { predicate: "urn:ex:carries", value: "prices", literal: true }
-    let to_a = Condition { predicate: "urn:ex:to", value: "urn:ex:a", literal: false }
-    let to_c = Condition { predicate: "urn:ex:to", value: "urn:ex:c", literal: false }
-    let daily = Condition { predicate: "urn:ex:daily", value: "true", literal: true }
+priv fn needs_value(predicate: str, value: str, literal: bool) -> Condition {
+    Condition { predicate: "urn:ex:$predicate", value: value.clone(), literal }
+}
+
+test "conditions choose among the resources with a predicate" {
+    let to_a = needs_value("to", "urn:ex:a", false)
+    let to_c = needs_value("to", "urn:ex:c", false)
     let cases: Vec<(Vec<Condition>, str)> = [
-        ([orders.clone()], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices"),
-        // The same predicate offers a choice, and another one is needed as well.
-        ([to_a.clone(), to_c.clone()], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices; ex:c>ex:a Backup"),
         ([to_a.clone()], "ex:c>ex:a Backup"),
-        ([orders.clone(), daily.clone()], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices"),
-        ([prices.clone(), Condition { predicate: "urn:ex:daily", value: "false", literal: true }], ""),
+        // The same predicate offers a choice.
+        ([to_a.clone(), to_c.clone()], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices; ex:c>ex:a Backup"),
+        // Only one flow has the other predicate, so the rest need no value for it.
+        ([to_a.clone(), to_c.clone(), needs_value("daily", "false", true)], "ex:c>ex:a Backup"),
+        ([needs_value("daily", "true", true)], "ex:a>ex:b Orders, prices; ex:a>ex:c Orders, prices; ex:c>ex:a Backup"),
     ]
     for (conditions, expected) in cases {
-        let drawing = draw(FLOWS, Selection { edges: .Some(Edges { conditions: conditions.clone(), ..flows() }) })?
+        let drawing = draw(FLOWS, Selection { edges: .Some(flows()), conditions: conditions.clone(), classes: ["urn:ex:System"] })?
         assert arrow_texts(drawing) == expected
-        // The others are gone, even the one that lacks an end.
-        assert titles(drawing).starts_with("ex:a ex:b ex:c")
-        assert !titles(drawing).contains("ex:f")
+        assert titles(drawing) == "ex:a ex:b ex:c"
     }
+    // Boxes follow them too, with everything that only leads from them.
+    let text = """
+        @prefix ex: <urn:ex:> .
+        ex:now a ex:Task ; ex:phase ex:Current ; ex:next ex:later ; ex:by ex:ann .
+        ex:later a ex:Plan ; ex:phase ex:Future ; ex:by ex:ann ; ex:detail [ ex:size 1 ; ex:part [ ex:size 2 ] ] .
+        """
+    let current = draw(text, Selection { conditions: [needs_value("phase", "urn:ex:Current", false)] })?
+    assert titles(current) == "ex:now ex:Current ex:ann"
+    assert current.arrows.len() == 2
+    assert overview(text, Selection { conditions: [needs_value("phase", "urn:ex:Current", false)] })?.items[0].lines[0] == "1 resource"
+    // Leaving out a class does not change the color of another.
+    assert current.items[0].color == draw(text, Selection {})?.items[0].color
+}
+
+test "a box counts the arrows that lead out of the drawing" {
+    let near = draw(FLOWS, Selection { edges: .Some(flows()), classes: ["urn:ex:System"], around: .Some(.Iri("urn:ex:b")), depth: 0 })?
+    assert near.items[0].lines == ["a ex:System", "ex:uses ex:f1", "ex:Flow: 2 not shown"]
+    // One of the two targets is enough to show a flow.
+    let pair = draw(FLOWS, Selection { edges: .Some(flows()), only: ["urn:ex:carries"], around: .Some(.Iri("urn:ex:b")) })?
+    assert titles(pair) == "ex:a ex:b"
+    assert pair.items[0].lines == ["a ex:System", "ex:Flow: 1 not shown"] && pair.items[1].lines == ["a ex:System"]
+}
+
+test "a compact drawing uses short names and one language needs no tag" {
+    let vocabulary = "@prefix ex: <urn:ex:> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix skos: <http://www.w3.org/2004/02/skos/core#> . "
+    let text = "$vocabulary ex:a a ex:T ; rdfs:comment \"Hello\"@en ; skos:altLabel \"A\" ; ex:p 1 ; ex:q ex:b . ex:b a ex:T ."
+    assert draw(text, Selection { compact: true })?.items[0].lines == ["comment Hello", "alternative label A", "ex:p 1"]
+    assert draw(text, Selection {})?.items[0].lines[1] == "rdfs:comment Hello @en"
+    let two = "$text ex:b rdfs:comment \"Hallo\"@de ."
+    assert draw(two, Selection { compact: true })?.items[0].lines[0] == "comment Hello @en"
+    // A label in the data comes first.
+    let own = "$text rdfs:comment rdfs:label \"remark\" ."
+    assert draw(own, Selection { compact: true, classes: ["urn:ex:T"] })?.items[0].lines[0] == "remark Hello"
+    let classes = overview(text, Selection { compact: true })?
+    assert classes.items[0].lines == ["2 resources", "ex:p (1)"]
+    assert overview(text, Selection { compact: true, only: ["http://www.w3.org/2000/01/rdf-schema#comment"] })?.items[0].lines == ["1 resource", "comment (1)"]
 }
 
 test "a compact drawing moves classes to a legend" {
     let drawing = draw(PEOPLE, Selection { compact: true })?
-    assert drawing.items[0].lines == ["ex:age 34", "rdfs:label Anna @de"]
+    assert drawing.items[0].lines == ["ex:age 34", "label Anna @de"]
     // The legend cannot tell that Bob is also a boss.
     assert drawing.items[1].lines == ["a ex:Boss", "ex:age 28"]
     assert drawing.legend.map({ meaning => meaning.class.clone() }) == ["ex:Person", "ex:Company"]
@@ -195,13 +230,13 @@ test "the schema counts resources, properties, and links by class" {
     assert titles(overview(PEOPLE, Selection { all: true })?) == "ex:Person ex:Boss no class ex:Company"
     // With nothing else to show, nothing is left out.
     assert titles(overview("<urn:a> a <http://www.w3.org/2002/07/owl#Class> .", Selection {})?) == "owl:Class"
-    assert drawing.items[0].lines == ["2 resources", "rdfs:label (2)", "ex:age (2)", "ex:knows to no class (1)"]
+    assert drawing.items[0].lines == ["2 resources", "rdfs:label (2)", "ex:age (2)", "ex:knows → no class (1)"]
     assert drawing.items[1].lines == ["1 resource", "ex:age (1)"]
     assert drawing.arrows[0].label == "ex:knows (1), ex:likes (1)"
     assert drawing.arrows[0].from == 0 && drawing.arrows[0].to == 0
     let company = overview(PEOPLE, Selection { classes: ["urn:ex:Person"], only: ["urn:ex:worksFor"] })?
     assert company.arrows.is_empty()
-    assert company.items[0].lines.contains("ex:worksFor to ex:Company (1)")
+    assert company.items[0].lines.contains("ex:worksFor → ex:Company (1)")
 }
 
 test "Mermaid and DOT text escape labels" {
