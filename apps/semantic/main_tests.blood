@@ -461,6 +461,56 @@ test "draw reads conditions for arrows with terms and literals" {
     }
 }
 
+test "draw makes the drawings that the project describes" {
+    let settings = """
+        @prefix ex: <urn:ex:> .
+        [] :data "ann.ttl", "bob.ttl", "model.ttl" ;
+            :drawing [ :name "names" ; :only ex:name ; :where [ ex:name "Ann" ] ; :compact true ],
+                [ :name "model" ; :view "schema" ; :all true ; :limit 1 ],
+                [ :name "broken" ; :hide ex:zed ],
+                [ :name "around" ; :around ex:b ; :depth 0 ; :limit 1 ] .
+        """
+    let cases: Vec<(Vec<str>, Vec<str>)> = [
+        (["names"], ["--only", "ex:name", "--where", "ex:name=Ann", "--compact"]),
+        // An option replaces the saved values.
+        (["names", "--where", "ex:name=Bob"], ["--only", "ex:name", "--where", "ex:name=Bob", "--compact"]),
+        (["around"], ["--around", "ex:b", "--depth", "0"]),
+        (["model", "--limit", "9"], ["--view", "schema", "--all"]),
+        (["model", "--view", "data", "--limit", "50"], []),
+    ]
+    for (short, long) in cases {
+        let named: Vec<str> = ["draw", "--to", "mermaid"]
+        for arg in short { named.push(arg.clone()) }
+        let typed: Vec<str> = ["draw", "--to", "mermaid"]
+        for arg in long { typed.push(arg.clone()) }
+        let found = project_command(settings, named, "")?
+        assert found.status == 0
+        assert found.out == project_command(settings, typed, "")?.out
+    }
+    let list = project_command(settings, ["draw", "--list"], "")?
+    assert list.status == 0 && list.out == "names\nmodel\nbroken\naround\n"
+
+    let mistakes: Vec<(Vec<str>, u8, str)> = [
+        (["nmes"], 2, "nmes: semantic.ttl has no drawing with this name; it has names, model, broken, around\n"),
+        (["names", "ann.ttl"], 2, "names: a drawing is drawn on its own; for a file, pass --from FORMAT"),
+        (["broken"], 1, "drawing broken: --hide <urn:ex:zed>: this name is not in the data\n"),
+        (["--list", "ann.ttl"], 2, "--list shows the drawings in semantic.ttl, and takes no files\n"),
+        // With a format, it is a file.
+        (["names", "--from", "turtle"], 1, "names: no such file\n"),
+    ]
+    for (args, status, message) in mistakes {
+        let line: Vec<str> = ["draw"]
+        for arg in args { line.push(arg.clone()) }
+        let found = project_command(settings, line, "")?
+        assert found.status == status
+        assert found.err.starts_with(message)
+    }
+    assert project_command("[] :data \"ann.ttl\" .", ["draw", "--list"], "")?.err == "semantic.ttl describes no drawings\n"
+    assert semantic_command(["draw", "names"], "", false)?.err.starts_with("names: there is no semantic.ttl with drawings here")
+    // Other commands are not affected.
+    assert project_command(settings, ["inspect"], "")?.status == 0
+}
+
 test "draw explains what it cannot do" {
     let cases: Vec<(Vec<str>, u8, str)> = [
         (["people.ttl", "--limit", "0"], 1, "1 resource to draw, but the limit is 0; try --view schema"),

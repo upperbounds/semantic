@@ -101,6 +101,40 @@ ex:Company :color "orange" .
 
 The colors are `blue`, `green`, `yellow`, `red`, `purple`, `orange`, `teal`, and `gray`. Like the other settings, they apply when you name no data files.
 
+## Saved drawings
+
+Save a drawing that you make often in the [project file](cli.md#project-files), under a name:
+
+```turtle
+@prefix ex: <https://example.org/ns#> .
+
+[] :data "data/*.ttl" ;
+   :drawing [
+      :name "flows" ;
+      :class ex:System ;
+      :edge ex:DataFlow ;
+      :edge-from ex:fromSystem ;
+      :edge-to ex:toSystem ;
+      :where [ ex:phase ex:Current ] ;
+      :compact true
+   ] .
+```
+
+Then draw it by name. An option replaces the saved setting, with all its values:
+
+```sh
+./semantic draw flows > current.svg
+./semantic draw flows --where ex:phase=ex:Future > future.svg
+./semantic draw --list
+```
+
+- The settings are `:view`, `:around`, `:depth`, `:class`, `:only`, `:hide`, `:where`, `:edge`, `:edge-from`, `:edge-to`, `:edge-label`, `:compact`, `:all`, and `:limit`. They work like the options with these names.
+- Give several classes or predicates with commas: `:class ex:System, ex:Service`. In `:where`, write each predicate with its values: `[ ex:phase ex:Current, ex:Interim ; ex:active true ]`.
+- An option cannot turn off a saved `:compact` or `:all`. Choosing another `--view` ignores a saved `:all`.
+- Names cannot contain a dot or a slash, so they differ from file names. To draw a file without an extension, add `--from`.
+
+`semantic` 0.7.0 and older cannot read a project file with a `:drawing`.
+
 ## Output formats
 
 | Format | Use |
