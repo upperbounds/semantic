@@ -1,0 +1,90 @@
+namespace semantic.drawing
+
+// Text for tools that arrange the drawing themselves. Every color sets the text color too, so
+// that labels stay readable on dark pages.
+priv const FILLS: Vec<str> = ["#ddf4ff", "#dafbe1", "#fff8c5", "#ffebe9", "#fbefff", "#fff1e5", "#d8f6f4", "#eaeef2"]
+priv const STROKES: Vec<str> = ["#0969da", "#1a7f37", "#9a6700", "#cf222e", "#8250df", "#bc4c00", "#1b7c83", "#57606a"]
+priv const INK: str = "#1f2328"
+
+priv fn lines_of(item: Item) -> Vec<str> {
+    let lines: Vec<str> = [item.title.clone()]
+    for line in item.lines { lines.push(line.clone()) }
+    move lines
+}
+
+// Mermaid reads entities such as `#quot;` inside quotes.
+priv fn mermaid_text(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        match c {
+            34 => out.push("#quot;"),
+            35 | 38 | 60 | 62 | 92 | 96 | 124 => {
+                out.push("#")
+                std.text.push_u64(mut out, c.to_u64())
+                out.push(";")
+            },
+            _ => std.text.push_char(mut out, std.text.Char(c)),
+        }
+    }
+    move out
+}
+
+// Items in the given frame, or in none.
+priv fn mermaid_items(mut out: str, drawing: Drawing, frame: Option<u64>, indent: str) {
+    for i in 0..drawing.items.len() {
+        let item = drawing.items[i]
+        if item.frame != frame { continue }
+        let lines = lines_of(item).map { line => mermaid_text(line) }
+        let label = std.text.join(lines, "<br/>")
+        out.push("${indent}n$i")
+        out.push(if item.anonymous { "([\"$label\"])" } else { "[\"$label\"]" })
+        if item.color is .Some(color) { out.push(":::c$color") }
+        out.push("\n")
+    }
+}
+
+/// Writes a Mermaid flowchart.
+pub fn mermaid(drawing: Drawing) -> str {
+    let out = "flowchart LR\n"
+    mermaid_items(mut out, drawing, .None, "    ")
+    for i in 0..drawing.frames.len() {
+        out.push("    subgraph g$i[\"${mermaid_text(drawing.frames[i])}\"]\n")
+        mermaid_items(mut out, drawing, .Some(i), "        ")
+        out.push("    end\n")
+    }
+    for arrow in drawing.arrows { out.push("    n${arrow.from} -->|\"${mermaid_text(arrow.label)}\"| n${arrow.to}\n") }
+    for color in 0..COLORS {
+        let users = drawing.items.filter { item => item.color == .Some(color) }
+        if users.is_empty() { continue }
+        out.push("    classDef c$color fill:${FILLS[color]},stroke:${STROKES[color]},color:$INK\n")
+    }
+    move out
+}
+
+priv fn dot_text(text: str) -> str { text.replace("\\", "\\\\").replace("\"", "\\\"") }
+
+priv fn dot_items(mut out: str, drawing: Drawing, frame: Option<u64>, indent: str) {
+    for i in 0..drawing.items.len() {
+        let item = drawing.items[i]
+        if item.frame != frame { continue }
+        let lines = lines_of(item).map { line => dot_text(line) }
+        out.push("${indent}n$i [label=\"${std.text.join(lines, "\\n")}\"")
+        if item.anonymous { out.push(", style=\"rounded,filled\"") }
+        if item.color is .Some(color) { out.push(", fillcolor=\"${FILLS[color]}\", color=\"${STROKES[color]}\"") }
+        out.push("]\n")
+    }
+}
+
+/// Writes a Graphviz graph in the DOT language.
+pub fn dot(drawing: Drawing) -> str {
+    let out = "digraph {\n    rankdir=LR\n    node [shape=box, style=filled, fillcolor=white, fontname=\"sans-serif\"]\n    edge [fontname=\"sans-serif\", fontsize=11]\n"
+    dot_items(mut out, drawing, .None, "    ")
+    for i in 0..drawing.frames.len() {
+        out.push("    subgraph cluster_g$i {\n        label=\"${dot_text(drawing.frames[i])}\"\n")
+        dot_items(mut out, drawing, .Some(i), "        ")
+        out.push("    }\n")
+    }
+    for arrow in drawing.arrows { out.push("    n${arrow.from} -> n${arrow.to} [label=\"${dot_text(arrow.label)}\"]\n") }
+    out.push("}\n")
+    move out
+}

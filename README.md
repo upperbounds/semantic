@@ -17,6 +17,7 @@ Query, convert, validate, and reason over RDF from the command line. `semantic` 
 - **Query** files with SPARQL, including property paths, aggregates, and subqueries.
 - **Update** data with SPARQL and see the result, without changing the files.
 - **Convert** between Turtle, TriG, JSON-LD, N-Quads, N-Triples, and Notation3, and from RDF/XML.
+- **Draw** a graph, or an overview of its classes, as SVG, Mermaid, or Graphviz.
 - **Compare and merge** datasets without tripping over blank node labels.
 - **Infer** new facts from N3 rules or an RDFS schema, and see why each fact was derived.
 - **Validate** graphs against a subset of SHACL.
@@ -111,6 +112,16 @@ $ ./semantic query examples/people.ttl examples/ages.rq
 (3 rows)
 ```
 
+**Draw it:**
+
+```sh
+./semantic draw examples/people.ttl > people.svg
+```
+
+<img src="docs/assets/people.svg" alt="Alice knows Bob and Carol. Each box lists the resource's class, name, and age." width="430">
+
+For larger files, start with `--view schema`, or choose a part with `--around ex:alice`. See [Drawings](docs/drawing.md).
+
 **Convert to another format:**
 
 ```sh
@@ -133,6 +144,7 @@ $ ./semantic infer examples/rules.n3
 | Command | Purpose |
 | --- | --- |
 | `inspect FILE...` | Count triples and list the main graphs, classes, predicates, and prefixes |
+| `draw FILE...` | Draw the graph, or its classes with `--view schema` |
 | `query DATA... QUERY.rq` | Run a SPARQL query from a file, or from `-e 'QUERY'` |
 | `update DATA... CHANGE.ru` | Print the data as a SPARQL update would leave it, from a file or `-e 'UPDATE'` |
 | `convert FILE --to FORMAT` | Convert a file to another format |
@@ -141,7 +153,7 @@ $ ./semantic infer examples/rules.n3
 | `compare LEFT RIGHT` | Test whether two datasets are equal, ignoring blank node labels |
 | `infer FILE` | Derive new facts from N3 rules, or materialize an RDF graph with `--rdfs` |
 
-To avoid listing files each time, describe a folder in a [project file](docs/cli.md#project-files). `inspect`, `query`, `update`, and `validate` then need no data files.
+To avoid listing files each time, describe a folder in a [project file](docs/cli.md#project-files). `draw`, `inspect`, `query`, `update`, and `validate` then need no data files.
 
 Run `./semantic COMMAND --help` for every option. The [SPARQL reference](docs/sparql.md) covers supported query features and result formats.
 
@@ -167,6 +179,7 @@ The input format comes from the file extension. Use `--from FORMAT` for other na
 | --- | --- |
 | [SPARQL reference](docs/sparql.md) | Supported query and update features, result formats, and examples |
 | [Formats and scripting](docs/cli.md) | Conversion rules, project files, standard input, output formats, and exit statuses |
+| [Drawings](docs/drawing.md) | Views, choosing what to draw, and output formats |
 | [SPARQL endpoint](docs/server.md) | Running `semantic-serve`, its limits, and access |
 | [Validation](docs/validation.md) | The supported SHACL subset and reports |
 | [Inference](docs/inference.md) | N3 rules, explanations, and RDFS |

@@ -421,3 +421,45 @@ test "RDFS explanations link a derived triple to its rule and asserted premises"
     assert unchanged.status == 0
     assert unchanged.out == "No new facts inferred.\n"
 }
+
+test "draw writes SVG by default, and Mermaid or DOT text on request" {
+    let picture = semantic_command(["draw", "people.ttl"], "", false)?
+    assert picture.status == 0 && picture.err.is_empty()
+    assert picture.out.contains("<svg") && picture.out.contains("ex:name Ann")
+    let text = semantic_command(["draw", "people.ttl", "--to", "mermaid"], "", false)?
+    assert text.out == "flowchart LR\n    n0[\"ex:a<br/>ex:name Ann\"]\n"
+    assert semantic_command(["draw", "people.ttl", "--to", "dot"], "", false)?.out.starts_with("digraph {\n")
+    // Terms can use the data's prefixes, a common vocabulary's, or a full IRI.
+    let schema = semantic_command(["draw", "ontology.ttl", "--view", "schema", "--to", "mermaid", "--class", "rdfs:Class"], "", false)?
+    assert schema.status == 0 && schema.out.contains("rdfs:Class<br/>1 resource")
+    for name in ["ex:a", "urn:ex:a", "<urn:ex:a>"] {
+        assert semantic_command(["draw", "people.ttl", "--around", name.clone(), "--to", "mermaid"], "", false)?.out == text.out
+    }
+}
+
+test "draw can infer, and use the project's files and prefixes" {
+    let inferred = semantic_command(["draw", "people.ttl", "--rdfs", "--schema", "schema.ttl", "--only", "urn:ex:name", "--to", "mermaid", "-q"], "", false)?
+    assert inferred.status == 0 && inferred.out.contains("Person")
+    let settings = "@prefix ex: <urn:ex:> . [] :data \"ann.ttl\", \"bob.ttl\" ."
+    let project = project_command(settings, ["draw", "--only", "ex:name", "--to", "mermaid"], "")?
+    assert project.status == 0 && project.out.contains("ex:b<br/>ex:name Bob")
+}
+
+test "draw explains what it cannot do" {
+    let cases: Vec<(Vec<str>, u8, str)> = [
+        (["people.ttl", "--limit", "0"], 1, "1 resource to draw, but the limit is 0; try --view schema"),
+        (["people.ttl", "--around", "ex:zed"], 1, "nothing to draw: ex:zed is not in the selected data\n"),
+        (["people.ttl", "--around", "no:zed"], 2, "--around no:zed: undefined prefix"),
+        (["people.ttl", "--class", "zed"], 2, "--class zed: expected a full IRI"),
+        (["people.ttl", "--depth", "2"], 2, "--depth needs --around"),
+        (["people.ttl", "other.ttl", "--hide", "ex:name"], 2, "--hide ex:name: the data files define 'ex' differently"),
+        (["people.ttl", "--hide", "ex:nam"], 0, "warning: --hide ex:nam is not used in the data\n"),
+    ]
+    for (args, status, message) in cases {
+        let line: Vec<str> = ["draw"]
+        for arg in args { line.push(arg.clone()) }
+        let found = semantic_command(line, "", false)?
+        assert found.status == status
+        assert found.err.starts_with(message)
+    }
+}
