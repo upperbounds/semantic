@@ -82,65 +82,64 @@ priv fn edges(options: DrawOptions, data: semantic.internal.files.Combined, pref
     }
 }
 
-// Reports options that change nothing, which are often misspelled.
-priv fn warn_unused(option: str, texts: Vec<str>, iris: Vec<str>, used: Set<str>) needs { std.sys.Stdio } {
+// The names in the data, by how it uses them.
+priv struct Known {
+    predicates: Set<str>,
+    classes: Set<str>,
+    // Every IRI in a triple.
+    all: Set<str>,
+}
+
+// A name that is nowhere in the data is a mistake, and would draw something else than was asked
+// for. One that the data knows but does not use this way can be right, so it is only a warning.
+priv fn check_names(option: str, texts: Vec<str>, iris: Vec<str>, used: Set<str>, known: Known, quiet: bool) needs { std.sys.Stdio } fails { semantic.Failed } {
     for i in 0..iris.len() {
-        if !used.contains(iris[i]) { std.sys.Stdio.eprintln("warning: $option ${texts[i]} is not used in the data") }
+        if used.contains(iris[i]) { continue }
+        if !known.all.contains(iris[i]) { fail failed("$option ${texts[i]}: this name is not in the data") }
+        if !quiet { std.sys.Stdio.eprintln("warning: $option ${texts[i]} is in the data, but no resource has it") }
     }
 }
 
 priv fn given(text: Option<str>) -> Vec<str> { if text is .Some(known) { [known.clone()] } else { [] } }
 
-priv fn warn_selection(options: DrawOptions, selection: semantic.drawing.Selection, dataset: semantic.rdf.Dataset) needs { std.sys.Stdio } {
-    let predicates: Set<str> = Set.new()
-    let classes: Set<str> = Set.new()
-    let graphs: Vec<Vec<semantic.rdf.Triple>> = [dataset.default_graph.clone()]
-    for graph in dataset.named_graphs.values_view() { graphs.push(graph.clone()) }
-    for graph in graphs {
-        for triple in graph {
-            let _ = predicates.insert(triple.predicate.clone())
-            if triple.predicate == "${semantic.rdf.RDF}type" && triple.object is .Resource(.Iri(class)) { let _ = classes.insert(class.clone()) }
-        }
-    }
-    warn_unused("--class", options.classes, selection.classes, classes)
-    warn_unused("--only", options.only, selection.only, predicates)
-    warn_unused("--hide", options.hide, selection.hide, predicates)
-    if selection.edges is .Some(wanted) {
-        warn_unused("--edge", given(options.edge), [wanted.class.clone()], classes)
-        warn_unused("--edge-from", given(options.edge_from), [wanted.from.clone()], predicates)
-        warn_unused("--edge-to", given(options.edge_to), [wanted.to.clone()], predicates)
-        if wanted.label is .Some(label) { warn_unused("--edge-label", given(options.edge_label), [label.clone()], predicates) }
-    }
-}
-
-// A mistake here would draw something else than was asked for, so it is not just a warning. A value
-// that no resource has can still be right, if the data knows it.
-priv fn check_conditions(options: DrawOptions, selection: semantic.drawing.Selection, dataset: semantic.rdf.Dataset)
+priv fn check_selection(options: DrawOptions, selection: semantic.drawing.Selection, dataset: semantic.rdf.Dataset)
 needs { std.sys.Stdio } fails { semantic.Failed } {
-    if selection.conditions.is_empty() { return }
-    let count = selection.conditions.len()
-    let used: Vec<bool> = Vec.filled(count, false)
-    let found: Vec<bool> = Vec.filled(count, false)
-    let known: Vec<bool> = Vec.filled(count, false)
+    let known = Known { predicates: Set.new(), classes: Set.new(), all: Set.new() }
+    let found: Vec<bool> = Vec.filled(selection.conditions.len(), false)
     let graphs: Vec<Vec<semantic.rdf.Triple>> = [dataset.default_graph.clone()]
     for graph in dataset.named_graphs.values_view() { graphs.push(graph.clone()) }
     for graph in graphs {
         for triple in graph {
-            for i in 0..count {
-                let condition = selection.conditions[i]
-                if triple.predicate == condition.predicate { used[i] = true }
-                if condition.matches(triple) { found[i] = true }
-                if condition.literal { continue }
-                if triple.subject == .Iri(condition.value.clone()) || triple.object == .Resource(.Iri(condition.value.clone())) { known[i] = true }
+            for i in 0..found.len() { if selection.conditions[i].matches(triple) { found[i] = true } }
+            if !known.predicates.contains(triple.predicate) {
+                let _ = known.predicates.insert(triple.predicate.clone())
+                let _ = known.all.insert(triple.predicate.clone())
+            }
+            if triple.subject is .Iri(iri) && !known.all.contains(iri) { let _ = known.all.insert(iri.clone()) }
+            if triple.object is .Resource(.Iri(iri)) {
+                if !known.all.contains(iri) { let _ = known.all.insert(iri.clone()) }
+                if triple.predicate == "${semantic.rdf.RDF}type" && !known.classes.contains(iri) { let _ = known.classes.insert(iri.clone()) }
             }
         }
     }
-    for i in 0..count {
+    let quiet = options.quiet
+    check_names("--class", options.classes, selection.classes, known.classes, known, quiet)?
+    check_names("--only", options.only, selection.only, known.predicates, known, quiet)?
+    check_names("--hide", options.hide, selection.hide, known.predicates, known, quiet)?
+    if selection.edges is .Some(wanted) {
+        check_names("--edge", given(options.edge), [wanted.class.clone()], known.classes, known, quiet)?
+        check_names("--edge-from", given(options.edge_from), [wanted.from.clone()], known.predicates, known, quiet)?
+        check_names("--edge-to", given(options.edge_to), [wanted.to.clone()], known.predicates, known, quiet)?
+        if wanted.label is .Some(label) { check_names("--edge-label", given(options.edge_label), [label.clone()], known.predicates, known, quiet)? }
+    }
+    for i in 0..found.len() {
+        let condition = selection.conditions[i]
         let text = options.conditions[i]
-        if !used[i] { fail failed("--where $text: nothing in the data has this predicate") }
+        // Without the predicate, the condition would let everything through.
+        if !known.predicates.contains(condition.predicate) { fail failed("--where $text: nothing in the data has this predicate") }
         if found[i] { continue }
-        if !selection.conditions[i].literal && !known[i] { fail failed("--where $text: this value is not in the data") }
-        if !options.quiet { std.sys.Stdio.eprintln("warning: --where $text: nothing in the data has this value") }
+        if !condition.literal && !known.all.contains(condition.value) { fail failed("--where $text: this value is not in the data") }
+        if !quiet { std.sys.Stdio.eprintln("warning: --where $text: nothing in the data has this value") }
     }
 }
 
@@ -172,8 +171,7 @@ needs { std.sys.Fs, std.sys.Stdio } fails { semantic.Failed } {
     for text in options.conditions { selection.conditions.push(condition(text, data, prefixes)?) }
     if options.around is .Some(text) { selection.around = .Some(.Iri(term("--around", text, data, prefixes)?)) }
     if project is .Some(found) { selection.colors = found.colors.clone() }
-    check_conditions(options, selection, dataset)?
-    if !options.quiet { warn_selection(options, selection, dataset) }
+    check_selection(options, selection, dataset)?
     let drawing = try {
         match options.view {
             .Data => semantic.drawing.data(dataset, prefixes, selection)?,
